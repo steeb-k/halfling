@@ -8,6 +8,7 @@
   gtk4,
   gtk4-layer-shell,
   libadwaita,
+  networkmanager,
   niri,
   astalPkgs,
 }:
@@ -40,6 +41,12 @@ rustPlatform.buildRustPackage {
     libadwaita
     astalPkgs.io
     astalPkgs.astal4
+    astalPkgs.battery
+    astalPkgs.bluetooth
+    astalPkgs.network
+    astalPkgs.wireplumber
+    # libnm, which the network bindings link directly.
+    networkmanager
   ];
 
   # The tests check the generated config with the real niri.

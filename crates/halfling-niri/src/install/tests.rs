@@ -354,6 +354,61 @@ fn a_broken_user_kdl_does_not_excuse_halflings_own_errors() {
 }
 
 #[test]
+fn a_validator_that_hangs_is_given_up_on() {
+    let run = |script: &str, patience| {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        run_validation(command, patience)
+    };
+    let start = Instant::now();
+    let patience = Duration::from_millis(100);
+    assert_eq!(run("exec sleep 30", patience), Validation::TimedOut);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let patience = Duration::from_secs(10);
+    assert_eq!(run("exit 0", patience), Validation::Valid);
+    // More than a pipe holds: it must be read while niri runs.
+    let loud = "head -c 200000 /dev/zero | tr '\\0' x >&2; exit 1";
+    assert!(matches!(run(loud, patience), Validation::Invalid(e) if e.starts_with("xxx")));
+    assert_eq!(
+        run_validation(Command::new("/nonexistent/niri"), patience),
+        Validation::Unavailable
+    );
+}
+
+#[test]
+fn a_timeout_installs_nothing_and_blames_no_one() {
+    let dir = Dir::new("timeout");
+    let report = dir.run(GAPS, Request::default(), &|_| Validation::TimedOut);
+    assert!(
+        matches!(&report.outcome, Outcome::Failed { error, fallback: false } if error.contains("in time")),
+        "{report:?}"
+    );
+    assert!(!dir.path(ENTRY).exists());
+    dir.assert_no_stage_left();
+}
+
+#[test]
+fn stages_left_by_a_killed_generator_are_removed() {
+    let dir = Dir::new("stale");
+    dir.write(".halfling-stage-999999-0/halfling/layout.kdl", "old");
+    dir.write("keep/.halfling-stage-nested", "not at the top");
+    dir.write("elsewhere/file", "x");
+    symlink(dir.path("elsewhere"), dir.path(".halfling-stage-link")).unwrap();
+
+    let dry = Request {
+        dry_run: true,
+        ..Request::default()
+    };
+    dir.run(GAPS, dry, &accept);
+    assert!(dir.path(".halfling-stage-999999-0").exists());
+
+    changed(&dir.generate(GAPS));
+    assert!(!dir.path(".halfling-stage-999999-0").exists());
+    assert!(dir.path("keep/.halfling-stage-nested").exists());
+    assert_eq!(dir.read("elsewhere/file"), "x");
+}
+
+#[test]
 fn generators_take_turns() {
     let dir = Dir::new("race");
     let running = AtomicU32::new(0);

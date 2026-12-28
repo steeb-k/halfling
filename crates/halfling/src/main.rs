@@ -2,6 +2,7 @@
 
 mod app;
 mod bar;
+mod osd;
 mod server;
 mod style;
 mod watch;

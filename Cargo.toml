@@ -5,6 +5,7 @@ members = [
     "crates/halfling-config",
     "crates/halfling-ipc",
     "crates/halfling-niri",
+    "crates/halfling-services",
     "crates/halflingctl",
 ]
 
@@ -18,9 +19,14 @@ license = "GPL-3.0-or-later"
 halfling-config = { path = "crates/halfling-config" }
 halfling-ipc = { path = "crates/halfling-ipc" }
 halfling-niri = { path = "crates/halfling-niri" }
+halfling-services = { path = "crates/halfling-services" }
 
 adw = { package = "libadwaita", version = "0.8" }
+astal-battery = "0.1"
+astal-bluetooth = "0.1"
 astal-io = "0.1"
+astal-network = "0.1"
+astal-wp = "0.1"
 astal4 = "0.1"
 gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
 relm4 = { version = "0.10", features = ["libadwaita"] }
@@ -31,6 +37,8 @@ niri-ipc = "=26.4.0"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 env_logger = "0.11"
+gio = "0.21"
+glib = "0.21"
 libc = "0.2"
 log = "0.4"
 notify = "8"

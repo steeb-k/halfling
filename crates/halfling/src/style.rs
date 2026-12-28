@@ -41,8 +41,9 @@ impl Styles {
     /// Regenerates the built-in stylesheet for a font. The name has already
     /// been checked to be safe inside quotes.
     pub fn set_font(&self, font: &str) {
-        let css =
-            format!("{BUILT_IN}\nwindow.halfling-bar, tooltip {{ font-family: \"{font}\"; }}\n");
+        let css = format!(
+            "{BUILT_IN}\nwindow.halfling-bar, window.halfling-osd, tooltip {{ font-family: \"{font}\"; }}\n"
+        );
         self.built_in.load_from_string(&css);
     }
 

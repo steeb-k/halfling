@@ -10,7 +10,7 @@
 use std::fs;
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,12 @@ pub enum Validation {
     Invalid(String),
     /// There is no niri to ask.
     Unavailable,
+    /// niri did not answer in time, which says nothing about the file.
+    TimedOut,
 }
+
+/// Far longer than `niri validate` takes; a hung one must not hang halfling.
+const VALIDATE_PATIENCE: Duration = Duration::from_secs(5);
 
 /// `niri validate -c <config>`, with whatever `niri` is on `PATH`.
 pub fn validate_with_niri(config: &Path) -> Validation {
@@ -35,16 +40,54 @@ pub fn validate_with_niri(config: &Path) -> Validation {
 }
 
 fn validate_with(program: &str, config: &Path) -> Validation {
-    match Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(["validate", "-c"])
         .arg(config)
-        .env("NO_COLOR", "1")
-        .output()
-    {
-        Ok(output) if output.status.success() => Validation::Valid,
-        Ok(output) => Validation::Invalid(tidy(&String::from_utf8_lossy(&output.stderr))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Validation::Unavailable,
-        Err(error) => Validation::Invalid(format!("cannot run niri validate: {error}")),
+        .env("NO_COLOR", "1");
+    run_validation(command, VALIDATE_PATIENCE)
+}
+
+fn run_validation(mut command: Command, patience: Duration) -> Validation {
+    let spawned = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Validation::Unavailable,
+        Err(error) => return Validation::Invalid(format!("cannot run niri validate: {error}")),
+    };
+    // Drained alongside, so that a long complaint cannot block niri.
+    let mut pipe = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut stderr = Vec::new();
+        if let Some(pipe) = &mut pipe {
+            let _ = pipe.read_to_end(&mut stderr);
+        }
+        stderr
+    });
+    let deadline = Instant::now() + patience;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Validation::Valid,
+            Ok(Some(_)) => {
+                let stderr = reader.join().unwrap_or_default();
+                return Validation::Invalid(tidy(&String::from_utf8_lossy(&stderr)));
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Validation::TimedOut;
+            }
+            Err(error) => {
+                return Validation::Invalid(format!("cannot wait for niri validate: {error}"));
+            }
+        }
     }
 }
 
@@ -189,6 +232,10 @@ pub fn generate(
             }
         }
     };
+    // Only with the lock is it certain that no one is using them.
+    if _lock.is_some() {
+        remove_stale_stages(dir);
+    }
     let owner = entry_owner(dir);
     if owner == Entry::Foreign && !request.adopt {
         return report(Outcome::Unmanaged);
@@ -257,6 +304,29 @@ fn lock(dir: &Path) -> io::Result<Option<fs::File>> {
     }
 }
 
+/// The start of the name of a staging directory.
+const STAGE_PREFIX: &str = ".halfling-stage-";
+
+/// Removes what generators that were killed left behind.
+fn remove_stale_stages(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(STAGE_PREFIX));
+        // Not through a symlink.
+        if ours
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Err(error) = fs::remove_dir_all(entry.path())
+        {
+            log::warn!("cannot remove {}: {error}", entry.path().display());
+        }
+    }
+}
+
 /// Whether every file halfling generates is there.
 fn complete(dir: &Path) -> bool {
     render::render(&Niri::default())
@@ -312,13 +382,17 @@ impl Generator<'_> {
         };
         let mut user_error = None;
         let mut validated = true;
+        const TIMED_OUT: &str = "niri validate did not finish in time";
         match (self.validate)(&staged) {
+            Validation::TimedOut => return Err(TIMED_OUT.into()),
             Validation::Valid => {}
             Validation::Unavailable => validated = false,
             Validation::Invalid(error) => {
                 stage.write(ENTRY, &render::entry(None)).map_err(io)?;
-                if let Validation::Invalid(own) = (self.validate)(&staged) {
-                    return Err(real_paths(own));
+                match (self.validate)(&staged) {
+                    Validation::Invalid(own) => return Err(real_paths(own)),
+                    Validation::TimedOut => return Err(TIMED_OUT.into()),
+                    Validation::Valid | Validation::Unavailable => {}
                 }
                 user_error = Some(real_paths(error));
                 files.insert(ENTRY, render::entry(None));
@@ -439,7 +513,7 @@ impl Stage {
     fn new(parent: &Path) -> io::Result<Self> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!(".halfling-stage-{}-{n}", std::process::id()));
+        let path = parent.join(format!("{STAGE_PREFIX}{}-{n}", std::process::id()));
         let path = std::path::absolute(path)?;
         // Left by a process that was killed and had this id.
         let _ = fs::remove_dir_all(&path);

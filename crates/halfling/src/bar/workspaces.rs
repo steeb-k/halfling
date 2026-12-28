@@ -2,9 +2,9 @@
 
 use gtk::accessible::Property;
 use gtk::prelude::*;
-use halfling_niri::{Niri, OutputState, Workspace};
+use halfling_niri::{Niri, Workspace};
 
-use super::{BarModule, Context};
+use super::{BarModule, Context, Topic, Update};
 
 pub struct Workspaces {
     container: gtk::Box,
@@ -46,7 +46,12 @@ impl BarModule for Workspaces {
         self.container.clone().upcast()
     }
 
-    fn update(&mut self, state: &OutputState) {
+    fn topics(&self) -> &'static [Topic] {
+        &[Topic::Niri]
+    }
+
+    fn update(&mut self, update: &Update) {
+        let Update::Niri(state) = update else { return };
         // Rebuild only when the set changes, to keep hover and tooltips.
         let same = self
             .buttons

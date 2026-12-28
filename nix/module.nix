@@ -34,7 +34,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [
+      cfg.package
+      # The status icons are looked up in the icon theme.
+      pkgs.adwaita-icon-theme
+    ];
     environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 
     # "halfling" in display managers: generates niri's config, then starts niri.

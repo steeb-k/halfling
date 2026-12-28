@@ -413,7 +413,10 @@ pub(crate) mod tests {
             "Mod+Q repeat=false { close-window; }",
             "Mod+WheelScrollDown cooldown-ms=150 { focus-workspace-down; }",
             "Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }",
-            "XF86AudioMute allow-when-locked=true { spawn \"wpctl\"",
+            "XF86AudioMute allow-when-locked=true { spawn \"halflingctl\" \"volume\" \"mute\"; }",
+            "XF86AudioRaiseVolume allow-when-locked=true { spawn \"halflingctl\" \"volume\" \"up\"; }",
+            "XF86AudioMicMute allow-when-locked=true { spawn \"halflingctl\" \"mic\" \"mute\"; }",
+            "XF86MonBrightnessDown allow-when-locked=true { spawn \"halflingctl\" \"brightness\" \"down\"; }",
             "Mod+Equal { set-column-width \"+10%\"; }",
         ] {
             assert!(text.contains(line), "missing {line}\n{text}");

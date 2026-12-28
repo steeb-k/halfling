@@ -146,6 +146,7 @@ fn status(paths: &Paths, loaded: &Loaded) -> ExitCode {
                 println!("now:       niri rejects the config\n{}", indent(&error));
             }
             Validation::Unavailable => println!("now:       niri is not on PATH to check it"),
+            Validation::TimedOut => println!("now:       niri validate did not finish in time"),
         }
     }
     ExitCode::SUCCESS

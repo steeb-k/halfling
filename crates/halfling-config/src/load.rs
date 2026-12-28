@@ -277,6 +277,42 @@ mod tests {
     }
 
     #[test]
+    fn service_sections_default_and_merge() {
+        let defaults = layers(&[]).config;
+        assert_eq!((defaults.audio.step, defaults.audio.max), (5, 100));
+        assert_eq!((defaults.brightness.step, defaults.brightness.min), (5, 1));
+        assert!(defaults.osd.enabled);
+        assert_eq!(defaults.osd.timeout_ms, 1500);
+        assert_eq!(defaults.bar.end, [Module::Status]);
+
+        let loaded = layers(&[
+            "[audio]\nmax = 150\n[osd]\nenabled = false",
+            "[audio]\nstep = 2\n[brightness]\nmin = 0",
+        ]);
+        assert!(loaded.errors.is_empty() && loaded.warnings.is_empty());
+        let config = loaded.config;
+        assert_eq!((config.audio.step, config.audio.max), (2, 150));
+        assert_eq!(config.brightness.min, 0);
+        assert!(!config.osd.enabled);
+    }
+
+    #[test]
+    fn service_values_are_checked() {
+        for (text, key) in [
+            ("[audio]\nstep = 0", "audio.step"),
+            ("[audio]\nmax = 151", "audio.max"),
+            ("[brightness]\nstep = 101", "brightness.step"),
+            ("[brightness]\nmin = 101", "brightness.min"),
+            ("[osd]\ntimeout_ms = 5", "osd.timeout_ms"),
+            ("[audio]\nstep = -1", "audio.step"),
+        ] {
+            let error = rejected(text);
+            assert_eq!(error.key.as_deref(), Some(key), "{error}");
+            assert_eq!(error.line, Some(2), "{error}");
+        }
+    }
+
+    #[test]
     fn unknown_keys_warn_and_are_ignored() {
         let loaded = layers(&["nonsense = 1\n[bar]\nsize = 30\nwobble = true\n[bar.clock]\nx = 1"]);
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);

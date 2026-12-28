@@ -1,6 +1,7 @@
 //! One bar window on one monitor, holding the modules named in the config.
 
 mod clock;
+pub mod status;
 mod window_title;
 mod workspaces;
 
@@ -10,14 +11,52 @@ use gtk::gdk;
 use gtk::prelude::*;
 use halfling_config::{Bar, Module, Position};
 use halfling_niri::{Niri, OutputState};
+use halfling_services::{audio, battery, bluetooth, network};
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
+use crate::app::Msg;
+
 const NAMESPACE: &str = "halfling-bar";
+
+/// The kinds of state a module can ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Topic {
+    Niri,
+    Audio,
+    Network,
+    Bluetooth,
+    Battery,
+}
+
+/// New state of one topic.
+#[derive(Debug, Clone)]
+pub enum Update {
+    /// Of this bar's output.
+    Niri(OutputState),
+    Audio(audio::State),
+    Network(network::State),
+    Bluetooth(bluetooth::State),
+    Battery(battery::State),
+}
+
+impl Update {
+    pub fn topic(&self) -> Topic {
+        match self {
+            Self::Niri(_) => Topic::Niri,
+            Self::Audio(_) => Topic::Audio,
+            Self::Network(_) => Topic::Network,
+            Self::Bluetooth(_) => Topic::Bluetooth,
+            Self::Battery(_) => Topic::Battery,
+        }
+    }
+}
 
 /// What a module is given when it is built.
 pub struct Context<'a> {
     pub config: &'a Bar,
     pub niri: &'a Niri,
+    /// For modules that act on something the shell owns.
+    pub shell: &'a relm4::Sender<Msg>,
 }
 
 impl Context<'_> {
@@ -34,8 +73,20 @@ impl Context<'_> {
 pub trait BarModule {
     fn widget(&self) -> gtk::Widget;
 
-    /// Niri state for this bar's output changed.
-    fn update(&mut self, _state: &OutputState) {}
+    /// What [`Self::update`] is to be called with.
+    fn topics(&self) -> &'static [Topic] {
+        &[]
+    }
+
+    /// Something in one of those topics changed.
+    fn update(&mut self, _update: &Update) {}
+}
+
+/// Gives a module an update if it asked for that topic.
+fn deliver(module: &mut dyn BarModule, update: &Update) {
+    if module.topics().contains(&update.topic()) {
+        module.update(update);
+    }
 }
 
 /// `None` if the module has nothing to show on this kind of bar.
@@ -45,6 +96,7 @@ fn create(module: Module, context: &Context) -> Option<Box<dyn BarModule>> {
         Module::WindowTitle if context.config.position.is_vertical() => return None,
         Module::WindowTitle => Box::new(window_title::WindowTitle::new()),
         Module::Clock => Box::new(clock::Clock::new(context)),
+        Module::Status => Box::new(status::Status::new(context)),
     })
 }
 
@@ -52,7 +104,9 @@ pub struct BarInit {
     pub monitor: gdk::Monitor,
     pub config: Bar,
     pub niri: Niri,
-    pub state: OutputState,
+    pub shell: relm4::Sender<Msg>,
+    /// The present state of every topic.
+    pub current: Vec<Update>,
 }
 
 pub struct BarWindow {
@@ -61,7 +115,7 @@ pub struct BarWindow {
 
 impl SimpleComponent for BarWindow {
     type Init = BarInit;
-    type Input = OutputState;
+    type Input = Update;
     type Output = ();
     type Root = astal4::Window;
     type Widgets = ();
@@ -84,6 +138,7 @@ impl SimpleComponent for BarWindow {
         let context = Context {
             config: &init.config,
             niri: &init.niri,
+            shell: &init.shell,
         };
         let position = init.config.position;
         let orientation = context.orientation();
@@ -94,7 +149,9 @@ impl SimpleComponent for BarWindow {
             let section = gtk::Box::new(orientation, spacing);
             for &module in list {
                 if let Some(mut module) = create(module, &context) {
-                    module.update(&init.state);
+                    for update in &init.current {
+                        deliver(module.as_mut(), update);
+                    }
                     section.append(&module.widget());
                     modules.push(module);
                 }
@@ -138,9 +195,9 @@ impl SimpleComponent for BarWindow {
         }
     }
 
-    fn update(&mut self, state: OutputState, _sender: ComponentSender<Self>) {
+    fn update(&mut self, update: Update, _sender: ComponentSender<Self>) {
         for module in &mut self.modules {
-            module.update(&state);
+            deliver(module.as_mut(), &update);
         }
     }
 }

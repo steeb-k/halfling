@@ -665,22 +665,12 @@ fn default_binds() -> BTreeMap<String, Bind> {
     });
 
     for (key, command) in [
-        (
-            "XF86AudioRaiseVolume",
-            "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 3%+",
-        ),
-        (
-            "XF86AudioLowerVolume",
-            "wpctl set-volume @DEFAULT_AUDIO_SINK@ 3%-",
-        ),
-        (
-            "XF86AudioMute",
-            "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
-        ),
-        (
-            "XF86AudioMicMute",
-            "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle",
-        ),
+        ("XF86AudioRaiseVolume", "halflingctl volume up"),
+        ("XF86AudioLowerVolume", "halflingctl volume down"),
+        ("XF86AudioMute", "halflingctl volume mute"),
+        ("XF86AudioMicMute", "halflingctl mic mute"),
+        ("XF86MonBrightnessUp", "halflingctl brightness up"),
+        ("XF86MonBrightnessDown", "halflingctl brightness down"),
     ] {
         add(key, "spawn", &spawn(command), locked);
     }

@@ -1,10 +1,8 @@
 //! The title of the output's focused window.
 
+use super::{BarModule, Topic, Update};
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
-use halfling_niri::OutputState;
-
-use super::BarModule;
 
 /// Longer titles are cut off even if the bar has room.
 const MAX_CHARS: i32 = 60;
@@ -29,7 +27,12 @@ impl BarModule for WindowTitle {
         self.label.clone().upcast()
     }
 
-    fn update(&mut self, state: &OutputState) {
+    fn topics(&self) -> &'static [Topic] {
+        &[Topic::Niri]
+    }
+
+    fn update(&mut self, update: &Update) {
+        let Update::Niri(state) = update else { return };
         let title = state.window_title.as_deref().unwrap_or_default();
         self.label.set_text(&title.replace(['\n', '\r'], " "));
     }

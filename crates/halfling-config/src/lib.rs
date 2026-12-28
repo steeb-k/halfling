@@ -11,7 +11,9 @@ pub mod strftime;
 
 pub use load::{ConfigError, Loaded, Warning, load, load_layers};
 pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
-pub use schema::{Appearance, Bar, Clock, ColorScheme, Config, Module, Position};
+pub use schema::{
+    Appearance, Audio, Bar, Brightness, Clock, ColorScheme, Config, Module, Osd, Position,
+};
 
 impl Config {
     /// The config as TOML, for `halflingctl config show`.

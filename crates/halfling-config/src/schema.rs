@@ -19,6 +19,9 @@ const BAR_SIZES: std::ops::RangeInclusive<u32> = 16..=256;
 pub struct Config {
     pub appearance: Appearance,
     pub bar: Bar,
+    pub audio: Audio,
+    pub brightness: Brightness,
+    pub osd: Osd,
     pub niri: Niri,
 }
 
@@ -70,7 +73,7 @@ impl Default for Bar {
             size: 32,
             start: vec![Module::Workspaces, Module::WindowTitle],
             center: vec![Module::Clock],
-            end: Vec::new(),
+            end: vec![Module::Status],
             clock: Clock::default(),
         }
     }
@@ -100,6 +103,8 @@ pub enum Module {
     Workspaces,
     WindowTitle,
     Clock,
+    /// Network, Bluetooth, volume and battery.
+    Status,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +125,91 @@ impl Default for Clock {
             format_vertical: "%H%n%M".into(),
         }
     }
+}
+
+/// What the volume keys do, in percent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Audio {
+    #[serde(deserialize_with = "step")]
+    pub step: u32,
+    /// The keys do not go above this.
+    #[serde(deserialize_with = "volume_max")]
+    pub max: u32,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self { step: 5, max: 100 }
+    }
+}
+
+/// What the brightness keys do, in percent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Brightness {
+    #[serde(deserialize_with = "step")]
+    pub step: u32,
+    /// halfling never goes dimmer than this.
+    #[serde(deserialize_with = "brightness_min")]
+    pub min: u32,
+}
+
+impl Default for Brightness {
+    fn default() -> Self {
+        Self { step: 5, min: 1 }
+    }
+}
+
+/// The popup shown when `halflingctl` changes the volume or brightness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Osd {
+    pub enabled: bool,
+    #[serde(deserialize_with = "osd_timeout")]
+    pub timeout_ms: u32,
+}
+
+impl Default for Osd {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timeout_ms: 1500,
+        }
+    }
+}
+
+fn number_in<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    what: &str,
+    range: std::ops::RangeInclusive<u32>,
+) -> Result<u32, D::Error> {
+    let number = u32::deserialize(deserializer)?;
+    if !range.contains(&number) {
+        return Err(D::Error::custom(format!(
+            "{what} {number} is out of range ({} to {})",
+            range.start(),
+            range.end()
+        )));
+    }
+    Ok(number)
+}
+
+fn step<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "step", 1..=100)
+}
+
+/// PipeWire is not taken past 150%.
+fn volume_max<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "maximum volume", 1..=150)
+}
+
+fn brightness_min<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "minimum brightness", 0..=100)
+}
+
+fn osd_timeout<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "timeout", 100..=60_000)
 }
 
 fn bar_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

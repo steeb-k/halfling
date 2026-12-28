@@ -1,0 +1,16 @@
+[package]
+name = "halfling-services"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+halfling-ipc.workspace = true
+astal-battery.workspace = true
+astal-bluetooth.workspace = true
+astal-network.workspace = true
+astal-wp.workspace = true
+gio.workspace = true
+glib.workspace = true
+log.workspace = true

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub mod state;
+
 /// Overrides the socket path, used by tests.
 pub const SOCKET_ENV: &str = "HALFLING_SOCKET";
 
@@ -29,7 +31,49 @@ pub enum Request {
     Bar {
         action: BarAction,
     },
+    /// Every service's state.
+    Status,
+    Volume {
+        action: VolumeAction,
+    },
+    /// Toggle the default input's mute.
+    MicMute,
+    Brightness {
+        action: BrightnessAction,
+    },
+    PowerProfile {
+        action: ProfileAction,
+    },
     Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VolumeAction {
+    Up,
+    Down,
+    /// Toggle.
+    Mute,
+    /// Percent.
+    Set(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrightnessAction {
+    Up,
+    Down,
+    /// Percent.
+    Set(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileAction {
+    Get,
+    Set(String),
+    /// Activate the profile after the active one.
+    Cycle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,14 +84,28 @@ pub enum BarAction {
     Hide,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "response", rename_all = "kebab-case")]
 pub enum Response {
     Ok,
     Pong,
-    Version { version: String },
-    Bar { visible: bool },
-    Error { message: String },
+    Version {
+        version: String,
+    },
+    Bar {
+        visible: bool,
+    },
+    Error {
+        message: String,
+    },
+    /// What the request needs is missing on this machine.
+    Unavailable {
+        message: String,
+    },
+    Status(Box<state::Status>),
+    PowerProfile {
+        active: String,
+    },
 }
 
 /// `$HALFLING_SOCKET`, or else `$XDG_RUNTIME_DIR/halfling.sock`.
@@ -159,6 +217,79 @@ mod tests {
                 action: BarAction::Toggle,
             },
             r#"{"request":"bar","action":"toggle"}"#,
+        );
+    }
+
+    #[test]
+    fn service_requests_on_the_wire() {
+        round_trip(Request::Status, r#"{"request":"status"}"#);
+        round_trip(Request::MicMute, r#"{"request":"mic-mute"}"#);
+        for (action, wire) in [
+            (VolumeAction::Up, r#""up""#),
+            (VolumeAction::Down, r#""down""#),
+            (VolumeAction::Mute, r#""mute""#),
+            (VolumeAction::Set(40), r#"{"set":40}"#),
+        ] {
+            round_trip(
+                Request::Volume { action },
+                &format!(r#"{{"request":"volume","action":{wire}}}"#),
+            );
+        }
+        for (action, wire) in [
+            (BrightnessAction::Up, r#""up""#),
+            (BrightnessAction::Down, r#""down""#),
+            (BrightnessAction::Set(5), r#"{"set":5}"#),
+        ] {
+            round_trip(
+                Request::Brightness { action },
+                &format!(r#"{{"request":"brightness","action":{wire}}}"#),
+            );
+        }
+        for (action, wire) in [
+            (ProfileAction::Get, r#""get""#),
+            (ProfileAction::Cycle, r#""cycle""#),
+            (
+                ProfileAction::Set("power-saver".into()),
+                r#"{"set":"power-saver"}"#,
+            ),
+        ] {
+            round_trip(
+                Request::PowerProfile { action },
+                &format!(r#"{{"request":"power-profile","action":{wire}}}"#),
+            );
+        }
+    }
+
+    #[test]
+    fn service_responses_on_the_wire() {
+        round_trip(
+            Response::Unavailable {
+                message: "no backlight".into(),
+            },
+            r#"{"response":"unavailable","message":"no backlight"}"#,
+        );
+        round_trip(
+            Response::PowerProfile {
+                active: "balanced".into(),
+            },
+            r#"{"response":"power-profile","active":"balanced"}"#,
+        );
+        // The topics sit beside the tag, so that `status --json` is flat.
+        round_trip(
+            Response::Status(Box::default()),
+            concat!(
+                r#"{"response":"status","#,
+                r#""audio":{"available":false,"volume":0.0,"muted":false,"output_name":null,"#,
+                r#""input_present":false,"input_muted":false},"#,
+                r#""network":{"available":false,"primary":"none","connected":false,"#,
+                r#""connecting":false,"wifi_present":false,"wifi_enabled":false,"#,
+                r#""wifi_name":null,"wifi_strength":null},"#,
+                r#""bluetooth":{"available":false,"powered":false,"connected_devices":0},"#,
+                r#""battery":{"available":false,"level":0.0,"charging":false,"#,
+                r#""seconds_to_empty":null,"seconds_to_full":null},"#,
+                r#""power_profile":{"available":false,"active":null,"profiles":[]},"#,
+                r#""brightness":{"available":false,"level":0.0,"device":null}}"#,
+            ),
         );
     }
 

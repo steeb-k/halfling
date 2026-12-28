@@ -61,3 +61,28 @@
     background-color: var(--warning-color);
     opacity: 1;
 }
+
+.halfling-bar button.status {
+    min-width: 0;
+    min-height: 0;
+    padding: 2px 10px;
+    border-radius: 9999px;
+}
+
+.halfling-bar .vertical button.status {
+    padding: 10px 2px;
+}
+
+/* The popup: only the pill shows, not the surface around it. */
+window.halfling-osd {
+    background: none;
+}
+
+.halfling-osd .osd-content {
+    margin: 8px;
+    padding: 12px 20px;
+    border-radius: 9999px;
+    background-color: var(--popover-bg-color);
+    color: var(--popover-fg-color);
+    box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
+}

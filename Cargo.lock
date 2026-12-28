@@ -90,6 +90,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "astal-battery"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cca391b2afa05961dbcab8e4e2fde48a80bda09e16181b17f3ca138ea828f8c"
+dependencies = [
+ "astal-battery-sys",
+ "glib",
+]
+
+[[package]]
+name = "astal-battery-sys"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b284051ef6049af92fe61bbba4ef35e278faafda32ed7bcff415db18d9051de3"
+dependencies = [
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps",
+]
+
+[[package]]
+name = "astal-bluetooth"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc8c8efc47ff12802d65c3d632d120da59c0b05e07f1b3d2f698bf9095b0d998"
+dependencies = [
+ "astal-bluetooth-sys",
+ "gio",
+ "glib",
+]
+
+[[package]]
+name = "astal-bluetooth-sys"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c3200b66a50b7097ca0e293539724ea9bfb9ce38daf7fe8adc963e35c2ef0a4"
+dependencies = [
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps",
+]
+
+[[package]]
 name = "astal-io"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -107,6 +153,54 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2acd3513a8dce0b7c7364d115fd289ce7de8616ee7835f6999af1024bb203102"
 dependencies = [
  "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps",
+]
+
+[[package]]
+name = "astal-network"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11c503771cbabdffdd4d329a303aa592df6ef5aa451352a0599c3160802fd738"
+dependencies = [
+ "astal-network-sys",
+ "gio",
+ "glib",
+ "nm-rs",
+]
+
+[[package]]
+name = "astal-network-sys"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f7d751a76ae8e54e5e332ecabd3b21b5191acc4faf9639711f9bd37a2c35043"
+dependencies = [
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "nm-rs-sys",
+ "system-deps",
+]
+
+[[package]]
+name = "astal-wp"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38cc83f1e3a66f0de5c7e9a083670f7f445d788349144aa04a91dd89ef413370"
+dependencies = [
+ "astal-wp-sys",
+ "glib",
+]
+
+[[package]]
+name = "astal-wp-sys"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66098d9890acfd349cdea516f4de22f8ddf6f1f4e5ce1a11f10fad354ec6bc73"
+dependencies = [
  "glib-sys",
  "gobject-sys",
  "libc",
@@ -732,6 +826,7 @@ dependencies = [
  "halfling-config",
  "halfling-ipc",
  "halfling-niri",
+ "halfling-services",
  "libadwaita",
  "libc",
  "log",
@@ -771,6 +866,20 @@ dependencies = [
  "niri-ipc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "halfling-services"
+version = "0.1.0"
+dependencies = [
+ "astal-battery",
+ "astal-bluetooth",
+ "astal-network",
+ "astal-wp",
+ "gio",
+ "glib",
+ "halfling-ipc",
+ "log",
 ]
 
 [[package]]
@@ -1091,6 +1200,30 @@ checksum = "6a4adbddf4037ce047854d36a60b5bf80a7990b8db2f0a0b9ede7534b0bae09a"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nm-rs"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fcfe3b4326b201e193be20143aed261044cf700de8f76b3fc45f85d78939fb2e"
+dependencies = [
+ "gio",
+ "glib",
+ "nm-rs-sys",
+]
+
+[[package]]
+name = "nm-rs-sys"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "660e3f7dfce2de70f74e8538db12e8504372afcb57571ea674ab09ad2717307b"
+dependencies = [
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps",
 ]
 
 [[package]]
