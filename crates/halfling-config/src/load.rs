@@ -80,6 +80,7 @@ fn read(file: &Path) -> Option<(PathBuf, Result<String, String>)> {
 
 /// [`load`] without the filesystem: layers are given lowest first.
 pub fn load_layers(layers: impl IntoIterator<Item = (PathBuf, Result<String, String>)>) -> Loaded {
+    let mut config = Config::default();
     let mut merged = toml::Table::new();
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
@@ -94,21 +95,34 @@ pub fn load_layers(layers: impl IntoIterator<Item = (PathBuf, Result<String, Str
                 message: message.clone(),
             }),
         };
-        match checked {
-            Ok((table, unknown)) => {
+        // Files that are valid alone can still clash once merged: an enum may
+        // also be written as a table, `position = { top = {} }`.
+        let accepted = checked.and_then(|(table, unknown)| {
+            let mut candidate = merged.clone();
+            merge(&mut candidate, table);
+            match Config::deserialize(candidate.clone()) {
+                Ok(config) => Ok((config, candidate, unknown)),
+                Err(error) => Err(ConfigError {
+                    file: file.clone(),
+                    line: None,
+                    key: None,
+                    message: format!("conflicts with a lower layer: {}", error.message()),
+                }),
+            }
+        });
+        match accepted {
+            Ok((next, table, unknown)) => {
+                config = next;
+                merged = table;
                 warnings.extend(unknown.into_iter().map(|key| Warning {
                     file: file.clone(),
                     key,
                 }));
-                merge(&mut merged, table);
             }
             Err(error) => errors.push(error),
         }
     }
 
-    // Every layer was checked on its own and keys are independent, so the
-    // merged table is valid too.
-    let config = Config::deserialize(merged).expect("checked layers merge into a valid config");
     Loaded {
         config,
         warnings,
@@ -270,6 +284,17 @@ mod tests {
         let loaded = layers(&["[bar]\nsize = 40", "[bar]\nsize = "]);
         assert_eq!(loaded.config.bar.size, 40);
         assert_eq!(loaded.errors.len(), 1);
+    }
+
+    #[test]
+    fn files_that_clash_when_merged_are_an_error() {
+        let loaded = layers(&[
+            "[bar]\nposition = { bottom = {} }",
+            "[bar]\nposition = { left = {} }",
+        ]);
+        assert_eq!(loaded.config.bar.position, Position::Bottom);
+        assert_eq!(loaded.errors.len(), 1);
+        assert_eq!(loaded.errors[0].file, PathBuf::from("/1.toml"));
     }
 
     #[test]

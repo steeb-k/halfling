@@ -22,12 +22,15 @@ pub enum Msg {
     /// A config file or the stylesheet changed.
     FilesChanged,
     MonitorsChanged,
+    /// A new monitor's connector name arrived.
+    MonitorNamed,
     /// A request from the control socket and where to send the answer.
     Ipc(Request, mpsc::Sender<Response>),
     Quit,
 }
 
 pub struct Shell {
+    input: relm4::Sender<Msg>,
     paths: Paths,
     config: Config,
     niri: Niri,
@@ -81,6 +84,7 @@ impl SimpleComponent for Shell {
 
         let niri = Niri::from_env();
         let mut model = Shell {
+            input: input.clone(),
             styles: Styles::new(paths.style.clone()),
             config: loaded.config,
             niri: niri.clone(),
@@ -130,14 +134,13 @@ impl SimpleComponent for Shell {
         match message {
             Msg::Niri(snapshot) => {
                 self.snapshot = snapshot;
-                for (monitor, bar) in &self.bars {
-                    bar.emit(output_state(&self.snapshot, monitor));
-                }
+                self.update_bars();
             }
             Msg::FilesChanged => {
                 let _ = self.reload();
             }
             Msg::MonitorsChanged => self.sync_bars(),
+            Msg::MonitorNamed => self.update_bars(),
             Msg::Ipc(request, reply) => {
                 let response = self.handle(request);
                 // The client may have given up.
@@ -243,6 +246,13 @@ impl Shell {
         });
     }
 
+    /// Gives every bar the current state of its output.
+    fn update_bars(&self) {
+        for (monitor, bar) in &self.bars {
+            bar.emit(output_state(&self.snapshot, monitor));
+        }
+    }
+
     /// Makes the bars match the monitors and whether bars are wanted.
     fn sync_bars(&mut self) {
         let monitors: Vec<gdk::Monitor> = match gdk::Display::default() {
@@ -257,6 +267,14 @@ impl Shell {
         for monitor in monitors {
             if self.bars.iter().any(|(known, _)| *known == monitor) {
                 continue;
+            }
+            // GTK lists a new monitor before it knows its connector, and niri
+            // may have nothing more to say once the name is there.
+            if monitor.connector().is_none() {
+                let input = self.input.clone();
+                monitor.connect_connector_notify(move |_| {
+                    let _ = input.send(Msg::MonitorNamed);
+                });
             }
             let bar = BarWindow::builder()
                 .launch(BarInit {
