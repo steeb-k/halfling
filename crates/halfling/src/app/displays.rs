@@ -15,9 +15,10 @@ use halfling_niri::{Entry, Niri, Outcome, Verdict};
 use super::{Msg, Shell};
 use crate::display_change::{self, COUNTDOWN};
 
-/// How long niri gets to take up the new files. It looks for changes every
-/// half second.
-const TAKE_UP: Duration = Duration::from_secs(3);
+/// How often niri is asked whether it has taken up the new files, for 3 s in
+/// all. It looks for changes every half second. Counted in answers, so that a
+/// niri too busy to answer is not taken for one that disagrees.
+const LOOKS: u32 = 15;
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
 const OVERRIDDEN: &str = "The change did not take effect: another setting overrides this display, \
@@ -291,13 +292,14 @@ impl Shell {
 
 /// niri's verdict on a change, as soon as it shows all of it.
 fn watch(niri: &Niri, before: &[Display], changes: &[OutputChange]) -> Result<Verdict, String> {
-    let deadline = Instant::now() + TAKE_UP;
-    loop {
+    let mut verdict = Verdict::NotApplied;
+    for _ in 0..LOOKS {
         thread::sleep(LOOK_AGAIN);
         let now = niri.displays().map_err(|error| error.to_string())?;
-        let verdict = halfling_niri::check_change(before, &now, changes);
-        if verdict == Verdict::Applied || Instant::now() >= deadline {
-            return Ok(verdict);
+        verdict = halfling_niri::check_change(before, &now, changes);
+        if verdict == Verdict::Applied {
+            break;
         }
     }
+    Ok(verdict)
 }

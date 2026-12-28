@@ -34,6 +34,8 @@ pub enum Msg {
     Written,
     /// A page was selected in the sidebar, as the arrow keys do.
     Selected(SettingsPage),
+    /// Another row was selected only because the focus landed on it.
+    Strayed,
     /// A page was picked in the sidebar, to be looked at.
     Picked(SettingsPage),
 }
@@ -106,6 +108,9 @@ impl SimpleComponent for Window {
         let stack = gtk::Stack::new();
         let sidebar = gtk::ListBox::new();
         sidebar.add_css_class("navigation-sidebar");
+        // Tab goes on to the page. Stepping through the rows would go through
+        // every page on the way.
+        sidebar.set_tab_behavior(gtk::ListTabBehavior::Item);
         sidebar.update_property(&[gtk::accessible::Property::Label("Pages")]);
         for page in SettingsPage::ALL {
             let widget: gtk::Widget = match page {
@@ -168,9 +173,25 @@ impl SimpleComponent for Window {
             }
         });
 
+        // When the window widens, the Back button goes and GTK moves its focus to
+        // some row here, selecting it. That is nobody's choice of a page.
+        let arriving = Rc::new(Cell::new(false));
+        let focus = gtk::EventControllerFocus::new();
+        let entered = arriving.clone();
+        focus.connect_enter(move |_| {
+            entered.set(true);
+            let entered = entered.clone();
+            glib::idle_add_local_once(move || entered.set(false));
+        });
+        sidebar.add_controller(focus);
+
         let input = sender.input_sender().clone();
         sidebar.connect_row_selected(move |_, row| {
-            if let Some(page) = row.and_then(|row| SettingsPage::ALL.get(row.index() as usize)) {
+            if arriving.get() {
+                let _ = input.send(Msg::Strayed);
+            } else if let Some(page) =
+                row.and_then(|row| SettingsPage::ALL.get(row.index() as usize))
+            {
                 let _ = input.send(Msg::Selected(*page));
             }
         });
@@ -232,6 +253,12 @@ impl SimpleComponent for Window {
                     self.show_page();
                 }
             }
+            Msg::Strayed => {
+                let row = self.select(self.page);
+                if let Some(row) = row.filter(|_| self.sidebar.focus_child().is_some()) {
+                    row.grab_focus();
+                }
+            }
             Msg::Picked(page) => {
                 self.select(page);
                 self.split.set_show_content(true);
@@ -249,7 +276,7 @@ impl SimpleComponent for Window {
                 }
             }
             Msg::Shell(version) => {
-                self.shell_banner.set_revealed(version.is_none());
+                reveal(&self.shell_banner, version.is_none());
                 self.displays.set_shell(version.is_some());
                 self.about.set_shell(version);
             }
@@ -259,15 +286,15 @@ impl SimpleComponent for Window {
 }
 
 impl Window {
-    fn select(&mut self, page: SettingsPage) {
+    /// The page's row in the sidebar.
+    fn select(&mut self, page: SettingsPage) -> Option<gtk::ListBoxRow> {
         self.page = page;
         self.stack.set_visible_child_name(page.name());
         self.content.set_title(title(page).0);
-        let index = SettingsPage::ALL.iter().position(|known| *known == page);
-        if let Some(index) = index {
-            self.sidebar
-                .select_row(self.sidebar.row_at_index(index as i32).as_ref());
-        }
+        let index = SettingsPage::ALL.iter().position(|known| *known == page)?;
+        let row = self.sidebar.row_at_index(index as i32)?;
+        self.sidebar.select_row(Some(&row));
+        Some(row)
     }
 
     /// Fetches what the page on screen shows from elsewhere.
@@ -291,7 +318,7 @@ impl Window {
                 .set_title(&format!("A config file has an error: {error}")),
             None => self.config_banner.set_title(""),
         }
-        self.config_banner.set_revealed(!loaded.errors.is_empty());
+        reveal(&self.config_banner, !loaded.errors.is_empty());
         // As the shell, so that the window matches.
         if loaded.errors.is_empty() {
             let appearance = &loaded.config.appearance;
@@ -301,11 +328,19 @@ impl Window {
                 ColorScheme::Dark => adw::ColorScheme::ForceDark,
             });
             self.font.load_from_string(&format!(
-                "window.halfling-settings {{ font-family: \"{}\"; }}",
+                "window.halfling-settings, window.halfling-settings popover \
+                 {{ font-family: \"{}\"; }}",
                 appearance.font
             ));
         }
     }
+}
+
+/// Hidden altogether when it does not apply: a banner that is only not revealed
+/// still tells a screen reader what it says.
+fn reveal(banner: &adw::Banner, applies: bool) {
+    banner.set_visible(applies);
+    banner.set_revealed(applies);
 }
 
 fn check_shell(sender: &ComponentSender<Window>) {

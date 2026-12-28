@@ -196,7 +196,9 @@ pub fn apply(paths: &Paths, edits: &[Edit]) -> Result<Change, EditError> {
 
 /// Takes a change back. If nothing else has written the file since, it becomes
 /// byte for byte what it was, or goes away if there was none. Otherwise only
-/// the changed keys are put back: those that were absent are removed again.
+/// the changed keys are put back: those that were absent are removed again, and
+/// those that no longer say what the change wrote are someone else's now and
+/// stay.
 pub fn restore(saved: &Saved) -> Result<Change, EditError> {
     let file = &saved.file;
     let current = read_existing(file)?;
@@ -214,7 +216,11 @@ pub fn restore(saved: &Saved) -> Result<Change, EditError> {
     }
     let current = current.unwrap_or_default();
     let mut document = parse(file, &current)?;
+    let written = parse(file, &saved.after)?;
     for (key, previous) in &saved.previous {
+        if value_at(document.as_table(), key) != value_at(written.as_table(), key) {
+            continue;
+        }
         match previous {
             Some(text) => {
                 let value = text.parse::<Value>().map_err(|error| {
@@ -959,6 +965,22 @@ font = \"IBM Plex Sans\"
         let config = scratch.loaded().config;
         assert_eq!(config.appearance.color_scheme, ColorScheme::Dark);
         assert!(config.niri.outputs["DP-1"].off);
+    }
+
+    #[test]
+    fn restoring_leaves_a_key_that_was_edited_since() {
+        let scratch = Scratch::new("restore-edited");
+        scratch.write("[niri.outputs.Virtual-1]\nscale = 2\n");
+        let prepared = prepare(&scratch.paths, &display_change()).unwrap();
+        prepared.commit().unwrap();
+        scratch.write(&scratch.text().replace("1.5", "1.75"));
+        restore(prepared.saved()).unwrap();
+        assert_eq!(scratch.text(), "[niri.outputs.Virtual-1]\nscale = 1.75\n");
+
+        // Nor does a file that was deleted come back in part.
+        fs::remove_file(scratch.user()).unwrap();
+        restore(prepared.saved()).unwrap();
+        assert!(!scratch.user().exists());
     }
 
     #[test]

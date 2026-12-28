@@ -177,7 +177,7 @@ impl Group {
                 }
             }
             Kind::Number { min, max, .. } => {
-                let row = adw::SpinRow::with_range(min.into(), max.into(), 1.0);
+                let row = spin_row(min.into(), max.into());
                 row.set_subtitle(setting.subtitle);
                 Widget::Number(row)
             }
@@ -306,6 +306,18 @@ impl Group {
         }
         self.syncing.set(false);
     }
+}
+
+/// A row for a whole number. libadwaita gives spin rows a role that leaves them
+/// and all in them out of the accessibility tree; as a list item, like other
+/// rows, it is there.
+pub fn spin_row(min: f64, max: f64) -> adw::SpinRow {
+    adw::SpinRow::builder()
+        .accessible_role(gtk::AccessibleRole::ListItem)
+        .adjustment(&gtk::Adjustment::new(min, min, max, 1.0, 10.0, 0.0))
+        .climb_rate(1.0)
+        .numeric(true)
+        .build()
 }
 
 /// The values of a choice row and their names. The current value is always

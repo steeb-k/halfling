@@ -14,6 +14,7 @@ use halfling_ipc::display::{ChangeEnd, Display, DisplayMode, OutputChange};
 use halfling_ipc::{Request, Response};
 use halfling_niri::{Entry, Niri};
 
+use crate::bind::spin_row;
 use crate::model::{self, Choice, ORIENTATIONS};
 use crate::shell;
 use crate::store::Store;
@@ -66,7 +67,7 @@ fn switch(title: &str) -> adw::SwitchRow {
 }
 
 fn spin(title: &str) -> adw::SpinRow {
-    let row = adw::SpinRow::with_range(-POSITIONS, POSITIONS, 1.0);
+    let row = spin_row(-POSITIONS, POSITIONS);
     row.set_title(title);
     row
 }
@@ -650,6 +651,14 @@ impl Displays {
         dialog.set_close_response("revert");
         let this = self.this.clone();
         dialog.connect_response(None, move |_, response| {
+            // Closing the dialog from here is a response too, but nobody's
+            // answer: the change it asked about is already over.
+            if this
+                .upgrade()
+                .is_none_or(|this| this.waiting.borrow().is_none())
+            {
+                return;
+            }
             let request = if response == "keep" {
                 Request::DisplayKeep
             } else {

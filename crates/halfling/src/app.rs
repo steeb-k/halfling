@@ -448,7 +448,9 @@ impl Shell {
             }
             PanelMsg::Settings => {
                 self.panel.hide();
-                if let Response::Error { message } = self.open_settings(None) {
+                if let Response::Error { message } | Response::Unavailable { message } =
+                    self.open_settings(None)
+                {
                     log::warn!("{message}");
                 }
                 return;

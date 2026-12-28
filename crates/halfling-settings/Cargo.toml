@@ -10,5 +10,5 @@ halfling-config.workspace = true
 halfling-ipc.workspace = true
 halfling-niri.workspace = true
 adw = { workspace = true, features = ["v1_5"] }
-gtk.workspace = true
+gtk = { workspace = true, features = ["v4_18"] }
 relm4.workspace = true

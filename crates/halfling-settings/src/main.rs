@@ -9,6 +9,8 @@ mod shell;
 mod store;
 mod window;
 
+use std::time::Duration;
+
 use adw::prelude::*;
 use gtk::{gio, glib};
 use halfling_ipc::SettingsPage;
@@ -61,6 +63,14 @@ fn main() -> glib::ExitCode {
             }
         },
     );
+    // relm4 waits for one more event once the application has run. A process
+    // that only handed its command line over gets none, and would never exit.
+    app.connect_handle_local_options(|app, _| {
+        if app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+            glib::timeout_add_local(Duration::from_millis(50), || glib::ControlFlow::Continue);
+        }
+        std::ops::ControlFlow::Continue(())
+    });
     RelmApp::from_app(app)
         .with_broker(&BROKER)
         // Presented when told which page to show.
