@@ -158,11 +158,14 @@ fn only_cards_take_input(window: &astal4::Window, column: &gtk::Box) {
     let (Some(surface), Some(clock)) = (window.surface(), window.frame_clock()) else {
         return;
     };
-    let (window, column) = (window.downgrade(), column.downgrade());
+    // The clock belongs to the surface, so none of these may keep it alive.
+    let (surface, window, column) = (surface.downgrade(), window.downgrade(), column.downgrade());
     let last = RefCell::new(None);
     // Once per frame drawn, after the cards have been given their places.
     clock.connect_layout(move |_| {
-        let (Some(window), Some(column)) = (window.upgrade(), column.upgrade()) else {
+        let (Some(surface), Some(window), Some(column)) =
+            (surface.upgrade(), window.upgrade(), column.upgrade())
+        else {
             return;
         };
         let mut cards = Vec::new();
