@@ -107,9 +107,13 @@ impl QuickSettings {
         // The compositor closes it when its monitor goes; it is used again.
         window.set_hide_on_close(true);
 
+        // The power menu brings its own space, so that none is left when it is
+        // closed.
+        let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        surface.add_css_class("qs-content");
+        surface.set_width_request(WIDTH);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        content.add_css_class("qs-content");
-        content.set_width_request(WIDTH);
+        surface.append(&content);
 
         // Header: the battery, then the buttons.
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -172,9 +176,9 @@ impl QuickSettings {
         pills[POWER_MODE].on_click(shell, PanelMsg::CycleProfile);
         pills[DARK].on_click(shell, PanelMsg::DarkStyle);
         content.append(&grid);
-        content.append(&power.revealer);
+        surface.append(&power.revealer);
 
-        window.set_child(Some(&content));
+        window.set_child(Some(&surface));
         window.set_application(Some(&relm4::main_application()));
 
         let keys = gtk::EventControllerKey::new();

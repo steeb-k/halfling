@@ -34,7 +34,7 @@ pub struct PowerSection {
     pub button: gtk::ToggleButton,
     pub revealer: gtk::Revealer,
     menu: gtk::Box,
-    first: gtk::Button,
+    rows: Vec<(SessionAction, gtk::Button)>,
     confirmation: gtk::Box,
     question: gtk::Label,
     confirm: gtk::Button,
@@ -89,7 +89,7 @@ impl PowerSection {
         let section = Rc::new(Self {
             button,
             revealer,
-            first: rows[0].1.clone(),
+            rows,
             menu,
             confirmation,
             question,
@@ -105,7 +105,8 @@ impl PowerSection {
                 section.change(PowerMenu::toggle);
             }
         });
-        for (action, row) in rows {
+        for (action, row) in &section.rows {
+            let action = *action;
             let weak = Rc::downgrade(&section);
             let shell = shell.clone();
             row.connect_clicked(move |_| {
@@ -125,8 +126,8 @@ impl PowerSection {
         let weak = Rc::downgrade(&section);
         section.cancel.connect_clicked(move |_| {
             if let Some(section) = weak.upgrade() {
-                section.change(PowerMenu::cancel);
-                section.first.grab_focus();
+                let asked = section.change(PowerMenu::cancel);
+                section.focus_row(asked);
             }
         });
         let weak = Rc::downgrade(&section);
@@ -173,7 +174,16 @@ impl PowerSection {
     /// Expands the menu and puts the keyboard on its first row.
     pub fn open(&self) {
         self.change(|menu| *menu = PowerMenu::Open);
-        self.first.grab_focus();
+        self.focus_row(None);
+    }
+
+    /// Back to the row that was asked about, not the first: pressing Enter
+    /// once too often must not land on Suspend, which nothing confirms.
+    fn focus_row(&self, asked: Option<SessionAction>) {
+        let row = self.rows.iter().find(|(action, _)| Some(*action) == asked);
+        if let Some((_, row)) = row.or(self.rows.first()) {
+            row.grab_focus();
+        }
     }
 
     pub fn close(&self) {

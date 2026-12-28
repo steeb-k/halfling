@@ -117,6 +117,10 @@ window.halfling-quick-settings {
     font-weight: normal;
 }
 
+.halfling-quick-settings .qs-power {
+    margin-top: 12px;
+}
+
 /* The one that is not a button still lines up with those that are. */
 .halfling-quick-settings .qs-fixed {
     background-color: rgb(127 127 127 / 12%);

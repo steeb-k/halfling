@@ -145,8 +145,12 @@ impl PowerMenu {
         };
     }
 
-    /// A row of the menu. Returns the action if it is to happen now.
+    /// A row of the menu. Returns the action if it is to happen now. The rows
+    /// are still there while the menu slides shut, but no longer do anything.
     pub fn choose(&mut self, action: SessionAction, now: Instant) -> Option<SessionAction> {
+        if *self != Self::Open {
+            return None;
+        }
         if action.needs_confirmation() {
             *self = Self::Confirming(action, now);
             None
@@ -156,8 +160,14 @@ impl PowerMenu {
         }
     }
 
-    pub fn cancel(&mut self) {
+    /// Returns what was being asked about.
+    pub fn cancel(&mut self) -> Option<SessionAction> {
+        let asked = match *self {
+            Self::Confirming(action, _) => Some(action),
+            _ => None,
+        };
         *self = Self::Open;
+        asked
     }
 
     /// The confirmation's own button.
@@ -281,7 +291,7 @@ mod tests {
         assert_eq!(menu.choose(SessionAction::Restart, start), None);
         // The second half of a double click.
         assert_eq!(menu.confirm(later(100)), None);
-        menu.cancel();
+        assert_eq!(menu.cancel(), Some(SessionAction::Restart));
         assert_eq!(menu, PowerMenu::Open);
         assert_eq!(menu.confirm(later(1000)), None);
 
@@ -294,6 +304,9 @@ mod tests {
             menu.choose(SessionAction::Suspend, start),
             Some(SessionAction::Suspend)
         );
+        // A second click on it, while the menu closes.
+        assert_eq!(menu.choose(SessionAction::Suspend, later(100)), None);
+        assert_eq!(menu, PowerMenu::Closed);
     }
 
     #[test]
