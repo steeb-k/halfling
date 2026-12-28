@@ -16,14 +16,16 @@ use halfling_ipc::display::Display;
 use halfling_ipc::{
     BarAction, BrightnessAction, Page, ProfileAction, QuickSettingsAction, Request, Response,
     SettingsPage, VolumeAction,
+    notification::{DndAction, NotificationAction},
 };
 use halfling_niri::{Niri, Outcome, OutputState, Snapshot, Verdict};
-use halfling_services::{Error, Services, Subscription, audio, step};
+use halfling_services::{Error, Services, Subscription, audio, notifications, step};
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
 
-use crate::bar::{BarInit, BarWindow, Update, tray};
+use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator, tray};
 use crate::display_change::Pending;
+use crate::notifications::{NotificationCenter, NotificationMsg, Popups};
 use crate::osd::{self, Osd};
 use crate::quick_settings::{PanelMsg, QuickSettings, StatusClick};
 use crate::server::Server;
@@ -59,6 +61,13 @@ pub enum Msg {
     /// The status button was pressed, then clicked.
     StatusPressed,
     StatusClicked,
+    /// The notifications changed.
+    NotificationsChanged,
+    /// Something was asked for in a popup or in the list.
+    Notification(NotificationMsg),
+    /// The bar's notification button was pressed, then clicked.
+    NotificationsPressed,
+    NotificationsClicked,
     /// Something was asked for in the quick settings panel.
     Panel(PanelMsg),
     /// Writing niri's files finished.
@@ -115,9 +124,12 @@ pub struct Shell {
     osd: Osd,
     panel: QuickSettings,
     status_click: StatusClick,
+    popups: Popups,
+    center: NotificationCenter,
+    center_click: StatusClick,
     system: RealSystem,
     started: Instant,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// What niri's files depend on.
@@ -160,14 +172,17 @@ impl SimpleComponent for Shell {
         let mut pending = Pending::new(paths.state.clone());
         match pending.recover() {
             Some(Ok(())) => log::info!("reverted the display change that was pending"),
-            Some(Err(error)) => log::error!("cannot revert a pending display change: {error}"),
+            Some(Err(error)) => log::error!(
+                "cannot revert a pending display change yet; trying again when the file changes: \
+                 {error}"
+            ),
             None => {}
         }
         let loaded = halfling_config::load(&paths);
         let reported = problems(&loaded);
         log_problems(&loaded, "");
 
-        let services = Services::new();
+        let services = Services::new(paths.state.as_deref());
         let subscriptions = subscribe(&services, &input);
         let niri = Niri::from_env();
         let initial = loaded.clone();
@@ -192,7 +207,13 @@ impl SimpleComponent for Shell {
             osd: Osd::default(),
             panel: QuickSettings::new(&input),
             status_click: StatusClick::default(),
-            system: RealSystem { niri: niri.clone() },
+            popups: Popups::new(&input),
+            center: NotificationCenter::new(&input),
+            center_click: StatusClick::default(),
+            system: RealSystem {
+                niri: niri.clone(),
+                state: paths.state.clone(),
+            },
             started: Instant::now(),
             _subscriptions: subscriptions,
             paths,
@@ -200,6 +221,7 @@ impl SimpleComponent for Shell {
         model.sync_niri(&initial, true);
         model.apply_appearance();
         model.panel.configure(&model.config);
+        model.configure_notifications();
         model.refresh_panel();
         model.sync_tray();
         model.sync_bars();
@@ -258,14 +280,28 @@ impl SimpleComponent for Shell {
             }
             Msg::StatusClicked => {
                 if self.status_click.click(self.panel.visible()) {
-                    self.panel.show(false);
+                    self.show_panel(false);
                 } else {
                     self.panel.hide();
+                }
+            }
+            Msg::NotificationsChanged => self.notifications_changed(),
+            Msg::Notification(message) => self.notification_asked(message),
+            Msg::NotificationsPressed => {
+                self.center_click
+                    .press(self.center.visible(), Instant::now());
+            }
+            Msg::NotificationsClicked => {
+                if self.center_click.click(self.center.visible()) {
+                    self.show_center();
+                } else {
+                    self.center.hide();
                 }
             }
             Msg::Panel(message) => self.panel_asked(message),
             Msg::Generated(outcome) => self.generated(outcome),
             Msg::FilesChanged => {
+                self.retry_revert();
                 let _ = self.reload(false);
             }
             Msg::MonitorsChanged => self.sync_bars(),
@@ -306,6 +342,7 @@ impl SimpleComponent for Shell {
                 relm4::main_application().quit();
             }
         }
+        self.sync_panels();
     }
 }
 
@@ -354,13 +391,28 @@ impl Shell {
             Request::QuickSettings { action } => {
                 match action {
                     QuickSettingsAction::Toggle if self.panel.visible() => self.panel.hide(),
-                    QuickSettingsAction::Toggle => self.panel.show(false),
+                    QuickSettingsAction::Toggle => self.show_panel(false),
                     QuickSettingsAction::Show { page } => {
-                        self.panel.show(page == Some(Page::Power));
+                        self.show_panel(page == Some(Page::Power));
                     }
                     QuickSettingsAction::Hide => self.panel.hide(),
                 }
                 Response::Ok
+            }
+            Request::Notifications { action } => self.notifications_request(action),
+            Request::DoNotDisturb { action } => {
+                let notifications = &self.services.notifications;
+                let now = notifications.do_not_disturb();
+                let on = match action {
+                    DndAction::On => true,
+                    DndAction::Off => false,
+                    DndAction::Toggle => !now,
+                    DndAction::Status => now,
+                };
+                if on != now {
+                    notifications.set_do_not_disturb(on);
+                }
+                Response::DoNotDisturb { on }
             }
             Request::Lock => {
                 self.session(SessionAction::Lock);
@@ -368,6 +420,7 @@ impl Shell {
             }
             Request::Settings { page } => {
                 self.panel.hide();
+                self.center.hide();
                 self.open_settings(page)
             }
             // Answered when the change is on screen, in `update`.
@@ -378,7 +431,12 @@ impl Shell {
             Request::DisplayRevert => self.revert_displays(),
             Request::DisplayStatus => {
                 let (pending, last) = self.pending.status(Instant::now());
-                Response::DisplayStatus { pending, last }
+                let revert_waiting = self.pending.waiting().map(str::to_owned);
+                Response::DisplayStatus {
+                    pending,
+                    last,
+                    revert_waiting,
+                }
             }
             // The server sends `Msg::Quit` once the answer is written.
             Request::Quit => Response::Ok,
@@ -408,6 +466,7 @@ impl Shell {
     fn session(&mut self, action: SessionAction) {
         // Out of the way first; it may be what is on screen after unlocking.
         self.panel.hide();
+        self.center.hide();
         session::perform(&self.system, action, &self.config.session.lock_command);
     }
 
@@ -440,6 +499,10 @@ impl Shell {
                     log::warn!("{message}");
                     self.panel.show_message(&message);
                 }
+                Ok(())
+            }
+            PanelMsg::DoNotDisturb(on) => {
+                services.notifications.set_do_not_disturb(on);
                 Ok(())
             }
             PanelMsg::Session(action) => {
@@ -480,6 +543,106 @@ impl Shell {
         }
     }
 
+    /// Opens quick settings; the list is in the same corner and gives way.
+    fn show_panel(&mut self, power: bool) {
+        self.center.hide();
+        self.panel.show(power);
+    }
+
+    fn show_center(&mut self) {
+        self.panel.hide();
+        self.center.show(&self.services.notifications.state());
+    }
+
+    /// Popups stay out of the way while either panel is open, and what is in an
+    /// open list counts as seen.
+    fn sync_panels(&self) {
+        let notifications = &self.services.notifications;
+        notifications.set_list_open(self.center.visible());
+        notifications.set_held(self.panel.visible() || self.center.visible());
+    }
+
+    fn configure_notifications(&mut self) {
+        let config = &self.config.notifications;
+        self.services
+            .notifications
+            .configure(notifications::Limits {
+                timeout: Duration::from_millis(config.timeout_ms.into()),
+                max_visible: config.max_visible as usize,
+                history_max: config.history_max as usize,
+            });
+        self.popups.set_position(config.position);
+        self.center.set_bar(self.config.bar.position);
+    }
+
+    fn notification_indicator(&self) -> Update {
+        let state = self.services.notifications.state();
+        Update::Notifications(Indicator {
+            unread: state.unread,
+            do_not_disturb: state.do_not_disturb,
+            available: state.available,
+        })
+    }
+
+    fn notifications_changed(&mut self) {
+        let state = self.services.notifications.state();
+        self.popups.show(&state.popups);
+        self.center.update(&state);
+        let update = self.notification_indicator();
+        self.panel.update(&update);
+        for (_, bar) in &self.bars {
+            bar.emit(update.clone());
+        }
+    }
+
+    fn notifications_request(&mut self, action: NotificationAction) -> Response {
+        let notifications = &self.services.notifications;
+        match action {
+            NotificationAction::Toggle if self.center.visible() => self.center.hide(),
+            NotificationAction::Toggle | NotificationAction::Show => self.show_center(),
+            NotificationAction::Hide => self.center.hide(),
+            NotificationAction::List => {
+                let state = notifications.state();
+                return Response::Notifications {
+                    available: state.available,
+                    do_not_disturb: state.do_not_disturb,
+                    notifications: state.entries(),
+                };
+            }
+            NotificationAction::Clear => notifications.clear(),
+            NotificationAction::Dismiss(id) => {
+                if !notifications.dismiss(id) {
+                    return Response::Error {
+                        message: format!("there is no notification {id}"),
+                    };
+                }
+            }
+        }
+        Response::Ok
+    }
+
+    /// Carries out what was asked for in a popup or in the list.
+    fn notification_asked(&mut self, message: NotificationMsg) {
+        let notifications = &self.services.notifications;
+        match message {
+            NotificationMsg::Activate(id) => notifications.activate(id),
+            NotificationMsg::Invoke(id, key) => notifications.invoke(id, &key),
+            NotificationMsg::Dismiss(id) => {
+                notifications.dismiss(id);
+            }
+            NotificationMsg::Hover(id, hovered) => notifications.hover(id, hovered),
+            NotificationMsg::Clear => notifications.clear(),
+            NotificationMsg::DoNotDisturb(on) => notifications.set_do_not_disturb(on),
+            NotificationMsg::Close => self.center.hide(),
+            NotificationMsg::FocusLost => {
+                if self.center.visible() {
+                    self.center_click.focus_lost(Instant::now());
+                    self.center.hide();
+                }
+            }
+        }
+    }
+
     /// Writes the choice to the user's config and applies it at once. The
     /// error says why nothing changed.
     fn toggle_dark_style(&mut self) -> Result<(), String> {
@@ -507,6 +670,7 @@ impl Shell {
             Update::Battery(services.battery.state()),
             Update::PowerProfile(services.power_profile.state()),
             Update::Brightness(services.brightness.state()),
+            self.notification_indicator(),
         ]
     }
 
@@ -740,6 +904,7 @@ impl Shell {
             }
             // Placement and slider ranges. The panel stays open through this.
             self.panel.configure(&self.config);
+            self.configure_notifications();
             self.sync_tray();
             if old.bar != self.config.bar {
                 if old.bar.enabled != self.config.bar.enabled {
@@ -831,7 +996,7 @@ impl Shell {
 }
 
 /// Sends the changes of the services to the shell.
-fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 6] {
+fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 7] {
     // A failed send happens only during shutdown.
     let send = |input: relm4::Sender<Msg>| {
         move |update| {
@@ -840,6 +1005,7 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
     };
     let [audio, network, bluetooth, battery, profile, backlight] =
         std::array::from_fn(|_| send(input.clone()));
+    let notifications = input.clone();
     [
         services
             .audio
@@ -859,6 +1025,11 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
         services
             .brightness
             .subscribe(move |state| backlight(Update::Brightness(state.clone()))),
+        // Read by the shell when told: the state cannot cross threads, and
+        // messages have to be able to.
+        services.notifications.subscribe(move |_| {
+            let _ = notifications.send(Msg::NotificationsChanged);
+        }),
     ]
 }
 

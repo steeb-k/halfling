@@ -2,6 +2,7 @@
 //! niri made of them, and then wait to hear whether to keep it. Each step that
 //! takes time runs off the main loop and comes back as a message.
 
+use std::io;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,6 +21,9 @@ use crate::display_change::{self, COUNTDOWN};
 /// niri too busy to answer is not taken for one that disagrees.
 const LOOKS: u32 = 15;
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
+/// How long a niri that does not answer is waited for, so that one that is busy
+/// for a moment does not lose the change.
+const BUSY: Duration = Duration::from_secs(10);
 
 const OVERRIDDEN: &str = "The change did not take effect: another setting overrides this display, \
                           for example an output block in user.kdl. Nothing was changed.";
@@ -268,10 +272,21 @@ impl Shell {
         }
     }
 
+    /// Tries a revert that could not be done again, as a file has changed.
+    pub(super) fn retry_revert(&mut self) {
+        match self.pending.retry() {
+            Some(Ok(())) => log::info!("reverted the display change that was waiting"),
+            Some(Err(reason)) => log::debug!("the revert is still waiting: {reason}"),
+            None => {}
+        }
+    }
+
     /// Brings niri's files back in line with a restored user file.
     fn reverted(&mut self) {
         if let Some(ChangeEnd::RevertFailed(reason)) = self.pending.status(Instant::now()).1 {
-            log::error!("cannot revert the display change: {reason}");
+            log::error!(
+                "cannot revert the display change yet; trying again when the file changes: {reason}"
+            );
         }
         if let Err(reason) = self.reload(false) {
             log::warn!("{reason}");
@@ -293,9 +308,18 @@ impl Shell {
 /// niri's verdict on a change, as soon as it shows all of it.
 fn watch(niri: &Niri, before: &[Display], changes: &[OutputChange]) -> Result<Verdict, String> {
     let mut verdict = Verdict::NotApplied;
-    for _ in 0..LOOKS {
+    let start = Instant::now();
+    let mut looks = 0;
+    while looks < LOOKS {
         thread::sleep(LOOK_AGAIN);
-        let now = niri.displays().map_err(|error| error.to_string())?;
+        let now = match niri.displays() {
+            Ok(now) => now,
+            Err(error) if error.kind() == io::ErrorKind::TimedOut && start.elapsed() < BUSY => {
+                continue;
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        looks += 1;
         verdict = halfling_niri::check_change(before, &now, changes);
         if verdict == Verdict::Applied {
             break;

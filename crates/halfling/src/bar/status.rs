@@ -283,7 +283,10 @@ impl BarModule for Status {
             Update::Bluetooth(state) => self.show(1, bluetooth(state)),
             Update::Audio(state) => self.show(2, volume(state)),
             Update::Battery(state) => self.show(3, battery_indicator(state)),
-            Update::Niri(_) | Update::PowerProfile(_) | Update::Brightness(_) => {}
+            Update::Niri(_)
+            | Update::PowerProfile(_)
+            | Update::Brightness(_)
+            | Update::Notifications(_) => {}
         }
     }
 }

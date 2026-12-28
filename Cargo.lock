@@ -910,6 +910,8 @@ dependencies = [
  "glib",
  "halfling-ipc",
  "log",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

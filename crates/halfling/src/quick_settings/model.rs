@@ -122,6 +122,15 @@ pub fn dark_style(dark: bool) -> Pill {
     }
 }
 
+pub fn do_not_disturb(on: bool) -> Pill {
+    Pill {
+        icon: "notifications-disabled-symbolic".into(),
+        title: "Do Not Disturb",
+        subtitle: if on { "On" } else { "Off" }.into(),
+        on,
+    }
+}
+
 /// How soon after a confirmation appears its button is believed, so that a
 /// double click on the menu does not go straight through.
 const ARMING: Duration = Duration::from_millis(400);

@@ -219,7 +219,7 @@ fn line_of(text: &str, offset: usize) -> usize {
 mod tests {
     use super::*;
     use crate::niri::{Arg, Bind, DefaultWidth, Point, PresetWidth};
-    use crate::{ColorScheme, Module, Position};
+    use crate::{ColorScheme, Module, PopupPosition, Position};
 
     fn layers(texts: &[&str]) -> Loaded {
         load_layers(
@@ -277,13 +277,46 @@ mod tests {
     }
 
     #[test]
+    fn notification_settings_default_and_are_bounded() {
+        let defaults = layers(&[]).config.notifications;
+        assert_eq!(defaults.position, PopupPosition::TopRight);
+        assert_eq!(
+            (
+                defaults.timeout_ms,
+                defaults.max_visible,
+                defaults.history_max
+            ),
+            (5000, 3, 50)
+        );
+        let loaded = layers(&["[notifications]\nposition = \"bottom-center\"\nhistory_max = 0"]);
+        assert!(loaded.errors.is_empty() && loaded.warnings.is_empty());
+        assert_eq!(
+            loaded.config.notifications.position,
+            PopupPosition::BottomCenter
+        );
+        for line in [
+            "position = \"left\"",
+            "timeout_ms = 1",
+            "max_visible = 0",
+            "max_visible = 11",
+            "history_max = 501",
+        ] {
+            let loaded = layers(&[&format!("[notifications]\n{line}")]);
+            assert_eq!(loaded.errors.len(), 1, "{line}");
+        }
+    }
+
+    #[test]
     fn service_sections_default_and_merge() {
         let defaults = layers(&[]).config;
         assert_eq!((defaults.audio.step, defaults.audio.max), (5, 100));
         assert_eq!((defaults.brightness.step, defaults.brightness.min), (5, 1));
         assert!(defaults.osd.enabled);
         assert_eq!(defaults.osd.timeout_ms, 1500);
-        assert_eq!(defaults.bar.end, [Module::Tray, Module::Status]);
+        assert_eq!(
+            defaults.bar.end,
+            [Module::Tray, Module::Notifications, Module::Status]
+        );
         assert_eq!(defaults.session.lock_command, "swaylock -f -c 1b1a22");
 
         let loaded = layers(&[

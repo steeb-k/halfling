@@ -12,6 +12,7 @@ pub mod bluetooth;
 pub mod brightness;
 mod dbus;
 pub mod network;
+pub mod notifications;
 mod pending;
 pub mod power_profile;
 mod presence;
@@ -19,6 +20,7 @@ pub mod step;
 mod store;
 
 use std::fmt;
+use std::path::Path;
 
 pub use halfling_ipc::state::Status;
 pub use store::Subscription;
@@ -53,12 +55,14 @@ pub struct Services {
     pub battery: battery::Battery,
     pub power_profile: power_profile::PowerProfiles,
     pub brightness: brightness::Brightness,
+    pub notifications: notifications::Notifications,
 }
 
 impl Services {
     /// Starts watching everything. Nothing here waits for a daemon: topics
-    /// begin unavailable and fill in as the main loop runs.
-    pub fn new() -> Self {
+    /// begin unavailable and fill in as the main loop runs. What has to outlive
+    /// the process is kept in `state_dir`.
+    pub fn new(state_dir: Option<&Path>) -> Self {
         Self {
             audio: audio::Audio::new(),
             network: network::Network::new(),
@@ -66,6 +70,7 @@ impl Services {
             battery: battery::Battery::new(),
             power_profile: power_profile::PowerProfiles::new(),
             brightness: brightness::Brightness::new(),
+            notifications: notifications::Notifications::new(state_dir),
         }
     }
 
@@ -78,11 +83,5 @@ impl Services {
             power_profile: self.power_profile.state(),
             brightness: self.brightness.state(),
         }
-    }
-}
-
-impl Default for Services {
-    fn default() -> Self {
-        Self::new()
     }
 }

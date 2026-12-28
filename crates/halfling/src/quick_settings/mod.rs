@@ -18,7 +18,7 @@ use halfling_config::Config;
 use halfling_services::{audio, brightness};
 use relm4::adw;
 
-pub use model::StatusClick;
+pub use model::{StatusClick, corner};
 
 use crate::app::Msg;
 use crate::bar::Update;
@@ -46,6 +46,7 @@ pub enum PanelMsg {
     Bluetooth(bool),
     CycleProfile,
     DarkStyle,
+    DoNotDisturb(bool),
     Session(SessionAction),
     /// Open the settings application.
     Settings,
@@ -62,6 +63,7 @@ const WIRED: usize = 1;
 const BLUETOOTH: usize = 2;
 const POWER_MODE: usize = 3;
 const DARK: usize = 4;
+const DND: usize = 5;
 
 pub struct QuickSettings {
     window: astal4::Window,
@@ -75,10 +77,10 @@ pub struct QuickSettings {
     volume: SliderRow,
     brightness: SliderRow,
     grid: gtk::Grid,
-    pills: Rc<[PillButton; 5]>,
+    pills: Rc<[PillButton; 6]>,
     /// Which switches the grid holds now.
-    placed: Cell<[bool; 5]>,
-    shown: RefCell<[bool; 5]>,
+    placed: Cell<[bool; 6]>,
+    shown: RefCell<[bool; 6]>,
     /// Whether the window has had the keyboard since it was shown.
     had_focus: Rc<Cell<bool>>,
     audio: audio::State,
@@ -171,17 +173,19 @@ impl QuickSettings {
         grid.set_column_homogeneous(true);
         grid.set_row_spacing(8);
         grid.set_column_spacing(8);
-        let pills: Rc<[PillButton; 5]> = Rc::new([
+        let pills: Rc<[PillButton; 6]> = Rc::new([
             PillButton::toggle(),
             PillButton::fixed(),
             PillButton::toggle(),
             PillButton::button(),
+            PillButton::toggle(),
             PillButton::toggle(),
         ]);
         pills[WIFI].on_toggle(shell, PanelMsg::Wifi);
         pills[BLUETOOTH].on_toggle(shell, PanelMsg::Bluetooth);
         pills[POWER_MODE].on_click(shell, PanelMsg::CycleProfile);
         pills[DARK].on_click(shell, PanelMsg::DarkStyle);
+        pills[DND].on_toggle(shell, PanelMsg::DoNotDisturb);
         content.append(&grid);
         let message = gtk::Label::new(None);
         message.add_css_class("error");
@@ -351,6 +355,9 @@ impl QuickSettings {
             }
             Update::Bluetooth(state) => self.set_pill(BLUETOOTH, model::bluetooth(state)),
             Update::PowerProfile(state) => self.set_pill(POWER_MODE, model::power_mode(state)),
+            Update::Notifications(indicator) => {
+                self.set_pill(DND, Some(model::do_not_disturb(indicator.do_not_disturb)));
+            }
             Update::Niri(_) => {}
         }
     }

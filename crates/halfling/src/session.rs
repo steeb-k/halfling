@@ -2,6 +2,8 @@
 //! logging out and the desktop-wide color scheme. All of it goes through
 //! [`System`], so that tests do none of it.
 
+use std::fs;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -39,8 +41,15 @@ pub trait System {
     fn logind(&self, method: &'static str);
     /// Ends the niri session.
     fn quit_niri(&self);
-    /// Sets the desktop-wide color scheme preference.
-    fn set_color_scheme(&self, value: &'static str);
+    /// Sets the desktop-wide color scheme preference. True if that changed it.
+    fn set_color_scheme(&self, value: &'static str) -> bool;
+    /// The preference as it is.
+    fn color_scheme(&self) -> Option<String>;
+    /// Back to the desktop's own default.
+    fn reset_color_scheme(&self);
+    /// What halfling last wrote there, kept over restarts.
+    fn written_scheme(&self) -> Option<String>;
+    fn remember_scheme(&self, value: Option<&str>);
 }
 
 pub fn perform(system: &dyn System, action: SessionAction, lock_command: &str) {
@@ -54,12 +63,24 @@ pub fn perform(system: &dyn System, action: SessionAction, lock_command: &str) {
 }
 
 /// With `dark` or `light`, halfling says what the desktop prefers. With
-/// `system` it only listens, and leaves the setting alone.
+/// `system` it only listens, after taking back what it wrote itself, unless
+/// something else has written there since.
 pub fn follow_color_scheme(system: &dyn System, scheme: ColorScheme) {
-    match scheme {
-        ColorScheme::Dark => system.set_color_scheme("prefer-dark"),
-        ColorScheme::Light => system.set_color_scheme("prefer-light"),
-        ColorScheme::System => {}
+    let value = match scheme {
+        ColorScheme::Dark => "prefer-dark",
+        ColorScheme::Light => "prefer-light",
+        ColorScheme::System => {
+            if let Some(written) = system.written_scheme() {
+                if system.color_scheme().as_deref() == Some(written.as_str()) {
+                    system.reset_color_scheme();
+                }
+                system.remember_scheme(None);
+            }
+            return;
+        }
+    };
+    if system.set_color_scheme(value) {
+        system.remember_scheme(Some(value));
     }
 }
 
@@ -81,6 +102,21 @@ pub fn toggled_scheme(configured: ColorScheme, showing_dark: bool) -> ColorSchem
 /// The real thing.
 pub struct RealSystem {
     pub niri: Niri,
+    /// Where what was written to the desktop's settings is remembered.
+    pub state: Option<PathBuf>,
+}
+
+const WRITTEN_SCHEME: &str = "color-scheme-written";
+
+impl RealSystem {
+    /// The desktop's interface settings, if their schema is installed.
+    /// Creating settings for one that is not aborts.
+    fn interface() -> Option<gio::Settings> {
+        gio::SettingsSchemaSource::default()
+            .and_then(|source| source.lookup(INTERFACE, true))
+            .filter(|schema| schema.has_key(COLOR_SCHEME))
+            .map(|_| gio::Settings::new(INTERFACE))
+    }
 }
 
 impl System for RealSystem {
@@ -143,20 +179,47 @@ impl System for RealSystem {
         }
     }
 
-    fn set_color_scheme(&self, value: &'static str) {
-        // Creating settings for a schema that is not installed aborts.
-        let installed = gio::SettingsSchemaSource::default()
-            .and_then(|source| source.lookup(INTERFACE, true))
-            .is_some_and(|schema| schema.has_key(COLOR_SCHEME));
-        if !installed {
+    fn set_color_scheme(&self, value: &'static str) -> bool {
+        let Some(settings) = Self::interface() else {
             log::warn!("{INTERFACE} is not installed, so other programs will not follow");
-            return;
+            return false;
+        };
+        if settings.string(COLOR_SCHEME) == value {
+            return false;
         }
-        let settings = gio::Settings::new(INTERFACE);
-        if settings.string(COLOR_SCHEME) != value
-            && let Err(error) = settings.set_string(COLOR_SCHEME, value)
-        {
-            log::warn!("cannot set the desktop's color scheme: {error}");
+        match settings.set_string(COLOR_SCHEME, value) {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("cannot set the desktop's color scheme: {error}");
+                false
+            }
+        }
+    }
+
+    fn color_scheme(&self) -> Option<String> {
+        Some(Self::interface()?.string(COLOR_SCHEME).into())
+    }
+
+    fn reset_color_scheme(&self) {
+        if let Some(settings) = Self::interface() {
+            settings.reset(COLOR_SCHEME);
+        }
+    }
+
+    fn written_scheme(&self) -> Option<String> {
+        let file = self.state.as_ref()?.join(WRITTEN_SCHEME);
+        fs::read_to_string(file).ok()
+    }
+
+    fn remember_scheme(&self, value: Option<&str>) {
+        let Some(dir) = &self.state else { return };
+        let file = dir.join(WRITTEN_SCHEME);
+        let result = match value {
+            Some(value) => fs::create_dir_all(dir).and_then(|()| fs::write(&file, value)),
+            None => fs::remove_file(&file),
+        };
+        if let Err(error) = result {
+            log::warn!("{}: {error}", file.display());
         }
     }
 }
@@ -167,8 +230,14 @@ mod tests {
 
     use super::*;
 
+    /// Notes what is done; the desktop's setting and the memory of it are
+    /// plain values.
     #[derive(Default)]
-    struct Fake(RefCell<Vec<String>>);
+    struct Fake(
+        RefCell<Vec<String>>,
+        RefCell<Option<String>>,
+        RefCell<Option<String>>,
+    );
 
     impl Fake {
         fn note(&self, what: String) {
@@ -186,8 +255,26 @@ mod tests {
         fn quit_niri(&self) {
             self.note("quit niri".into());
         }
-        fn set_color_scheme(&self, value: &'static str) {
+        fn set_color_scheme(&self, value: &'static str) -> bool {
+            if self.1.borrow().as_deref() == Some(value) {
+                return false;
+            }
             self.note(format!("scheme {value}"));
+            self.1.replace(Some(value.into()));
+            true
+        }
+        fn color_scheme(&self) -> Option<String> {
+            self.1.borrow().clone()
+        }
+        fn reset_color_scheme(&self) {
+            self.note("reset".into());
+            self.1.replace(None);
+        }
+        fn written_scheme(&self) -> Option<String> {
+            self.2.borrow().clone()
+        }
+        fn remember_scheme(&self, value: Option<&str>) {
+            self.2.replace(value.map(str::to_owned));
         }
     }
 
@@ -240,14 +327,36 @@ mod tests {
 
     #[test]
     fn the_desktop_is_told_only_about_a_choice() {
+        use ColorScheme::{Dark, Light, System};
         let fake = Fake::default();
-        follow_color_scheme(&fake, ColorScheme::System);
+        follow_color_scheme(&fake, System);
         assert!(fake.0.borrow().is_empty());
-        follow_color_scheme(&fake, ColorScheme::Dark);
-        follow_color_scheme(&fake, ColorScheme::Light);
+        follow_color_scheme(&fake, Dark);
+        follow_color_scheme(&fake, Light);
+        follow_color_scheme(&fake, System);
+        follow_color_scheme(&fake, System);
         assert_eq!(
             *fake.0.borrow(),
-            ["scheme prefer-dark", "scheme prefer-light"]
+            ["scheme prefer-dark", "scheme prefer-light", "reset"]
         );
+    }
+
+    #[test]
+    fn only_what_halfling_wrote_is_reset() {
+        use ColorScheme::{Dark, System};
+        // Already so before halfling chose it: not halfling's to take back.
+        let fake = Fake::default();
+        fake.1.replace(Some("prefer-dark".into()));
+        follow_color_scheme(&fake, Dark);
+        follow_color_scheme(&fake, System);
+        assert!(fake.0.borrow().is_empty());
+
+        // Changed by something else since: it stays.
+        let fake = Fake::default();
+        follow_color_scheme(&fake, Dark);
+        fake.1.replace(Some("prefer-light".into()));
+        follow_color_scheme(&fake, System);
+        assert_eq!(*fake.0.borrow(), ["scheme prefer-dark"]);
+        assert_eq!(fake.written_scheme(), None);
     }
 }

@@ -14,3 +14,5 @@ astal-wp.workspace = true
 gio.workspace = true
 glib.workspace = true
 log.workspace = true
+serde.workspace = true
+serde_json.workspace = true

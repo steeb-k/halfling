@@ -23,6 +23,7 @@ pub struct Config {
     pub brightness: Brightness,
     pub osd: Osd,
     pub session: Session,
+    pub notifications: Notifications,
     pub niri: Niri,
 }
 
@@ -74,7 +75,7 @@ impl Default for Bar {
             size: 32,
             start: vec![Module::Workspaces, Module::WindowTitle],
             center: vec![Module::Clock],
-            end: vec![Module::Tray, Module::Status],
+            end: vec![Module::Tray, Module::Notifications, Module::Status],
             clock: Clock::default(),
         }
     }
@@ -108,6 +109,8 @@ pub enum Module {
     Status,
     /// Icons of the applications that offer one (StatusNotifierItem).
     Tray,
+    /// Whether there are unread notifications; opens the list.
+    Notifications,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +201,57 @@ impl Default for Session {
             lock_command: "swaylock -f -c 1b1a22".into(),
         }
     }
+}
+
+/// The notification popups and list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    /// Where the popups appear.
+    pub position: PopupPosition,
+    /// How long a popup stays when its sender does not say.
+    #[serde(deserialize_with = "notification_timeout")]
+    pub timeout_ms: u32,
+    /// Popups on screen at once; the rest wait.
+    #[serde(deserialize_with = "max_visible")]
+    pub max_visible: u32,
+    /// Notifications kept in the list.
+    #[serde(deserialize_with = "history_max")]
+    pub history_max: u32,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            position: PopupPosition::TopRight,
+            timeout_ms: 5000,
+            max_visible: 3,
+            history_max: 50,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PopupPosition {
+    TopRight,
+    TopLeft,
+    TopCenter,
+    BottomRight,
+    BottomLeft,
+    BottomCenter,
+}
+
+fn notification_timeout<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "timeout", 500..=600_000)
+}
+
+fn max_visible<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "number of popups", 1..=10)
+}
+
+fn history_max<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "history size", 0..=500)
 }
 
 fn command_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {

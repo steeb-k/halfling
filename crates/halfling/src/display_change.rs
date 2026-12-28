@@ -106,6 +106,13 @@ enum State {
         saved: Saved,
         deadline: Instant,
     },
+    /// The file could not be put back, for `reason`. The journal stays, and it
+    /// is tried again.
+    Waiting {
+        saved: Saved,
+        why: ChangeEnd,
+        reason: String,
+    },
 }
 
 /// At most one change at a time.
@@ -128,7 +135,8 @@ impl Pending {
     }
 
     /// Takes back a change that an earlier shell left pending. `None` if there
-    /// was none. To be called before the config is read.
+    /// was none. To be called before the config is read. A change that cannot
+    /// be taken back yet waits, as after [`Self::revert`].
     pub fn recover(&mut self) -> Option<Result<(), String>> {
         let journal = self.journal()?;
         let text = match fs::read(&journal) {
@@ -136,16 +144,64 @@ impl Pending {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
             Err(error) => return Some(Err(format!("{}: {error}", journal.display()))),
         };
-        let result = serde_json::from_slice::<Saved>(&text)
-            .map_err(|error| format!("{}: {error}", journal.display()))
-            .and_then(|saved| put_back(&saved));
-        let _ = fs::remove_file(journal);
-        Some(result)
+        let saved = match serde_json::from_slice::<Saved>(&text) {
+            Ok(saved) => saved,
+            // Nothing can be done with it, now or later.
+            Err(error) => {
+                let message = format!("{}: {error}", journal.display());
+                remove_synced(&journal);
+                return Some(Err(message));
+            }
+        };
+        Some(self.take_back(saved, ChangeEnd::Reverted))
+    }
+
+    /// Puts the file back and ends the change, or else waits to try again.
+    fn take_back(&mut self, saved: Saved, why: ChangeEnd) -> Result<(), String> {
+        match put_back(&saved) {
+            Ok(()) => {
+                self.finish(why);
+                Ok(())
+            }
+            Err(reason) => {
+                self.end = Some(ChangeEnd::RevertFailed(reason.clone()));
+                self.state = State::Waiting {
+                    saved,
+                    why,
+                    reason: reason.clone(),
+                };
+                Err(reason)
+            }
+        }
+    }
+
+    /// Tries a waiting revert again. `None` if none waits.
+    pub fn retry(&mut self) -> Option<Result<(), String>> {
+        match std::mem::replace(&mut self.state, State::Idle) {
+            State::Waiting { saved, why, .. } => Some(self.take_back(saved, why)),
+            other => {
+                self.state = other;
+                None
+            }
+        }
+    }
+
+    /// Why a revert is waiting, if one is.
+    pub fn waiting(&self) -> Option<&str> {
+        match &self.state {
+            State::Waiting { reason, .. } => Some(reason),
+            _ => None,
+        }
     }
 
     /// Claims the one slot for a change asked for over connection `lease`.
     /// The result names it in later calls.
     pub fn begin(&mut self, lease: u64) -> Result<u64, String> {
+        if let Some(Err(reason)) = self.retry() {
+            return Err(format!(
+                "a display change is still waiting to be reverted: {reason}"
+            ));
+        }
         if !matches!(self.state, State::Idle) {
             return Err("another display change is waiting to be kept or reverted".into());
         }
@@ -182,7 +238,7 @@ impl Pending {
                 Ok(change)
             }
             Err(error) => {
-                let _ = fs::remove_file(journal);
+                remove_synced(&journal);
                 Err(error.to_string())
             }
         }
@@ -211,9 +267,13 @@ impl Pending {
         }
     }
 
-    /// Keeps the change that is counting down.
+    /// Keeps the change that is counting down, or calls off a waiting revert.
     pub fn keep(&mut self, now: Instant) -> Result<(), String> {
         match self.state {
+            State::Waiting { .. } => {
+                self.finish(ChangeEnd::Kept);
+                Ok(())
+            }
             State::Counting { deadline, .. } if now < deadline => {
                 self.finish(ChangeEnd::Kept);
                 Ok(())
@@ -224,18 +284,25 @@ impl Pending {
     }
 
     /// Takes the pending change back. False if there is none. A failure shows
-    /// in [`Self::status`].
+    /// in [`Self::status`] and [`Self::waiting`].
     pub fn revert(&mut self, why: ChangeEnd) -> bool {
         let saved = match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => return false,
             State::Applying { saved, .. } => saved,
             State::Counting { saved, .. } => Some(saved),
+            waiting @ State::Waiting { .. } => {
+                self.state = waiting;
+                // The outcome is in the status.
+                let _ = self.retry();
+                return true;
+            }
         };
-        let end = match saved.as_ref().map(put_back) {
-            Some(Err(error)) => ChangeEnd::RevertFailed(error),
-            _ => why,
-        };
-        self.finish(end);
+        match saved {
+            Some(saved) => {
+                let _ = self.take_back(saved, why);
+            }
+            None => self.finish(why),
+        }
         true
     }
 
@@ -251,7 +318,7 @@ impl Pending {
         self.state = State::Idle;
         self.end = Some(end);
         if let Some(journal) = self.journal() {
-            let _ = fs::remove_file(journal);
+            remove_synced(&journal);
         }
     }
 
@@ -264,7 +331,7 @@ impl Pending {
     /// Connection `lease` closed: take back the change it asked for.
     pub fn lease_lost(&mut self, lease: u64) -> bool {
         let holds = match self.state {
-            State::Idle => false,
+            State::Idle | State::Waiting { .. } => false,
             State::Applying { lease: held, .. } | State::Counting { lease: held, .. } => {
                 held == lease
             }
@@ -311,6 +378,23 @@ fn put_back(saved: &Saved) -> Result<(), String> {
     edit::restore(saved)
         .map(drop)
         .map_err(|error| error.to_string())
+}
+
+/// Gone from the disk too: a journal that came back after a power cut would
+/// undo a change that was kept.
+fn remove_synced(journal: &Path) {
+    match fs::remove_file(journal) {
+        Ok(()) => {
+            let synced = journal
+                .parent()
+                .map(|dir| fs::File::open(dir).and_then(|dir| dir.sync_all()));
+            if let Some(Err(error)) = synced {
+                log::warn!("{}: {error}", journal.display());
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => log::warn!("{}: {error}", journal.display()),
+    }
 }
 
 /// Written whole and to the disk, before the change it is the way back from.
@@ -508,6 +592,85 @@ mod tests {
         assert!(pending.lease_lost(9));
         assert!(pending.write(id, &scratch.prepare()).is_err());
         assert_eq!(scratch.text(), BEFORE);
+    }
+
+    const BROKEN: &str = "nonsense =\n";
+
+    impl Scratch {
+        fn write_user(&self, text: &str) {
+            fs::write(self.paths.user.as_ref().unwrap(), text).unwrap();
+        }
+
+        /// A counting change whose file is then broken, and reverted.
+        fn waiting(&self, pending: &mut Pending, now: Instant) -> String {
+            self.counting(pending, 1, now);
+            let broken = self.text() + BROKEN;
+            self.write_user(&broken);
+            assert!(pending.expire(now + COUNTDOWN));
+            assert_eq!(self.text(), broken, "a broken file is left alone");
+            assert!(self.journal());
+            assert!(pending.is_pending() && pending.waiting().is_some());
+            assert!(matches!(
+                pending.status(now),
+                (None, Some(ChangeEnd::RevertFailed(_)))
+            ));
+            broken
+        }
+    }
+
+    #[test]
+    fn a_revert_waits_until_the_file_is_repaired() {
+        let scratch = Scratch::new("repair");
+        let mut pending = scratch.pending();
+        let now = Instant::now();
+        let broken = scratch.waiting(&mut pending, now);
+        assert!(matches!(pending.retry(), Some(Err(_))));
+        assert!(pending.revert(ChangeEnd::Reverted));
+        assert!(pending.waiting().is_some() && scratch.journal());
+        assert!(!pending.lease_lost(1));
+        assert!(pending.begin(2).unwrap_err().contains("waiting"));
+
+        scratch.write_user(broken.strip_suffix(BROKEN).unwrap());
+        assert_eq!(pending.retry(), Some(Ok(())));
+        assert_eq!(scratch.text(), BEFORE);
+        assert!(!scratch.journal() && !pending.is_pending());
+        assert_eq!(pending.status(now), (None, Some(ChangeEnd::TimedOut)));
+        assert_eq!(pending.retry(), None);
+    }
+
+    #[test]
+    fn keeping_calls_off_a_waiting_revert() {
+        let scratch = Scratch::new("waitkeep");
+        let mut pending = scratch.pending();
+        let now = Instant::now();
+        let broken = scratch.waiting(&mut pending, now);
+        // Long after the countdown.
+        pending.keep(now + COUNTDOWN * 10).unwrap();
+        assert!(!scratch.journal() && !pending.is_pending());
+        assert_eq!(pending.retry(), None);
+        assert_eq!(scratch.text(), broken);
+        assert_eq!(pending.status(now), (None, Some(ChangeEnd::Kept)));
+    }
+
+    #[test]
+    fn a_restarted_shell_goes_on_waiting() {
+        let scratch = Scratch::new("waitrestart");
+        let now = Instant::now();
+        let mut first = scratch.pending();
+        let broken = scratch.waiting(&mut first, now);
+        drop(first);
+        let mut second = scratch.pending();
+        assert!(matches!(second.recover(), Some(Err(_))));
+        assert!(second.waiting().is_some() && scratch.journal());
+        scratch.write_user(broken.strip_suffix(BROKEN).unwrap());
+        assert_eq!(second.retry(), Some(Ok(())));
+        assert_eq!(scratch.text(), BEFORE);
+        assert!(!scratch.journal());
+
+        // A journal that cannot be read is given up on.
+        fs::write(scratch.dir.join("state").join(JOURNAL), "{").unwrap();
+        assert!(matches!(second.recover(), Some(Err(_))));
+        assert!(!scratch.journal() && !second.is_pending());
     }
 
     #[test]

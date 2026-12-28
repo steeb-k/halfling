@@ -39,6 +39,7 @@ pub const SETTINGS: &[Setting] = &[
             // The range the config accepts.
             min: 16,
             max: 256,
+            step: 1,
             get: |config| config.bar.size,
         },
     },

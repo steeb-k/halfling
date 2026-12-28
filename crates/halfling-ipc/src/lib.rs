@@ -11,15 +11,19 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub mod display;
+pub mod notification;
 pub mod state;
 
 use display::{ChangeEnd, OutputChange};
+use notification::{DndAction, Entry, NotificationAction};
 
 /// Overrides the socket path, used by tests.
 pub const SOCKET_ENV: &str = "HALFLING_SOCKET";
 
-/// Longest line either side accepts, newline included.
+/// Longest request accepted, newline included.
 const MAX_LINE: u64 = 64 * 1024;
+/// Longest response accepted: the notification list can be long.
+const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
 
 /// How long `request`'s sender waits for the answer. Longer than
 /// [`server_patience`], so that the shell's own explanation arrives.
@@ -79,6 +83,13 @@ pub enum Request {
     DisplayKeep,
     DisplayRevert,
     DisplayStatus,
+    /// The notification list.
+    Notifications {
+        action: NotificationAction,
+    },
+    DoNotDisturb {
+        action: DndAction,
+    },
     Quit,
 }
 
@@ -90,11 +101,18 @@ pub enum SettingsPage {
     Displays,
     Appearance,
     Bar,
+    Notifications,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 4] = [Self::Displays, Self::Appearance, Self::Bar, Self::About];
+    pub const ALL: [Self; 5] = [
+        Self::Displays,
+        Self::Appearance,
+        Self::Bar,
+        Self::Notifications,
+        Self::About,
+    ];
 
     /// The name on a command line and on the wire.
     pub fn name(self) -> &'static str {
@@ -102,6 +120,7 @@ impl SettingsPage {
             Self::Displays => "displays",
             Self::Appearance => "appearance",
             Self::Bar => "bar",
+            Self::Notifications => "notifications",
             Self::About => "about",
         }
     }
@@ -199,6 +218,19 @@ pub enum Response {
         /// Seconds left of the countdown.
         pending: Option<u32>,
         last: Option<ChangeEnd>,
+        /// A change could not be taken back yet, and why. It is tried again
+        /// when the file changes; keeping it calls that off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revert_waiting: Option<String>,
+    },
+    Notifications {
+        /// `false` while another notification server holds the bus name.
+        available: bool,
+        do_not_disturb: bool,
+        notifications: Vec<Entry>,
+    },
+    DoNotDisturb {
+        on: bool,
     },
 }
 
@@ -226,13 +258,17 @@ pub fn write_message(mut to: impl Write, message: &impl Serialize) -> io::Result
 
 /// Reads one line, without its newline. `None` at end of stream.
 pub fn read_line(from: impl BufRead) -> io::Result<Option<String>> {
+    read_up_to(from, MAX_LINE)
+}
+
+fn read_up_to(from: impl BufRead, most: u64) -> io::Result<Option<String>> {
     let mut line = String::new();
-    if from.take(MAX_LINE).read_line(&mut line)? == 0 {
+    if from.take(most).read_line(&mut line)? == 0 {
         return Ok(None);
     }
     if line.ends_with('\n') {
         line.pop();
-    } else if line.len() as u64 >= MAX_LINE {
+    } else if line.len() as u64 >= most {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "message too long",
@@ -287,7 +323,7 @@ pub fn send_holding(
     stream.set_write_timeout(Some(patience))?;
     write_message(&stream, request)?;
 
-    let line = read_line(BufReader::new(&stream))?.ok_or_else(|| {
+    let line = read_up_to(BufReader::new(&stream), MAX_RESPONSE)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "connection closed without an answer",
@@ -430,6 +466,7 @@ mod tests {
             Response::DisplayStatus {
                 pending: None,
                 last: Some(ChangeEnd::TimedOut),
+                revert_waiting: None,
             },
             r#"{"response":"display-status","pending":null,"last":"timed-out"}"#,
         );
@@ -437,9 +474,77 @@ mod tests {
             Response::DisplayStatus {
                 pending: Some(3),
                 last: Some(ChangeEnd::RevertFailed("why".into())),
+                revert_waiting: Some("why".into()),
             },
-            r#"{"response":"display-status","pending":3,"last":{"revert-failed":"why"}}"#,
+            concat!(
+                r#"{"response":"display-status","pending":3,"last":{"revert-failed":"why"},"#,
+                r#""revert_waiting":"why"}"#,
+            ),
         );
+    }
+
+    #[test]
+    fn notification_requests_on_the_wire() {
+        for (action, wire) in [
+            (NotificationAction::Toggle, r#""toggle""#),
+            (NotificationAction::Show, r#""show""#),
+            (NotificationAction::Hide, r#""hide""#),
+            (NotificationAction::List, r#""list""#),
+            (NotificationAction::Clear, r#""clear""#),
+            (NotificationAction::Dismiss(7), r#"{"dismiss":7}"#),
+        ] {
+            round_trip(
+                Request::Notifications { action },
+                &format!(r#"{{"request":"notifications","action":{wire}}}"#),
+            );
+        }
+        for (action, wire) in [
+            (DndAction::On, r#""on""#),
+            (DndAction::Off, r#""off""#),
+            (DndAction::Toggle, r#""toggle""#),
+            (DndAction::Status, r#""status""#),
+        ] {
+            round_trip(
+                Request::DoNotDisturb { action },
+                &format!(r#"{{"request":"do-not-disturb","action":{wire}}}"#),
+            );
+        }
+        round_trip(
+            Response::DoNotDisturb { on: true },
+            r#"{"response":"do-not-disturb","on":true}"#,
+        );
+        round_trip(
+            Response::Notifications {
+                available: true,
+                do_not_disturb: false,
+                notifications: vec![Entry {
+                    id: 3,
+                    app_name: "a".into(),
+                    summary: "s".into(),
+                    body: "b".into(),
+                    urgency: notification::Urgency::Critical,
+                    time: 5,
+                    actions: vec![notification::Action {
+                        key: "default".into(),
+                        label: "Open".into(),
+                    }],
+                    unread: true,
+                }],
+            },
+            concat!(
+                r#"{"response":"notifications","available":true,"do_not_disturb":false,"#,
+                r#""notifications":[{"id":3,"app_name":"a","summary":"s","body":"b","#,
+                r#""urgency":"critical","time":5,"#,
+                r#""actions":[{"key":"default","label":"Open"}],"unread":true}]}"#,
+            ),
+        );
+    }
+
+    #[test]
+    fn a_long_list_still_arrives() {
+        let long = format!("{}\n", "x".repeat(MAX_LINE as usize * 2));
+        let read = read_up_to(long.as_bytes(), MAX_RESPONSE).unwrap().unwrap();
+        assert_eq!(read.len(), MAX_LINE as usize * 2);
     }
 
     #[test]

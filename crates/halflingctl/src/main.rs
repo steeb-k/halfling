@@ -13,6 +13,7 @@ use halfling_ipc::state::{NetworkKind, Status};
 use halfling_ipc::{
     BarAction, BrightnessAction, ClientError, Page, ProfileAction, QuickSettingsAction, Request,
     Response, SettingsPage, VolumeAction,
+    notification::{DndAction, Entry, NotificationAction, Urgency},
 };
 
 /// Exit codes: 0 done, 1 failed, 2 usage (clap's own), then these.
@@ -61,6 +62,12 @@ enum Command {
     /// Open or close the quick settings panel.
     #[command(subcommand)]
     QuickSettings(PanelCommand),
+    /// The notification list and what is in it.
+    #[command(subcommand)]
+    Notifications(NotificationCommand),
+    /// Do Not Disturb: popups only for critical notifications.
+    #[command(subcommand)]
+    Dnd(DndCommand),
     /// Lock the screen, with `session.lock_command`.
     Lock,
     /// Open the settings application, or raise it; works without the shell.
@@ -122,6 +129,31 @@ enum ProfileCommand {
 }
 
 #[derive(Subcommand)]
+enum NotificationCommand {
+    /// Open the list, or close it if it is open.
+    Toggle,
+    /// Open the list.
+    Show,
+    /// Close it.
+    Hide,
+    /// Print what is in it, the latest first.
+    List,
+    /// Dismiss everything in it.
+    Clear,
+    /// Dismiss one, by the number `list` shows.
+    Dismiss { id: u32 },
+}
+
+#[derive(Subcommand)]
+enum DndCommand {
+    On,
+    Off,
+    Toggle,
+    /// Print whether it is on.
+    Status,
+}
+
+#[derive(Subcommand)]
 enum PanelCommand {
     /// Open it, or close it if it is open.
     Toggle,
@@ -146,6 +178,7 @@ enum SettingsName {
     Displays,
     Appearance,
     Bar,
+    Notifications,
     About,
 }
 
@@ -155,6 +188,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Displays => Self::Displays,
             SettingsName::Appearance => Self::Appearance,
             SettingsName::Bar => Self::Bar,
+            SettingsName::Notifications => Self::Notifications,
             SettingsName::About => Self::About,
         }
     }
@@ -206,6 +240,24 @@ fn main() -> ExitCode {
         },
         Command::Quit => Request::Quit,
         Command::Lock => Request::Lock,
+        Command::Notifications(command) => Request::Notifications {
+            action: match command {
+                NotificationCommand::Toggle => NotificationAction::Toggle,
+                NotificationCommand::Show => NotificationAction::Show,
+                NotificationCommand::Hide => NotificationAction::Hide,
+                NotificationCommand::List => NotificationAction::List,
+                NotificationCommand::Clear => NotificationAction::Clear,
+                NotificationCommand::Dismiss { id } => NotificationAction::Dismiss(id),
+            },
+        },
+        Command::Dnd(command) => Request::DoNotDisturb {
+            action: match command {
+                DndCommand::On => DndAction::On,
+                DndCommand::Off => DndAction::Off,
+                DndCommand::Toggle => DndAction::Toggle,
+                DndCommand::Status => DndAction::Status,
+            },
+        },
         Command::QuickSettings(command) => Request::QuickSettings {
             action: match command {
                 PanelCommand::Toggle => QuickSettingsAction::Toggle,
@@ -318,6 +370,17 @@ fn send(request: &Request, json: bool) -> ExitCode {
             Response::PowerProfile { .. } => {}
             // No command asks for these yet.
             Response::DisplayPending { .. } | Response::DisplayStatus { .. } => println!("{raw}"),
+            Response::Notifications {
+                available,
+                notifications,
+                ..
+            } => {
+                if !available {
+                    eprintln!("another notification server is running");
+                }
+                print!("{}", list(&notifications));
+            }
+            Response::DoNotDisturb { on } => println!("{}", if on { "on" } else { "off" }),
         }
     }
     code
@@ -329,6 +392,28 @@ fn exit_code(response: &Response) -> u8 {
         Response::Unavailable { .. } => UNAVAILABLE,
         _ => 0,
     }
+}
+
+/// `notifications list` for people.
+fn list(entries: &[Entry]) -> String {
+    let mut text = String::new();
+    for entry in entries {
+        let critical = if entry.urgency == Urgency::Critical {
+            " (critical)"
+        } else {
+            ""
+        };
+        let app = if entry.app_name.is_empty() {
+            "unnamed"
+        } else {
+            &entry.app_name
+        };
+        text += &format!("{}  {app}: {}{critical}\n", entry.id, entry.summary);
+        if !entry.body.is_empty() {
+            text += &format!("    {}\n", entry.body.replace('\n', " "));
+        }
+    }
+    text
 }
 
 /// `status` for people; `--json` has every field.
@@ -511,9 +596,31 @@ mod tests {
             "halflingctl config set appearance.color_scheme dark",
             "halflingctl config set niri.layout.gaps -1",
             "halflingctl config unset appearance.color_scheme",
+            "halflingctl settings notifications",
+            "halflingctl notifications toggle",
+            "halflingctl notifications list --json",
+            "halflingctl notifications clear",
+            "halflingctl notifications dismiss 3",
+            "halflingctl dnd status",
         ] {
             Cli::try_parse_from(line.split(' ')).unwrap_or_else(|error| panic!("{line}: {error}"));
         }
+    }
+
+    #[test]
+    fn notifications_are_listed() {
+        let entry = Entry {
+            id: 4,
+            app_name: "mail".into(),
+            summary: "Hello".into(),
+            body: "one\ntwo".into(),
+            urgency: Urgency::Critical,
+            time: 0,
+            actions: Vec::new(),
+            unread: true,
+        };
+        assert_eq!(list(&[entry]), "4  mail: Hello (critical)\n    one two\n");
+        assert_eq!(list(&[]), "");
     }
 
     #[test]

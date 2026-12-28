@@ -5,6 +5,7 @@
 mod displays;
 mod install;
 mod render;
+mod socket;
 mod state;
 mod status;
 mod watch;
@@ -21,6 +22,7 @@ pub use install::{
     user_skipped, validate_with_niri,
 };
 pub use render::{ENTRY, Files, MARKER, RenderError, USER, render};
+pub use socket::PATIENCE;
 pub use state::{OutputState, Snapshot, Workspace};
 pub use status::{Record, last_record, record};
 
@@ -136,15 +138,13 @@ impl Niri {
         self.socket.is_some()
     }
 
-    /// One request and its answer.
+    /// One request and its answer, given up on after [`PATIENCE`].
     fn ask(&self, request: niri_ipc::Request) -> io::Result<niri_ipc::Response> {
         let socket = self
             .socket
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "NIRI_SOCKET is not set"))?;
-        niri_ipc::socket::Socket::connect_to(socket)?
-            .send(request)?
-            .map_err(io::Error::other)
+        socket::send(socket, &request, PATIENCE)?.map_err(io::Error::other)
     }
 
     /// Focuses the workspace with this [`Workspace::id`]. Does not block.

@@ -256,6 +256,8 @@ struct State {
     busy: bool,
     /// A change has just ended.
     settling: bool,
+    /// Why the shell could not yet revert a change.
+    revert_waiting: Option<String>,
     fetched: bool,
 }
 
@@ -265,6 +267,8 @@ pub struct Displays {
     status: gtk::Label,
     apply: gtk::Button,
     reset: gtk::Button,
+    /// Shown while a revert waits, with the way to call it off.
+    banner: adw::Banner,
     store: Rc<Store>,
     state: RefCell<State>,
     panels: RefCell<Vec<Rc<Panel>>>,
@@ -299,6 +303,11 @@ impl Displays {
         bar.append(&reset);
         bar.append(&apply);
         root.add_bottom_bar(&bar);
+        let banner = adw::Banner::new("");
+        banner.set_use_markup(false);
+        banner.set_button_label(Some("Keep Changes"));
+        banner.set_visible(false);
+        root.add_top_bar(&banner);
 
         let displays = Rc::new_cyclic(|this| Self {
             root,
@@ -306,6 +315,7 @@ impl Displays {
             status,
             apply,
             reset,
+            banner,
             store: store.clone(),
             state: RefCell::default(),
             panels: RefCell::default(),
@@ -321,6 +331,23 @@ impl Displays {
             if let Some(this) = this.upgrade() {
                 this.send_changes();
             }
+        });
+        let this = displays.this.clone();
+        displays.banner.connect_button_clicked(move |_| {
+            let this = this.clone();
+            shell::background(
+                || shell::ask(&Request::DisplayKeep),
+                move |answer| {
+                    let Some(this) = this.upgrade() else { return };
+                    this.state.borrow_mut().message = match answer {
+                        Ok(Response::Error { message }) => Some(message),
+                        Ok(_) => None,
+                        Err(error) => Some(error),
+                    };
+                    this.show_status();
+                    this.fetch();
+                },
+            );
         });
         let this = displays.this.clone();
         displays.reset.connect_clicked(move |_| {
@@ -368,19 +395,40 @@ impl Displays {
                     .as_deref()
                     .map(halfling_niri::user_output_names)
                     .unwrap_or_default();
+                let waiting = match shell::ask(&Request::DisplayStatus) {
+                    Ok(Response::DisplayStatus { revert_waiting, .. }) => revert_waiting,
+                    _ => None,
+                };
                 (
                     displays.map_err(|error| error.to_string()),
                     configured,
                     blocks,
+                    waiting,
                 )
             },
-            move |(displays, configured, blocks)| {
+            move |(displays, configured, blocks, waiting)| {
                 if let Some(this) = this.upgrade() {
                     this.fetching.set(false);
+                    this.show_waiting(waiting);
                     this.fetched(displays, configured, blocks);
                 }
             },
         );
+    }
+
+    fn show_waiting(&self, waiting: Option<String>) {
+        if self.state.borrow().revert_waiting == waiting {
+            return;
+        }
+        if let Some(reason) = &waiting {
+            self.banner.set_title(&format!(
+                "A display change is waiting to be reverted: {reason}"
+            ));
+        }
+        // Hidden altogether, so that a screen reader does not read it.
+        self.banner.set_visible(waiting.is_some());
+        self.banner.set_revealed(waiting.is_some());
+        self.state.borrow_mut().revert_waiting = waiting;
     }
 
     fn fetched(
@@ -768,6 +816,6 @@ fn ended(last: Option<ChangeEnd>) -> Option<String> {
         ChangeEnd::Reverted => Some("The change was reverted.".into()),
         ChangeEnd::TimedOut => Some("The change was not kept in time and was reverted.".into()),
         ChangeEnd::Disconnected => Some("The change was reverted.".into()),
-        ChangeEnd::RevertFailed(reason) => Some(format!("Could not revert: {reason}")),
+        ChangeEnd::RevertFailed(reason) => Some(format!("Could not revert yet: {reason}")),
     }
 }

@@ -1,6 +1,7 @@
 //! One bar window on one monitor, holding the modules named in the config.
 
 mod clock;
+pub mod notifications;
 pub mod status;
 pub mod tray;
 mod window_title;
@@ -29,6 +30,7 @@ pub enum Topic {
     Battery,
     PowerProfile,
     Brightness,
+    Notifications,
 }
 
 /// New state of one topic.
@@ -42,6 +44,7 @@ pub enum Update {
     Battery(battery::State),
     PowerProfile(power_profile::State),
     Brightness(brightness::State),
+    Notifications(notifications::Indicator),
 }
 
 impl Update {
@@ -54,6 +57,7 @@ impl Update {
             Self::Battery(_) => Topic::Battery,
             Self::PowerProfile(_) => Topic::PowerProfile,
             Self::Brightness(_) => Topic::Brightness,
+            Self::Notifications(_) => Topic::Notifications,
         }
     }
 }
@@ -105,6 +109,7 @@ fn create(module: Module, context: &Context) -> Option<Box<dyn BarModule>> {
         Module::Clock => Box::new(clock::Clock::new(context)),
         Module::Status => Box::new(status::Status::new(context)),
         Module::Tray => Box::new(tray::Tray::new(context)),
+        Module::Notifications => Box::new(notifications::Notifications::new(context)),
     })
 }
 

@@ -54,7 +54,6 @@ in
   services.gnome.at-spi2-core.enable = true;
 
   # Stand-ins that the Rust shell should eventually replace.
-  systemd.user.services.mako = sessionService "Notification daemon" (lib.getExe pkgs.mako);
   systemd.user.services.polkit-agent = sessionService "Polkit authentication agent" "${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1";
 
   # D-Bus services that the Astal libraries are clients of.

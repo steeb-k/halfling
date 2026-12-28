@@ -39,6 +39,8 @@ pub enum Kind {
     Number {
         min: u32,
         max: u32,
+        /// How much one press of a button changes it.
+        step: u32,
         get: fn(&Config) -> u32,
     },
     Text {
@@ -176,8 +178,10 @@ impl Group {
                     values: Rc::new(values),
                 }
             }
-            Kind::Number { min, max, .. } => {
+            Kind::Number { min, max, step, .. } => {
                 let row = spin_row(min.into(), max.into());
+                row.adjustment().set_step_increment(step.into());
+                row.adjustment().set_page_increment(f64::from(step) * 10.0);
                 row.set_subtitle(setting.subtitle);
                 Widget::Number(row)
             }
@@ -372,7 +376,8 @@ mod tests {
         let all = pages::appearance::SETTINGS
             .iter()
             .chain(pages::bar::SETTINGS)
-            .chain(pages::bar::CLOCK);
+            .chain(pages::bar::CLOCK)
+            .chain(pages::notifications::SETTINGS);
         for setting in all {
             let samples: Vec<Scalar> = match setting.kind {
                 Kind::Switch { .. } => vec![Scalar::Bool(false), Scalar::Bool(true)],

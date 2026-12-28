@@ -92,8 +92,7 @@ fn follow(socket: &Path, on_snapshot: &mut impl FnMut(Snapshot) -> bool) -> io::
 pub(crate) fn send_action(socket: Option<PathBuf>, action: Action) {
     let Some(socket) = socket else { return };
     thread::spawn(move || {
-        let reply =
-            Socket::connect_to(socket).and_then(|mut socket| socket.send(Request::Action(action)));
+        let reply = crate::socket::send(&socket, &Request::Action(action), crate::PATIENCE);
         match reply {
             Ok(Ok(_)) => {}
             Ok(Err(message)) => log::warn!("niri refused an action: {message}"),
