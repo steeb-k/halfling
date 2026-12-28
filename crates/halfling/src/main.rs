@@ -22,6 +22,15 @@ fn main() {
     }
     logger.init();
 
+    // GApplication would hand over to the first instance and exit without a
+    // word, so ask the control socket first.
+    if let Some(socket) = halfling_ipc::socket_path()
+        && halfling_ipc::send(&socket, &halfling_ipc::Request::Ping).is_ok()
+    {
+        eprintln!("halfling is already running");
+        return;
+    }
+
     // relm4 creates an adw::Application, which also initializes libadwaita.
     // The root window only keeps the application alive and is never shown.
     RelmApp::new(APP_ID)

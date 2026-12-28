@@ -1,4 +1,7 @@
-//! Controls a running halfling, and inspects its config without one.
+//! Controls a running halfling, and inspects its config or writes niri's
+//! without one.
+
+mod niri;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,6 +36,9 @@ enum Command {
     /// Inspect the config files; works without the shell.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Manage niri's config files; works without the shell.
+    #[command(subcommand)]
+    Niri(niri::NiriCommand),
     /// Stop the shell.
     Quit,
 }
@@ -58,6 +64,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let request = match cli.command {
         Command::Config(command) => return config(command),
+        Command::Niri(command) => return niri::run(command),
         Command::Ping => Request::Ping,
         Command::Version => Request::Version,
         Command::Reload => Request::Reload,
@@ -142,7 +149,7 @@ fn config(command: ConfigCommand) -> ExitCode {
 }
 
 /// Prints problems to stderr. Fails if any file was rejected.
-fn report(loaded: &Loaded) -> ExitCode {
+pub(crate) fn report(loaded: &Loaded) -> ExitCode {
     for warning in &loaded.warnings {
         eprintln!("warning: {warning}");
     }

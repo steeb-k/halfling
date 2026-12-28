@@ -5,9 +5,9 @@ use std::sync::mpsc;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use halfling_config::{ColorScheme, Config, Loaded, Paths};
+use halfling_config::{ColorScheme, Config, Loaded, Paths, niri::Niri as NiriConfig};
 use halfling_ipc::{BarAction, Request, Response};
-use halfling_niri::{Niri, OutputState, Snapshot};
+use halfling_niri::{Niri, Outcome, OutputState, Snapshot};
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
 
@@ -42,6 +42,11 @@ pub struct Shell {
     server: Option<Server>,
     /// The problems last logged, so each is logged once.
     reported: Vec<String>,
+    /// The `[niri]` config that niri's files were last generated from, if that
+    /// worked. Anything else is tried again at the next change.
+    niri_applied: Option<NiriConfig>,
+    /// The last generation's result, so each problem is logged once.
+    niri_outcome: Option<Outcome>,
 }
 
 impl SimpleComponent for Shell {
@@ -78,11 +83,10 @@ impl SimpleComponent for Shell {
         let paths = Paths::from_env();
         let loaded = halfling_config::load(&paths);
         let reported = problems(&loaded);
-        for problem in &reported {
-            log::warn!("{problem}");
-        }
+        log_problems(&loaded, "");
 
         let niri = Niri::from_env();
+        let initial = loaded.clone();
         let mut model = Shell {
             input: input.clone(),
             styles: Styles::new(paths.style.clone()),
@@ -93,8 +97,11 @@ impl SimpleComponent for Shell {
             bar_override: None,
             server,
             reported,
+            niri_applied: None,
+            niri_outcome: None,
             paths,
         };
+        model.sync_niri(&initial, true);
         model.apply_appearance();
         model.sync_bars();
 
@@ -137,7 +144,7 @@ impl SimpleComponent for Shell {
                 self.update_bars();
             }
             Msg::FilesChanged => {
-                let _ = self.reload();
+                let _ = self.reload(false);
             }
             Msg::MonitorsChanged => self.sync_bars(),
             Msg::MonitorNamed => self.update_bars(),
@@ -161,7 +168,7 @@ impl Shell {
             Request::Version => Response::Version {
                 version: env!("CARGO_PKG_VERSION").into(),
             },
-            Request::Reload => match self.reload() {
+            Request::Reload => match self.reload(true) {
                 Ok(()) => Response::Ok,
                 Err(message) => Response::Error { message },
             },
@@ -181,23 +188,72 @@ impl Shell {
         }
     }
 
+    /// Brings niri's files in line with the config, if `[niri]` is new or
+    /// `force` asks for it regardless. Only files that differ are written, and
+    /// niri notices those itself.
+    fn sync_niri(&mut self, loaded: &Loaded, force: bool) {
+        let niri = &loaded.config.niri;
+        if !force && loaded.errors.is_empty() && self.niri_applied.as_ref() == Some(niri) {
+            return;
+        }
+        let request = halfling_niri::Request::default();
+        let outcome = halfling_niri::apply(loaded, &self.paths, "halfling", request).outcome;
+        let repeated = self.niri_outcome.as_ref() == Some(&outcome);
+        match &outcome {
+            Outcome::Installed { changed, validated } if !changed.is_empty() => {
+                log::info!("niri config written: {}", changed.join(", "));
+                if !validated {
+                    log::warn!("niri is not on PATH, so its config was not checked");
+                }
+            }
+            Outcome::Installed { .. } | Outcome::Disabled => {}
+            _ if repeated => {}
+            Outcome::UserError { error, .. } => log::error!(
+                "user.kdl has an error, so niri cannot load its config until it is fixed: {error}"
+            ),
+            Outcome::Failed { error, fallback } => {
+                let kept = if *fallback {
+                    "installed the built-in defaults instead"
+                } else {
+                    "niri's files are unchanged"
+                };
+                log::error!("cannot write niri's config, {kept}: {error}");
+            }
+            Outcome::Unmanaged => log::warn!(
+                "niri's config.kdl is not halfling's; `halflingctl niri adopt` takes it over"
+            ),
+            Outcome::Kept { errors } => {
+                log::error!("niri's files are unchanged while a config file is rejected: {errors}");
+            }
+        }
+        self.niri_applied = match &outcome {
+            Outcome::Installed { .. } | Outcome::UserError { .. } | Outcome::Disabled => {
+                Some(niri.clone())
+            }
+            _ => None,
+        };
+        self.niri_outcome = Some(outcome);
+    }
+
     /// Re-reads the config and stylesheet. If a file is invalid the previous
-    /// config stays and the reasons are returned.
-    fn reload(&mut self) -> Result<(), String> {
+    /// config stays and the reasons are returned. `force` also regenerates
+    /// niri's files when `[niri]` has not changed.
+    fn reload(&mut self, force: bool) -> Result<(), String> {
         self.styles.reload_user();
 
         let loaded = halfling_config::load(&self.paths);
         let problems = problems(&loaded);
         if problems != self.reported {
-            for problem in &problems {
-                if loaded.errors.is_empty() {
-                    log::warn!("{problem}");
-                } else {
-                    log::error!("keeping the previous config: {problem}");
-                }
-            }
+            let context = if loaded.errors.is_empty() {
+                ""
+            } else {
+                "keeping the previous config: "
+            };
+            log_problems(&loaded, context);
             self.reported = problems;
         }
+        // Before the early return: a rejected file is something to record.
+        self.sync_niri(&loaded, force);
         if !loaded.errors.is_empty() {
             let errors: Vec<_> = loaded.errors.iter().map(ToString::to_string).collect();
             return Err(errors.join("\n"));
@@ -295,6 +351,16 @@ fn output_state(snapshot: &Snapshot, monitor: &gdk::Monitor) -> OutputState {
         .connector()
         .and_then(|name| snapshot.outputs.get(name.as_str()).cloned())
         .unwrap_or_default()
+}
+
+/// Rejected files are errors and unknown keys warnings, at startup and after.
+fn log_problems(loaded: &Loaded, context: &str) {
+    for error in &loaded.errors {
+        log::error!("{context}{error}");
+    }
+    for warning in &loaded.warnings {
+        log::warn!("{warning}");
+    }
 }
 
 fn problems(loaded: &Loaded) -> Vec<String> {

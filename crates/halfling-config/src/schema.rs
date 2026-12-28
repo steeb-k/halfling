@@ -8,16 +8,18 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::niri::Niri;
 use crate::strftime;
 
 /// Smallest and largest bar thickness accepted, in logical pixels.
 const BAR_SIZES: std::ops::RangeInclusive<u32> = 16..=256;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub appearance: Appearance,
     pub bar: Bar,
+    pub niri: Niri,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

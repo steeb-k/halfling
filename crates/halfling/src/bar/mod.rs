@@ -70,6 +70,9 @@ impl SimpleComponent for BarWindow {
         let window = astal4::Window::builder().namespace(NAMESPACE).build();
         // Added, not set, to keep the `background` class the theme styles.
         window.add_css_class("halfling-bar");
+        // For screen readers: the window itself is otherwise unnamed.
+        window.set_title(Some("halfling bar"));
+        window.update_property(&[gtk::accessible::Property::Label("halfling bar")]);
         window
     }
 

@@ -1,0 +1,562 @@
+use std::collections::BTreeMap;
+use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::time::Duration;
+
+use halfling_config::load_layers;
+use halfling_config::niri::Bind;
+
+use super::*;
+
+/// A fresh directory standing in for niri's.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("halfling-install-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+
+    fn niri(&self) -> PathBuf {
+        self.0.join("niri")
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.niri().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
+        fs::write(self.path(name), text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap()
+    }
+
+    /// Everything under niri's directory: contents, inode and times. Any write,
+    /// rename or touch shows up as a difference.
+    fn snapshot(&self) -> BTreeMap<PathBuf, (Vec<u8>, u64, i64, i64)> {
+        fn walk(dir: &Path, into: &mut BTreeMap<PathBuf, (Vec<u8>, u64, i64, i64)>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                let meta = fs::symlink_metadata(&path).unwrap();
+                if meta.is_dir() {
+                    walk(&path, into);
+                } else {
+                    let contents = if meta.is_symlink() {
+                        fs::read_link(&path)
+                            .unwrap()
+                            .into_os_string()
+                            .into_encoded_bytes()
+                    } else {
+                        fs::read(&path).unwrap()
+                    };
+                    into.insert(
+                        path,
+                        (contents, meta.ino(), meta.mtime(), meta.mtime_nsec()),
+                    );
+                }
+            }
+        }
+        let mut all = BTreeMap::new();
+        walk(&self.niri(), &mut all);
+        all
+    }
+
+    fn generate(&self, config: &str) -> Report {
+        self.run(config, Request::default(), &accept)
+    }
+
+    fn run(
+        &self,
+        config: &str,
+        request: Request,
+        validate: &dyn Fn(&Path) -> Validation,
+    ) -> Report {
+        generate(&load(config), &self.niri(), request, validate)
+    }
+
+    fn assert_no_stage_left(&self) {
+        for entry in fs::read_dir(self.niri()).into_iter().flatten() {
+            let name = entry.unwrap().file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(".halfling-stage"),
+                "{name:?}"
+            );
+        }
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn load(text: &str) -> Loaded {
+    load_layers([(PathBuf::from("/c.toml"), Ok(text.to_owned()))])
+}
+
+fn accept(_: &Path) -> Validation {
+    Validation::Valid
+}
+
+fn reject(_: &Path) -> Validation {
+    Validation::Invalid("no".into())
+}
+
+fn changed(report: &Report) -> &[String] {
+    match &report.outcome {
+        Outcome::Installed { changed, .. } => changed,
+        other => panic!("not installed: {other:?}"),
+    }
+}
+
+/// Lets file times move on.
+fn tick() {
+    std::thread::sleep(Duration::from_millis(20));
+}
+
+const GAPS: &str = "[niri.layout]\ngaps = 16";
+
+#[test]
+fn first_run_creates_the_tree() {
+    let dir = Dir::new("first");
+    let report = dir.generate("");
+    assert_eq!(changed(&report).len(), 7, "{report:?}");
+    assert!(dir.read(ENTRY).starts_with(MARKER));
+    assert_eq!(dir.read(USER), USER_TEMPLATE);
+    assert!(dir.read("halfling/binds.kdl").contains("Mod+T "));
+    assert_eq!(entry_owner(&dir.niri()), Entry::Ours);
+    dir.assert_no_stage_left();
+}
+
+#[test]
+fn an_unchanged_config_writes_nothing() {
+    let dir = Dir::new("same");
+    dir.generate("");
+    let before = dir.snapshot();
+    tick();
+    assert!(changed(&dir.generate("")).is_empty());
+    assert_eq!(dir.snapshot(), before);
+    dir.assert_no_stage_left();
+}
+
+#[test]
+fn a_change_writes_only_the_file_it_is_in() {
+    let dir = Dir::new("one");
+    dir.generate("");
+    let before = dir.snapshot();
+    tick();
+    assert_eq!(changed(&dir.generate(GAPS)), ["halfling/layout.kdl"]);
+    let after = dir.snapshot();
+    for (path, was) in &before {
+        let same = after[path] == *was;
+        assert_eq!(same, !path.ends_with("layout.kdl"), "{path:?}");
+    }
+}
+
+#[test]
+fn a_foreign_entry_is_never_overwritten() {
+    let dir = Dir::new("foreign");
+    dir.write(ENTRY, "// mine\nbinds {}\n");
+    let before = dir.snapshot();
+    assert_eq!(dir.generate("").outcome, Outcome::Unmanaged);
+    assert_eq!(dir.snapshot(), before);
+
+    // Nor a marker that is not on the first line, nor an empty file.
+    for text in [format!("\n{MARKER}\n"), String::new()] {
+        dir.write(ENTRY, &text);
+        assert_eq!(dir.generate("").outcome, Outcome::Unmanaged);
+        assert_eq!(dir.read(ENTRY), text);
+    }
+}
+
+#[test]
+fn a_symlinked_entry_is_foreign_whatever_it_points_to() {
+    let dir = Dir::new("link");
+    fs::create_dir_all(dir.niri()).unwrap();
+    let elsewhere = dir.0.join("dotfiles.kdl");
+    for target in [Some(format!("{MARKER}\n")), None] {
+        let _ = fs::remove_file(dir.path(ENTRY));
+        let _ = fs::remove_file(&elsewhere);
+        if let Some(text) = &target {
+            fs::write(&elsewhere, text).unwrap();
+        }
+        symlink(&elsewhere, dir.path(ENTRY)).unwrap();
+        assert_eq!(dir.generate("").outcome, Outcome::Unmanaged);
+        assert_eq!(fs::read_link(dir.path(ENTRY)).unwrap(), elsewhere);
+        assert_eq!(fs::read_to_string(&elsewhere).ok(), target);
+        assert!(!dir.path("halfling").exists());
+    }
+}
+
+#[test]
+fn user_kdl_is_never_modified() {
+    let dir = Dir::new("user");
+    dir.write(USER, "// precious\n");
+    let meta = |dir: &Dir| dir.snapshot()[&dir.path(USER)].clone();
+    let before = meta(&dir);
+    tick();
+    dir.generate("");
+    dir.generate(GAPS);
+    let adopt = Request {
+        adopt: true,
+        ..Request::default()
+    };
+    dir.run("", adopt, &accept);
+    dir.run("", Request::default(), &reject);
+    assert_eq!(meta(&dir), before);
+}
+
+#[test]
+fn a_dangling_user_kdl_symlink_is_left_alone() {
+    let dir = Dir::new("userlink");
+    fs::create_dir_all(dir.niri()).unwrap();
+    symlink(dir.0.join("nowhere"), dir.path(USER)).unwrap();
+    dir.generate("");
+    assert!(!dir.0.join("nowhere").exists());
+    assert!(fs::symlink_metadata(dir.path(USER)).unwrap().is_symlink());
+}
+
+#[test]
+fn nothing_is_installed_when_validation_fails() {
+    let dir = Dir::new("invalid");
+    dir.generate("");
+    let before = dir.snapshot();
+    tick();
+    let report = dir.run(GAPS, Request::default(), &reject);
+    assert_eq!(
+        report.outcome,
+        Outcome::Failed {
+            error: "no".into(),
+            fallback: false
+        }
+    );
+    assert_eq!(dir.snapshot(), before);
+    dir.assert_no_stage_left();
+}
+
+#[test]
+fn a_bind_without_an_action_installs_nothing() {
+    let dir = Dir::new("noaction");
+    dir.generate("");
+    let before = dir.snapshot();
+    let report = dir.generate("[niri.binds.\"Mod+Y\"]\ntitle = \"x\"");
+    assert!(
+        matches!(report.outcome, Outcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert_eq!(dir.snapshot(), before);
+}
+
+#[test]
+fn a_first_run_that_fails_installs_the_defaults() {
+    let dir = Dir::new("fallback");
+    // Rejects whatever has 16 pixel gaps.
+    let picky = |config: &Path| {
+        let layout = config.with_file_name("halfling").join("layout.kdl");
+        if fs::read_to_string(layout).unwrap().contains("gaps 16") {
+            Validation::Invalid("gaps".into())
+        } else {
+            Validation::Valid
+        }
+    };
+    let report = dir.run(GAPS, Request::default(), &picky);
+    assert_eq!(
+        report.outcome,
+        Outcome::Failed {
+            error: "gaps".into(),
+            fallback: true
+        }
+    );
+    assert!(dir.read("halfling/layout.kdl").contains("gaps 4\n"));
+    assert_eq!(entry_owner(&dir.niri()), Entry::Ours);
+
+    // If the defaults are rejected too, there is nothing to install.
+    let dir = Dir::new("nofallback");
+    let report = dir.run(GAPS, Request::default(), &reject);
+    assert_eq!(
+        report.outcome,
+        Outcome::Failed {
+            error: "no".into(),
+            fallback: false
+        }
+    );
+    assert!(dir.snapshot().is_empty(), "{:?}", dir.snapshot());
+}
+
+#[test]
+fn a_fault_in_user_kdl_still_installs() {
+    let dir = Dir::new("usererror");
+    dir.write(USER, "BROKEN\n");
+    // Rejects an entry that reads a broken user file.
+    let user = dir.path(USER);
+    let fussy = move |config: &Path| {
+        let entry = fs::read_to_string(config).unwrap();
+        if entry.contains(user.to_str().unwrap()) {
+            Validation::Invalid(format!("bad {}", config.display()))
+        } else {
+            Validation::Valid
+        }
+    };
+    let report = dir.run(GAPS, Request::default(), &fussy);
+    let Outcome::UserError { error, changed } = &report.outcome else {
+        panic!("{report:?}");
+    };
+    assert!(changed.contains(&"halfling/layout.kdl".to_owned()));
+    // Reported against the real directory, not the staging one.
+    assert_eq!(error, &format!("bad {}", dir.path(ENTRY).display()));
+    // The installed entry names user.kdl relatively, as niri will read it.
+    assert!(dir.read(ENTRY).contains("include \"user.kdl\""));
+}
+
+#[test]
+fn without_niri_the_files_are_installed_unchecked() {
+    let dir = Dir::new("noniri");
+    let report = dir.run("", Request::default(), &|_| Validation::Unavailable);
+    assert!(matches!(
+        report.outcome,
+        Outcome::Installed {
+            validated: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        validate_with("halfling-no-such-program", Path::new("x")),
+        Validation::Unavailable
+    );
+}
+
+#[test]
+fn adopt_moves_the_foreign_file_aside() {
+    let dir = Dir::new("adopt");
+    let adopt = Request {
+        adopt: true,
+        ..Request::default()
+    };
+    dir.write(ENTRY, "// first\n");
+    let report = dir.run("", adopt, &accept);
+    assert_eq!(report.backup, Some(dir.path("config.kdl.pre-halfling")));
+    assert_eq!(dir.read("config.kdl.pre-halfling"), "// first\n");
+    assert_eq!(entry_owner(&dir.niri()), Entry::Ours);
+
+    // A second time, the first backup is not overwritten.
+    dir.write(ENTRY, "// second\n");
+    let report = dir.run("", adopt, &accept);
+    let backup = report.backup.unwrap();
+    assert_ne!(backup, dir.path("config.kdl.pre-halfling"));
+    assert_eq!(fs::read_to_string(backup).unwrap(), "// second\n");
+    assert_eq!(dir.read("config.kdl.pre-halfling"), "// first\n");
+}
+
+#[test]
+fn adopt_keeps_a_symlink_as_a_symlink() {
+    let dir = Dir::new("adoptlink");
+    fs::create_dir_all(dir.niri()).unwrap();
+    fs::write(dir.0.join("dotfiles.kdl"), "// theirs\n").unwrap();
+    symlink(dir.0.join("dotfiles.kdl"), dir.path(ENTRY)).unwrap();
+    let adopt = Request {
+        adopt: true,
+        ..Request::default()
+    };
+    let backup = dir.run("", adopt, &accept).backup.unwrap();
+    assert!(fs::symlink_metadata(&backup).unwrap().is_symlink());
+    assert_eq!(
+        fs::read_to_string(dir.0.join("dotfiles.kdl")).unwrap(),
+        "// theirs\n"
+    );
+    assert_eq!(entry_owner(&dir.niri()), Entry::Ours);
+}
+
+#[test]
+fn adopt_leaves_the_foreign_file_if_it_cannot_take_over() {
+    let dir = Dir::new("adoptfail");
+    dir.write(ENTRY, "// mine\n");
+    let before = dir.snapshot();
+    let adopt = Request {
+        adopt: true,
+        ..Request::default()
+    };
+    let report = dir.run("", adopt, &reject);
+    assert!(
+        matches!(report.outcome, Outcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert_eq!(dir.snapshot(), before);
+    // Nor with a broken halfling config.
+    let report = dir.run("nonsense =", adopt, &accept);
+    assert!(matches!(report.outcome, Outcome::Kept { .. }), "{report:?}");
+    assert_eq!(dir.snapshot(), before);
+}
+
+#[test]
+fn manage_false_writes_nothing() {
+    let dir = Dir::new("disabled");
+    let report = dir.generate("[niri]\nmanage = false");
+    assert_eq!(report.outcome, Outcome::Disabled);
+    assert!(!dir.niri().exists());
+
+    dir.generate("");
+    let before = dir.snapshot();
+    dir.generate("[niri]\nmanage = false\n[niri.layout]\ngaps = 16");
+    assert_eq!(dir.snapshot(), before);
+}
+
+#[test]
+fn a_rejected_layer_keeps_the_existing_files() {
+    let dir = Dir::new("kept");
+    dir.generate(GAPS);
+    let before = dir.snapshot();
+    tick();
+    let report = dir.generate("[niri.layout]\ngaps = \"wide\"");
+    assert!(matches!(report.outcome, Outcome::Kept { .. }), "{report:?}");
+    assert_eq!(dir.snapshot(), before);
+
+    // But with nothing there yet, what did load is used.
+    let dir = Dir::new("kept-first");
+    let report = dir.generate("[niri.layout]\ngaps = \"wide\"");
+    assert_eq!(changed(&report).len(), 7);
+}
+
+#[test]
+fn dry_run_writes_nothing() {
+    let dir = Dir::new("dry");
+    let dry = Request {
+        dry_run: true,
+        ..Request::default()
+    };
+    assert_eq!(changed(&dir.run("", dry, &accept)).len(), 7);
+    assert!(!dir.niri().exists());
+
+    dir.write(ENTRY, "// mine\n");
+    let before = dir.snapshot();
+    let report = dir.run(
+        "",
+        Request {
+            adopt: true,
+            dry_run: true,
+            ..Request::default()
+        },
+        &accept,
+    );
+    assert!(report.backup.is_some());
+    assert_eq!(dir.snapshot(), before);
+}
+
+/// With the real niri, when there is one.
+mod niri {
+    use super::*;
+    use crate::render::tests::everything;
+
+    fn available() -> bool {
+        let found = Command::new("niri").arg("--version").output().is_ok();
+        if !found {
+            eprintln!("skipped: niri is not on PATH");
+        }
+        found
+    }
+
+    fn real(dir: &Dir, loaded: &Loaded) -> Report {
+        generate(loaded, &dir.niri(), Request::default(), &validate_with_niri)
+    }
+
+    #[test]
+    fn accepts_the_defaults_and_every_option() {
+        if !available() {
+            return;
+        }
+        let dir = Dir::new("real");
+        let mut loaded = load("");
+        for config in [loaded.config.niri.clone(), everything()] {
+            loaded.config.niri = config;
+            let report = real(&dir, &loaded);
+            assert!(
+                matches!(
+                    report.outcome,
+                    Outcome::Installed {
+                        validated: true,
+                        ..
+                    }
+                ),
+                "{report:?}"
+            );
+            assert_eq!(validate_with_niri(&dir.path(ENTRY)), Validation::Valid);
+        }
+    }
+
+    #[test]
+    fn rejects_a_key_that_does_not_exist() {
+        if !available() {
+            return;
+        }
+        let dir = Dir::new("badkey");
+        real(&dir, &load(""));
+        let before = dir.snapshot();
+        let report = real(
+            &dir,
+            &load("[niri.binds.\"Mod+NoSuchKey\"]\naction = \"quit\""),
+        );
+        let Outcome::Failed { error, .. } = &report.outcome else {
+            panic!("{report:?}");
+        };
+        assert!(error.contains("keybind"), "{error}");
+        assert_eq!(dir.snapshot(), before);
+    }
+
+    #[test]
+    fn tells_the_users_mistakes_from_its_own() {
+        if !available() {
+            return;
+        }
+        let dir = Dir::new("realuser");
+        // A relative include of the user's resolves as it will for niri.
+        dir.write("mine/rules.kdl", "window-rule { opacity 0.9; }\n");
+        dir.write(USER, "include \"mine/rules.kdl\"\n");
+        let report = real(&dir, &load(""));
+        assert!(
+            matches!(report.outcome, Outcome::Installed { .. }),
+            "{report:?}"
+        );
+
+        dir.write(USER, "nonsense\n");
+        let report = real(&dir, &load(GAPS));
+        let Outcome::UserError { error, .. } = &report.outcome else {
+            panic!("{report:?}");
+        };
+        assert!(error.contains("user.kdl"), "{error}");
+        assert!(dir.read("halfling/layout.kdl").contains("gaps 16"));
+    }
+
+    /// The user's binds and outputs must win over halfling's.
+    #[test]
+    fn overrides_in_user_kdl_are_accepted() {
+        if !available() {
+            return;
+        }
+        let dir = Dir::new("override");
+        dir.write(
+            USER,
+            "binds { Mod+T { spawn \"foot\"; }; }\noutput \"eDP-1\" { scale 1.0; }\n",
+        );
+        let mut loaded = load("[niri.outputs.eDP-1]\nscale = 2");
+        loaded.config.niri.binds.insert(
+            "Mod+Y".into(),
+            Bind {
+                action: "quit".into(),
+                ..Bind::default()
+            },
+        );
+        let report = real(&dir, &loaded);
+        assert!(
+            matches!(report.outcome, Outcome::Installed { .. }),
+            "{report:?}"
+        );
+    }
+}

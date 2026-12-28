@@ -1,0 +1,410 @@
+//! Putting the generated files into niri's config directory.
+//!
+//! The rules, which the tests below hold this to:
+//! - a `config.kdl` halfling did not write is never overwritten ([`Request::adopt`]
+//!   moves it aside first);
+//! - `user.kdl` is created if missing and otherwise never written;
+//! - nothing is installed unless niri accepts it.
+
+use std::fs;
+use std::io::{self, Read, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use halfling_config::Loaded;
+use halfling_config::niri::Niri;
+use serde::{Deserialize, Serialize};
+
+use crate::render::{self, ENTRY, Files, MARKER, USER, USER_TEMPLATE};
+
+/// What niri thinks of a config file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Validation {
+    Valid,
+    Invalid(String),
+    /// There is no niri to ask.
+    Unavailable,
+}
+
+/// `niri validate -c <config>`, with whatever `niri` is on `PATH`.
+pub fn validate_with_niri(config: &Path) -> Validation {
+    validate_with("niri", config)
+}
+
+fn validate_with(program: &str, config: &Path) -> Validation {
+    match Command::new(program)
+        .args(["validate", "-c"])
+        .arg(config)
+        .env("NO_COLOR", "1")
+        .output()
+    {
+        Ok(output) if output.status.success() => Validation::Valid,
+        Ok(output) => Validation::Invalid(tidy(&String::from_utf8_lossy(&output.stderr))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Validation::Unavailable,
+        Err(error) => Validation::Invalid(format!("cannot run niri validate: {error}")),
+    }
+}
+
+/// niri's complaint without color codes and its own log lines.
+fn tidy(stderr: &str) -> String {
+    let mut plain = String::new();
+    let mut chars = stderr.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // Skip `ESC [ ... letter`.
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    // Log lines start with a timestamp.
+    let lines: Vec<_> = plain
+        .lines()
+        .filter(|line| !line.starts_with("20") || !line.contains('T'))
+        .collect();
+    let text = lines.join("\n").trim().to_owned();
+    match text.char_indices().nth(4000) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
+/// Who `config.kdl` belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    Missing,
+    /// halfling wrote it.
+    Ours,
+    /// Anyone else did, or it is a symlink, or it cannot be read.
+    Foreign,
+}
+
+pub fn entry_owner(dir: &Path) -> Entry {
+    let path = dir.join(ENTRY);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Entry::Missing,
+        // A symlink (into dotfiles, say) is someone's arrangement even if what
+        // it points to carries the marker.
+        Ok(metadata) if metadata.is_file() => {
+            let mut start = Vec::new();
+            let read = fs::File::open(&path).and_then(|file| {
+                file.take(MARKER.len() as u64 + 1)
+                    .read_to_end(&mut start)
+                    .map(drop)
+            });
+            match read {
+                Ok(()) if start == format!("{MARKER}\n").into_bytes() => Entry::Ours,
+                _ => Entry::Foreign,
+            }
+        }
+        _ => Entry::Foreign,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Request {
+    /// Move a foreign `config.kdl` aside and take over.
+    pub adopt: bool,
+    /// Work out what would happen and write nothing.
+    pub dry_run: bool,
+    /// Generate even if `niri.manage` is false (`--out`).
+    pub ignore_manage: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum Outcome {
+    /// niri's files now match the config. `changed` is empty if they already
+    /// did; `validated` is false when there was no niri to check them.
+    Installed {
+        changed: Vec<String>,
+        validated: bool,
+    },
+    /// Installed, but niri rejects the result because of `user.kdl`.
+    UserError { changed: Vec<String>, error: String },
+    /// halfling could not produce a config niri accepts, or could not write it.
+    /// The existing files stay. `fallback` means there were none, and the
+    /// built-in defaults were installed so that the session has keybinds.
+    Failed { error: String, fallback: bool },
+    /// `config.kdl` is not halfling's. Nothing written.
+    Unmanaged,
+    /// `niri.manage` is false. Nothing written.
+    Disabled,
+    /// A halfling config file was rejected, so the existing niri files stay.
+    Kept { errors: String },
+}
+
+impl Outcome {
+    /// Whether niri's files reflect the config and niri can load them.
+    pub fn is_success(&self) -> bool {
+        matches!(self, Self::Installed { .. } | Self::Disabled)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub outcome: Outcome,
+    /// Where `adopt` moved the foreign `config.kdl`.
+    pub backup: Option<PathBuf>,
+}
+
+/// Brings `dir` (niri's config directory) in line with `loaded`.
+pub fn generate(
+    loaded: &Loaded,
+    dir: &Path,
+    request: Request,
+    validate: &dyn Fn(&Path) -> Validation,
+) -> Report {
+    let report = |outcome| Report {
+        outcome,
+        backup: None,
+    };
+    let niri = &loaded.config.niri;
+    if !niri.manage && !request.ignore_manage {
+        return report(Outcome::Disabled);
+    }
+    let owner = entry_owner(dir);
+    if owner == Entry::Foreign && !request.adopt {
+        return report(Outcome::Unmanaged);
+    }
+    let errors: Vec<_> = loaded.errors.iter().map(ToString::to_string).collect();
+    // With nothing generated yet, what did load is better than no keybinds.
+    // Adopting replaces a working config, so it waits for a clean one.
+    let generated = owner == Entry::Ours && complete(dir);
+    if !errors.is_empty() && (generated || owner == Entry::Foreign) {
+        return report(Outcome::Kept {
+            errors: errors.join("\n"),
+        });
+    }
+
+    let generator = Generator {
+        dir,
+        request,
+        validate,
+    };
+    let failed = match generator.run(niri) {
+        Ok(done) => return done,
+        Err(error) => error,
+    };
+    // niri writes a config of its own when it starts without one, which would
+    // then be foreign. Never leave a first session in that state.
+    let fallback = owner == Entry::Missing
+        && *niri != Niri::default()
+        && matches!(
+            generator.run(&Niri::default()),
+            Ok(Report {
+                outcome: Outcome::Installed { .. } | Outcome::UserError { .. },
+                ..
+            })
+        );
+    report(Outcome::Failed {
+        error: failed,
+        fallback,
+    })
+}
+
+/// Whether every file halfling generates is there.
+fn complete(dir: &Path) -> bool {
+    render::render(&Niri::default())
+        .is_ok_and(|files| files.keys().all(|name| dir.join(name).exists()))
+}
+
+struct Generator<'a> {
+    dir: &'a Path,
+    request: Request,
+    validate: &'a dyn Fn(&Path) -> Validation,
+}
+
+impl Generator<'_> {
+    /// Stages, validates and installs. An error means nothing was installed.
+    fn run(&self, niri: &Niri) -> Result<Report, String> {
+        let files = render::render(niri).map_err(|error| error.0)?;
+        let io = |error: io::Error| format!("{}: {error}", self.dir.display());
+
+        // Beside the targets, so that installing is a rename.
+        let parent = if self.request.dry_run {
+            std::env::temp_dir()
+        } else {
+            fs::create_dir_all(self.dir).map_err(io)?;
+            self.dir.to_owned()
+        };
+        let stage = Stage::new(&parent).map_err(io)?;
+        for (name, text) in &files {
+            stage.write(name, text).map_err(io)?;
+        }
+
+        // The staged entry reads the real user.kdl, so that whatever that file
+        // includes by a relative path is found where niri will find it.
+        let user = self.dir.join(USER);
+        let user = if fs::symlink_metadata(&user).is_ok() {
+            let user = std::path::absolute(&user).map_err(io)?;
+            user.to_str()
+                .ok_or_else(|| format!("{} is not UTF-8", user.display()))?
+                .to_owned()
+        } else {
+            stage.write(USER, USER_TEMPLATE).map_err(io)?;
+            USER.to_owned()
+        };
+        stage
+            .write(ENTRY, &render::entry(Some(&user)))
+            .map_err(io)?;
+
+        let staged = stage.path.join(ENTRY);
+        let real_paths = |error: String| {
+            error.replace(
+                &stage.path.display().to_string(),
+                &self.dir.display().to_string(),
+            )
+        };
+        let mut user_error = None;
+        let mut validated = true;
+        match (self.validate)(&staged) {
+            Validation::Valid => {}
+            Validation::Unavailable => validated = false,
+            Validation::Invalid(error) => {
+                stage.write(ENTRY, &render::entry(None)).map_err(io)?;
+                if let Validation::Invalid(own) = (self.validate)(&staged) {
+                    return Err(real_paths(own));
+                }
+                user_error = Some(real_paths(error));
+            }
+        }
+        stage.write(ENTRY, &files[ENTRY]).map_err(io)?;
+
+        let (changed, backup) = self.install(&stage, &files).map_err(io)?;
+        let outcome = match user_error {
+            Some(error) => Outcome::UserError { changed, error },
+            None => Outcome::Installed { changed, validated },
+        };
+        Ok(Report { outcome, backup })
+    }
+
+    /// Renames what differs into place, the entry last.
+    fn install(&self, stage: &Stage, files: &Files) -> io::Result<(Vec<String>, Option<PathBuf>)> {
+        let mut changed = Vec::new();
+        let write = !self.request.dry_run;
+        if write {
+            fs::create_dir_all(self.dir.join("halfling"))?;
+        }
+        for (&name, text) in files {
+            let target = self.dir.join(name);
+            if name == ENTRY || unchanged(&target, text) {
+                continue;
+            }
+            if write {
+                fs::rename(stage.path.join(name), &target)?;
+            }
+            changed.push(name.to_owned());
+        }
+
+        let user = self.dir.join(USER);
+        if fs::symlink_metadata(&user).is_err() {
+            if write {
+                // `create_new`: never over a file that has appeared meanwhile.
+                match fs::File::create_new(&user) {
+                    Ok(mut file) => file.write_all(USER_TEMPLATE.as_bytes())?,
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            changed.push(USER.to_owned());
+        }
+
+        let target = self.dir.join(ENTRY);
+        let staged = stage.path.join(ENTRY);
+        let mut backup = None;
+        // Looked at again: it may have changed since the start.
+        match entry_owner(self.dir) {
+            Entry::Ours if unchanged(&target, &files[ENTRY]) => return Ok((changed, backup)),
+            Entry::Ours => {
+                if write {
+                    fs::rename(staged, &target)?;
+                }
+            }
+            // A hard link fails rather than replace a file that has appeared.
+            Entry::Missing => {
+                if write {
+                    fs::hard_link(staged, &target)?;
+                }
+            }
+            Entry::Foreign if self.request.adopt => {
+                let aside = if write {
+                    let aside = keep_aside(&target)?;
+                    // Replaces atomically: there is always a config.kdl.
+                    fs::rename(staged, &target)?;
+                    aside
+                } else {
+                    self.dir.join(format!("{ENTRY}.pre-halfling"))
+                };
+                backup = Some(aside);
+            }
+            Entry::Foreign => {
+                return Err(io::Error::other("config.kdl is no longer halfling's"));
+            }
+        }
+        changed.push(ENTRY.to_owned());
+        Ok((changed, backup))
+    }
+}
+
+/// Gives the foreign file a second name that nothing else has.
+fn keep_aside(entry: &Path) -> io::Result<PathBuf> {
+    let base = format!("{}.pre-halfling", entry.display());
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let names = std::iter::once(base.clone())
+        .chain(std::iter::once(format!("{base}.{stamp}")))
+        .chain((2..100).map(|n| format!("{base}.{stamp}-{n}")));
+    for name in names {
+        let aside = PathBuf::from(name);
+        // Links a symlink itself, not what it points to.
+        match fs::hard_link(entry, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("no free name for the backup"))
+}
+
+fn unchanged(target: &Path, text: &str) -> bool {
+    fs::symlink_metadata(target).is_ok_and(|metadata| metadata.is_file())
+        && fs::read(target).is_ok_and(|old| old == text.as_bytes())
+}
+
+/// A temporary copy of the tree, removed when dropped.
+struct Stage {
+    path: PathBuf,
+}
+
+impl Stage {
+    fn new(parent: &Path) -> io::Result<Self> {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".halfling-stage-{}-{n}", std::process::id()));
+        let path = std::path::absolute(path)?;
+        // Left by a process that was killed and had this id.
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path)?;
+        let stage = Self { path };
+        fs::create_dir(stage.path.join("halfling"))?;
+        Ok(stage)
+    }
+
+    fn write(&self, name: &str, text: &str) -> io::Result<()> {
+        fs::write(self.path.join(name), text)
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::niri::canonical_key;
 use crate::{Config, Paths};
 
 /// The result of loading every layer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
     /// The merge of the defaults and every layer that was accepted.
     pub config: Config,
@@ -81,7 +82,10 @@ fn read(file: &Path) -> Option<(PathBuf, Result<String, String>)> {
 /// [`load`] without the filesystem: layers are given lowest first.
 pub fn load_layers(layers: impl IntoIterator<Item = (PathBuf, Result<String, String>)>) -> Loaded {
     let mut config = Config::default();
-    let mut merged = toml::Table::new();
+    // The defaults are a real bottom layer: a file that names one output or
+    // bind must add to the built-in ones, not replace the whole table.
+    let mut merged =
+        toml::Table::try_from(Config::default()).expect("the schema is representable in TOML");
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
 
@@ -99,6 +103,7 @@ pub fn load_layers(layers: impl IntoIterator<Item = (PathBuf, Result<String, Str
         // also be written as a table, `position = { top = {} }`.
         let accepted = checked.and_then(|(table, unknown)| {
             let mut candidate = merged.clone();
+            override_binds(&mut candidate, &table);
             merge(&mut candidate, table);
             match Config::deserialize(candidate.clone()) {
                 Ok(config) => Ok((config, candidate, unknown)),
@@ -156,6 +161,40 @@ fn check(file: &Path, text: &str) -> Result<(toml::Table, Vec<String>), ConfigEr
     Ok((table, unknown))
 }
 
+/// The two things about `[niri.binds]` that a plain merge gets wrong. A layer
+/// that names an action means a new bind, so nothing of the old one (its
+/// arguments, say) may survive. And niri does not care how a key is spelled,
+/// so `mod+t` over `Mod+T` is one bind, not two.
+fn override_binds(base: &mut toml::Table, over: &toml::Table) {
+    let Some(over) = binds(over) else { return };
+    let Some(base) = base
+        .get_mut("niri")
+        .and_then(|niri| niri.get_mut("binds"))
+        .and_then(toml::Value::as_table_mut)
+    else {
+        return;
+    };
+    for (key, bind) in over {
+        let canonical = canonical_key(key);
+        let old: Vec<String> = base
+            .keys()
+            .filter(|known| canonical_key(known) == canonical)
+            .cloned()
+            .collect();
+        for name in old {
+            if let Some(value) = base.remove(&name)
+                && bind.get("action").is_none()
+            {
+                base.insert(key.clone(), value);
+            }
+        }
+    }
+}
+
+fn binds(table: &toml::Table) -> Option<&toml::Table> {
+    table.get("niri")?.get("binds")?.as_table()
+}
+
 /// Deep merge: tables merge key by key, anything else is replaced.
 fn merge(base: &mut toml::Table, over: toml::Table) {
     for (key, value) in over {
@@ -179,6 +218,7 @@ fn line_of(text: &str, offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::niri::{Arg, Bind, DefaultWidth, Point, PresetWidth};
     use crate::{ColorScheme, Module, Position};
 
     fn layers(texts: &[&str]) -> Loaded {
@@ -304,5 +344,115 @@ mod tests {
         let loaded = layers(&[&text]);
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert_eq!(loaded.config, config);
+    }
+
+    #[test]
+    fn the_default_binds_survive_a_file_that_names_one() {
+        let loaded = layers(&["[niri.binds.\"Mod+Y\"]\naction = \"spawn\"\nargs = [\"foot\"]"]);
+        let binds = &loaded.config.niri.binds;
+        assert_eq!(binds.len(), Config::default().niri.binds.len() + 1);
+        assert_eq!(binds["Mod+Y"].args, [Arg::Text("foot".into())]);
+    }
+
+    #[test]
+    fn disabling_keeps_the_rest_of_the_bind() {
+        let loaded = layers(&["[niri.binds.\"Mod+T\"]\ndisabled = true"]);
+        let bind = &loaded.config.niri.binds["Mod+T"];
+        assert!(bind.disabled);
+        assert_eq!(bind.action, "spawn");
+    }
+
+    #[test]
+    fn naming_an_action_replaces_the_whole_bind() {
+        let loaded = layers(&[
+            "[niri.binds.\"Mod+T\"]\ndisabled = true",
+            "[niri.binds.\"Mod+T\"]\naction = \"close-window\"",
+            "[niri.binds.\"Mod+1\"]\naction = \"close-window\"",
+        ]);
+        for key in ["Mod+T", "Mod+1"] {
+            let bind = &loaded.config.niri.binds[key];
+            assert_eq!(
+                bind,
+                &Bind {
+                    action: "close-window".into(),
+                    ..Bind::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn keys_are_matched_however_they_are_spelled() {
+        let loaded = layers(&[
+            "[niri.binds.\"mod+t\"]\ndisabled = true",
+            "[niri.binds.\"Shift+Mod+Control+Down\"]\naction = \"quit\"",
+        ]);
+        let binds = &loaded.config.niri.binds;
+        assert!(!binds.contains_key("Mod+T"));
+        assert!(binds["mod+t"].disabled && binds["mod+t"].action == "spawn");
+        assert!(!binds.contains_key("Mod+Shift+Ctrl+Down"));
+        assert_eq!(binds["Shift+Mod+Control+Down"].action, "quit");
+        assert_eq!(binds.len(), Config::default().niri.binds.len());
+    }
+
+    #[test]
+    fn outputs_merge_by_name_and_field() {
+        let system = "[niri.outputs.\"Virtual-1\"]\nscale = 2\nposition = { x = 10, y = 0 }";
+        let user = "[niri.outputs.\"Virtual-1\"]\nscale = 1.5\n[niri.outputs.DP-1]\noff = true\n\
+                    [niri.input.keyboard]\noptions = \"caps:menu\"";
+        let niri = layers(&[system, user]).config.niri;
+        let output = &niri.outputs["Virtual-1"];
+        assert_eq!(output.scale, Some(1.5));
+        assert_eq!(output.position, Some(Point { x: 10, y: 0 }));
+        assert!(niri.outputs["DP-1"].off);
+        assert_eq!(niri.input.keyboard.options, "caps:menu");
+        assert_eq!(niri.input.keyboard.layout, "us");
+    }
+
+    #[test]
+    fn widths_replace_across_kinds() {
+        let loaded = layers(&[
+            "[niri.layout]\ndefault_column_width = \"800px\"",
+            "[niri.layout]\ndefault_column_width = \"auto\"\npreset_column_widths = [1, \"640px\"]",
+        ]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert_eq!(
+            loaded.config.niri.layout.default_column_width,
+            DefaultWidth::Auto
+        );
+        assert_eq!(
+            loaded.config.niri.layout.preset_column_widths,
+            [PresetWidth::Proportion(1.0), PresetWidth::Fixed(640)]
+        );
+    }
+
+    #[test]
+    fn bad_niri_values_name_key_and_line() {
+        for (text, key) in [
+            ("[niri.layout]\ngaps = 70000", "niri.layout.gaps"),
+            ("[niri.outputs.a]\nscale = 0", "niri.outputs.a.scale"),
+            (
+                "[niri.outputs.a]\ntransform = \"45\"",
+                "niri.outputs.a.transform",
+            ),
+            (
+                "[niri.outputs.a]\nvariable_refresh_rate = 1",
+                "niri.outputs.a.variable_refresh_rate",
+            ),
+            (
+                "[niri.binds.a]\naction = \"quit; }\"",
+                "niri.binds.a.action",
+            ),
+            ("[niri.binds.a]\nargs = [1.5]", "niri.binds.a.args"),
+            (
+                "[niri.layout]\ndefault_column_width = 0",
+                "niri.layout.default_column_width",
+            ),
+        ] {
+            let error = rejected(text);
+            assert_eq!(error.key.as_deref(), Some(key), "{error}");
+            assert_eq!(error.line, Some(2), "{error}");
+        }
+        rejected("[niri.binds.\"Mod T\"]\naction = \"quit\"");
     }
 }

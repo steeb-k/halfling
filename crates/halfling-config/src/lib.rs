@@ -4,6 +4,7 @@
 //! file (what Nix writes), and the user file. No GTK.
 
 mod load;
+pub mod niri;
 mod paths;
 mod schema;
 pub mod strftime;
