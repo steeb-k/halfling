@@ -3,6 +3,7 @@ name = "halfling"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 halfling-config.workspace = true

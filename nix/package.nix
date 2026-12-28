@@ -67,5 +67,8 @@ rustPlatform.buildRustPackage {
   # What `services.displayManager.sessionPackages` asks for.
   passthru.providedSessions = [ "halfling" ];
 
-  meta.mainProgram = "halfling";
+  meta = {
+    mainProgram = "halfling";
+    license = lib.licenses.gpl3Plus;
+  };
 }
