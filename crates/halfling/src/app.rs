@@ -1,6 +1,8 @@
 //! The shell's root component: it owns the config and the service handles and
 //! keeps one bar per monitor.
 
+mod displays;
+
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
@@ -10,22 +12,27 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use halfling_config::edit;
 use halfling_config::{ColorScheme, Config, Loaded, Module, Paths, niri::Niri as NiriConfig};
+use halfling_ipc::display::Display;
 use halfling_ipc::{
     BarAction, BrightnessAction, Page, ProfileAction, QuickSettingsAction, Request, Response,
-    VolumeAction,
+    SettingsPage, VolumeAction,
 };
-use halfling_niri::{Niri, Outcome, OutputState, Snapshot};
+use halfling_niri::{Niri, Outcome, OutputState, Snapshot, Verdict};
 use halfling_services::{Error, Services, Subscription, audio, step};
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
 
 use crate::bar::{BarInit, BarWindow, Update, tray};
+use crate::display_change::Pending;
 use crate::osd::{self, Osd};
 use crate::quick_settings::{PanelMsg, QuickSettings, StatusClick};
 use crate::server::Server;
 use crate::session::{self, RealSystem, SessionAction};
 use crate::style::Styles;
 use crate::watch;
+
+/// The settings application's program.
+const SETTINGS: &str = "halfling-settings";
 
 /// How long after starting a volume key waits for PipeWire rather than fail.
 const STARTUP_GRACE: Duration = Duration::from_secs(3);
@@ -61,8 +68,17 @@ pub enum Msg {
     MonitorsChanged,
     /// A new monitor's connector name arrived.
     MonitorNamed,
-    /// A request from the control socket and where to send the answer.
-    Ipc(Request, mpsc::Sender<Response>),
+    /// A request from the control socket, the connection it came over, and
+    /// where to send the answer.
+    Ipc(Request, u64, mpsc::Sender<Response>),
+    /// A connection that asked for a display change closed.
+    Disconnected(u64),
+    /// What niri showed before display change `.0`.
+    DisplaysRead(u64, Result<Vec<Display>, String>),
+    /// What niri made of display change `.0`.
+    DisplaysChecked(u64, Result<Verdict, String>),
+    /// The countdown of display change `.0` should be over.
+    DisplayCountdown(u64),
     Quit,
 }
 
@@ -91,6 +107,10 @@ pub struct Shell {
     niri_queued: Option<(Loaded, bool)>,
     /// Answers to `reload`, held until niri's files are written.
     niri_waiting: Vec<(mpsc::Sender<Response>, Response)>,
+    /// The display change that waits to be kept or reverted.
+    pending: Pending,
+    /// What is still to be done and answered for a new one.
+    applying: Option<displays::Applying>,
     services: Services,
     osd: Osd,
     panel: QuickSettings,
@@ -135,6 +155,14 @@ impl SimpleComponent for Shell {
         };
 
         let paths = Paths::from_env();
+        // Before the config is read: a display change that was still waiting
+        // when the last shell stopped is taken back.
+        let mut pending = Pending::new(paths.state.clone());
+        match pending.recover() {
+            Some(Ok(())) => log::info!("reverted the display change that was pending"),
+            Some(Err(error)) => log::error!("cannot revert a pending display change: {error}"),
+            None => {}
+        }
         let loaded = halfling_config::load(&paths);
         let reported = problems(&loaded);
         log_problems(&loaded, "");
@@ -158,6 +186,8 @@ impl SimpleComponent for Shell {
             niri_running: None,
             niri_queued: None,
             niri_waiting: Vec::new(),
+            pending,
+            applying: None,
             services,
             osd: Osd::default(),
             panel: QuickSettings::new(&input),
@@ -240,7 +270,7 @@ impl SimpleComponent for Shell {
             }
             Msg::MonitorsChanged => self.sync_bars(),
             Msg::MonitorNamed => self.update_bars(),
-            Msg::Ipc(request, reply)
+            Msg::Ipc(request, connection, reply)
                 if awaits_audio(
                     &request,
                     &self.services.audio.state(),
@@ -250,10 +280,13 @@ impl SimpleComponent for Shell {
                 let input = self.input.clone();
                 glib::timeout_add_local_once(STARTUP_RETRY, move || {
                     // Fails only during shutdown.
-                    let _ = input.send(Msg::Ipc(request, reply));
+                    let _ = input.send(Msg::Ipc(request, connection, reply));
                 });
             }
-            Msg::Ipc(request, reply) => {
+            Msg::Ipc(Request::DisplayApply { changes }, connection, reply) => {
+                self.apply_displays(changes, connection, reply);
+            }
+            Msg::Ipc(request, _, reply) => {
                 let reload = request == Request::Reload;
                 let response = self.handle(request);
                 if reload && self.niri_running.is_some() {
@@ -263,7 +296,12 @@ impl SimpleComponent for Shell {
                     let _ = reply.send(response);
                 }
             }
+            Msg::Disconnected(connection) => self.lease_lost(connection),
+            Msg::DisplaysRead(id, displays) => self.displays_read(id, displays),
+            Msg::DisplaysChecked(id, verdict) => self.displays_checked(id, verdict),
+            Msg::DisplayCountdown(id) => self.countdown(id),
             Msg::Quit => {
+                self.revert_before_quitting();
                 self.server = None;
                 relm4::main_application().quit();
             }
@@ -328,8 +366,42 @@ impl Shell {
                 self.session(SessionAction::Lock);
                 Response::Ok
             }
+            Request::Settings { page } => {
+                self.panel.hide();
+                self.open_settings(page)
+            }
+            // Answered when the change is on screen, in `update`.
+            Request::DisplayApply { .. } => Response::Error {
+                message: "a display change cannot be answered here".into(),
+            },
+            Request::DisplayKeep => self.keep_displays(),
+            Request::DisplayRevert => self.revert_displays(),
+            Request::DisplayStatus => {
+                let (pending, last) = self.pending.status(Instant::now());
+                Response::DisplayStatus { pending, last }
+            }
             // The server sends `Msg::Quit` once the answer is written.
             Request::Quit => Response::Ok,
+        }
+    }
+
+    /// Starts or raises the settings application, at `page` if given.
+    fn open_settings(&self, page: Option<SettingsPage>) -> Response {
+        // Installed beside the shell; else whatever `PATH` has.
+        let program = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join(SETTINGS)))
+            .filter(|path| path.is_file())
+            .map_or_else(|| SETTINGS.into(), |path| path.display().to_string());
+        let mut command = vec![program];
+        command.extend(page.map(|page| page.name().to_owned()));
+        // Started by niri: a child of halfling's would be stopped with it.
+        if self.niri.spawn(command) {
+            Response::Ok
+        } else {
+            Response::Unavailable {
+                message: "there is no niri to start the settings application".into(),
+            }
         }
     }
 
@@ -364,11 +436,21 @@ impl Shell {
             PanelMsg::Bluetooth(powered) => services.bluetooth.set_powered(powered),
             PanelMsg::CycleProfile => services.power_profile.cycle().map(drop),
             PanelMsg::DarkStyle => {
-                self.toggle_dark_style();
+                if let Err(message) = self.toggle_dark_style() {
+                    log::warn!("{message}");
+                    self.panel.show_message(&message);
+                }
                 Ok(())
             }
             PanelMsg::Session(action) => {
                 self.session(action);
+                return;
+            }
+            PanelMsg::Settings => {
+                self.panel.hide();
+                if let Response::Error { message } = self.open_settings(None) {
+                    log::warn!("{message}");
+                }
                 return;
             }
             PanelMsg::FocusLost => {
@@ -386,6 +468,7 @@ impl Shell {
         };
         if let Err(error) = &result {
             log::warn!("{error}");
+            self.panel.show_message(&error.to_string());
         }
         // A switch that was clicked has flipped itself, whatever came of it.
         // Sliders are left to the service's own updates, unless refused.
@@ -395,8 +478,9 @@ impl Shell {
         }
     }
 
-    /// Writes the choice to the user's config and applies it at once.
-    fn toggle_dark_style(&mut self) {
+    /// Writes the choice to the user's config and applies it at once. The
+    /// error says why nothing changed.
+    fn toggle_dark_style(&mut self) -> Result<(), String> {
         let showing_dark = adw::StyleManager::default().is_dark();
         let scheme = session::toggled_scheme(self.config.appearance.color_scheme, showing_dark);
         let value = if scheme == ColorScheme::Dark {
@@ -404,15 +488,11 @@ impl Shell {
         } else {
             "light"
         };
-        match edit::set(&self.paths, "appearance.color_scheme", value) {
-            // The watcher would get there too, a moment later.
-            Ok(_) => {
-                if let Err(error) = self.reload(false) {
-                    log::warn!("{error}");
-                }
-            }
-            Err(error) => log::warn!("cannot change the color scheme: {error}"),
-        }
+        edit::set(&self.paths, "appearance.color_scheme", value)
+            .map_err(|error| format!("Dark Style was not changed: {error}"))?;
+        // The watcher would get there too, a moment later.
+        self.reload(false)
+            .map_err(|error| format!("The config was not read: {error}"))
     }
 
     /// The present state of every service.
@@ -618,6 +698,8 @@ impl Shell {
                 };
                 let _ = reply.send(response);
             }
+            // Last, as it may start another generation.
+            self.displays_generated();
         }
     }
 

@@ -1,17 +1,18 @@
 //! Controls a running halfling, and inspects its config or writes niri's
 //! without one.
 
+mod displays;
 mod niri;
 
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use halfling_config::{Loaded, Paths, edit};
 use halfling_ipc::state::{NetworkKind, Status};
 use halfling_ipc::{
     BarAction, BrightnessAction, ClientError, Page, ProfileAction, QuickSettingsAction, Request,
-    Response, VolumeAction,
+    Response, SettingsPage, VolumeAction,
 };
 
 /// Exit codes: 0 done, 1 failed, 2 usage (clap's own), then these.
@@ -19,6 +20,9 @@ use halfling_ipc::{
 const UNAVAILABLE: u8 = 3;
 /// There is no shell to talk to.
 const NOT_RUNNING: u8 = 4;
+
+/// The settings application's program.
+const SETTINGS: &str = "halfling-settings";
 
 #[derive(Parser)]
 #[command(version, about = "Control the halfling desktop shell")]
@@ -59,6 +63,10 @@ enum Command {
     QuickSettings(PanelCommand),
     /// Lock the screen, with `session.lock_command`.
     Lock,
+    /// Open the settings application, or raise it; works without the shell.
+    Settings { page: Option<SettingsName> },
+    /// Show the displays as niri reports them; works without the shell.
+    Displays,
     /// Inspect and change the config files; works without the shell.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -133,6 +141,25 @@ enum PageName {
     Power,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum SettingsName {
+    Displays,
+    Appearance,
+    Bar,
+    About,
+}
+
+impl From<SettingsName> for SettingsPage {
+    fn from(name: SettingsName) -> Self {
+        match name {
+            SettingsName::Displays => Self::Displays,
+            SettingsName::Appearance => Self::Appearance,
+            SettingsName::Bar => Self::Bar,
+            SettingsName::About => Self::About,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum ConfigCommand {
     /// Print the effective merged config.
@@ -165,6 +192,8 @@ fn main() -> ExitCode {
     let request = match cli.command {
         Command::Config(command) => return config(command),
         Command::Niri(command) => return niri::run(command),
+        Command::Settings { page } => return settings(page.map(Into::into)),
+        Command::Displays => return displays::run(cli.json),
         Command::Ping => Request::Ping,
         Command::Version => Request::Version,
         Command::Reload => Request::Reload,
@@ -217,6 +246,39 @@ fn main() -> ExitCode {
     send(&request, cli.json)
 }
 
+/// The shell is asked first, as it has niri start the application with the
+/// session's environment. Without one, it is started from here.
+fn settings(page: Option<SettingsPage>) -> ExitCode {
+    if let Some(socket) = halfling_ipc::socket_path()
+        && let Ok((Response::Ok, _)) = halfling_ipc::send(&socket, &Request::Settings { page })
+    {
+        return ExitCode::SUCCESS;
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        eprintln!("halflingctl: WAYLAND_DISPLAY is not set and there is no shell to ask");
+        return ExitCode::from(UNAVAILABLE);
+    }
+    // Installed beside this program; else whatever `PATH` has.
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(SETTINGS)))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| SETTINGS.into());
+    let spawned = std::process::Command::new(program)
+        .args(page.map(SettingsPage::name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("halflingctl: cannot start {SETTINGS}: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn send(request: &Request, json: bool) -> ExitCode {
     let Some(socket) = halfling_ipc::socket_path() else {
         eprintln!("halflingctl: XDG_RUNTIME_DIR is not set");
@@ -254,6 +316,8 @@ fn send(request: &Request, json: bool) -> ExitCode {
             Response::Status(status) => print!("{}", describe(&status)),
             Response::PowerProfile { active } if !quiet => println!("{active}"),
             Response::PowerProfile { .. } => {}
+            // No command asks for these yet.
+            Response::DisplayPending { .. } | Response::DisplayStatus { .. } => println!("{raw}"),
         }
     }
     code
@@ -441,6 +505,9 @@ mod tests {
             "halflingctl quick-settings toggle",
             "halflingctl quick-settings show --page power",
             "halflingctl quick-settings hide",
+            "halflingctl settings",
+            "halflingctl settings bar",
+            "halflingctl displays --json",
             "halflingctl config set appearance.color_scheme dark",
             "halflingctl config set niri.layout.gaps -1",
             "halflingctl config unset appearance.color_scheme",

@@ -47,6 +47,8 @@ pub enum PanelMsg {
     CycleProfile,
     DarkStyle,
     Session(SessionAction),
+    /// Open the settings application.
+    Settings,
     /// The keyboard focus went elsewhere.
     FocusLost,
     Close,
@@ -68,6 +70,8 @@ pub struct QuickSettings {
     battery_text: gtk::Label,
     power: Rc<PowerSection>,
     mute: gtk::ToggleButton,
+    /// Why the last switch did nothing.
+    message: gtk::Label,
     volume: SliderRow,
     brightness: SliderRow,
     grid: gtk::Grid,
@@ -129,7 +133,10 @@ impl QuickSettings {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         header.append(&spacer);
-        // A Settings button goes here, before Lock.
+        let settings = icon_button("emblem-system-symbolic", "Settings");
+        let to_shell = shell.clone();
+        settings.connect_clicked(move |_| send(&to_shell, PanelMsg::Settings));
+        header.append(&settings);
         let lock = icon_button("system-lock-screen-symbolic", "Lock");
         let to_shell = shell.clone();
         lock.connect_clicked(move |_| {
@@ -176,6 +183,17 @@ impl QuickSettings {
         pills[POWER_MODE].on_click(shell, PanelMsg::CycleProfile);
         pills[DARK].on_click(shell, PanelMsg::DarkStyle);
         content.append(&grid);
+        let message = gtk::Label::new(None);
+        message.add_css_class("error");
+        message.set_wrap(true);
+        message.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        message.set_xalign(0.0);
+        // Wraps to the panel's width rather than widening it.
+        message.set_max_width_chars(30);
+        message.set_lines(6);
+        message.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        message.set_visible(false);
+        content.append(&message);
         surface.append(&power.revealer);
 
         window.set_child(Some(&surface));
@@ -214,6 +232,7 @@ impl QuickSettings {
             battery_text,
             power,
             mute,
+            message,
             volume,
             brightness,
             grid,
@@ -276,6 +295,7 @@ impl QuickSettings {
     pub fn show(&mut self, power: bool) {
         if !self.visible() {
             self.power.close();
+            self.message.set_visible(false);
             self.had_focus.set(false);
             self.volume.reset();
             self.brightness.reset();
@@ -297,6 +317,14 @@ impl QuickSettings {
         self.power.close();
         self.volume.reset();
         self.brightness.reset();
+    }
+
+    /// Says why a switch did nothing, until the panel is opened again.
+    pub fn show_message(&self, message: &str) {
+        self.message.set_label(message);
+        // The whole of it, where it does not fit.
+        self.message.set_tooltip_text(Some(message));
+        self.message.set_visible(true);
     }
 
     pub fn update(&mut self, update: &Update) {

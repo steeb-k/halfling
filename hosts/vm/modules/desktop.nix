@@ -88,8 +88,6 @@ in
     kitty
     libnotify
     nautilus
-    # A tray application to test with: `nm-applet --indicator`.
-    networkmanagerapplet
     swaylock
     wdisplays
     wl-clipboard

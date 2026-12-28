@@ -6,6 +6,7 @@ members = [
     "crates/halfling-ipc",
     "crates/halfling-niri",
     "crates/halfling-services",
+    "crates/halfling-settings",
     "crates/halflingctl",
 ]
 

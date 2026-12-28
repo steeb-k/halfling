@@ -1,0 +1,331 @@
+//! The window: a sidebar of pages beside the chosen one.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::{gdk, glib};
+use halfling_config::{ColorScheme, Paths};
+use halfling_ipc::{Request, Response, SettingsPage};
+use halfling_niri::Niri;
+use relm4::{ComponentParts, ComponentSender, SimpleComponent};
+
+use crate::bind::Group;
+use crate::pages::{about, appearance, bar, displays};
+use crate::store::Store;
+use crate::{APP_ID, shell};
+
+/// How often the files are looked at.
+const FILES: Duration = Duration::from_secs(1);
+/// Below this width there is room for the sidebar or a page, not both.
+const NARROW: f64 = 550.0;
+
+#[derive(Debug)]
+pub enum Msg {
+    /// Bring the window up, at this page if one is named.
+    Show(Option<SettingsPage>),
+    /// Once a second.
+    Tick,
+    /// Whether the shell answers, and its version.
+    Shell(Option<String>),
+    /// A row wrote the user file.
+    Written,
+    /// A page was selected in the sidebar, as the arrow keys do.
+    Selected(SettingsPage),
+    /// A page was picked in the sidebar, to be looked at.
+    Picked(SettingsPage),
+}
+
+fn title(page: SettingsPage) -> (&'static str, &'static str) {
+    match page {
+        SettingsPage::Displays => ("Displays", "video-display-symbolic"),
+        SettingsPage::Appearance => ("Appearance", "preferences-desktop-appearance-symbolic"),
+        SettingsPage::Bar => ("Bar", "view-app-grid-symbolic"),
+        SettingsPage::About => ("About", "help-about-symbolic"),
+    }
+}
+
+pub struct Window {
+    store: Rc<Store>,
+    root: adw::ApplicationWindow,
+    split: adw::NavigationSplitView,
+    sidebar: gtk::ListBox,
+    content: adw::NavigationPage,
+    stack: gtk::Stack,
+    shell_banner: adw::Banner,
+    config_banner: adw::Banner,
+    groups: Vec<Rc<Group>>,
+    displays: Rc<displays::Displays>,
+    about: about::About,
+    page: SettingsPage,
+    font: gtk::CssProvider,
+    /// The window has been up: showing it again must ask niri to focus it.
+    shown: Cell<bool>,
+    ticks: u32,
+}
+
+impl SimpleComponent for Window {
+    type Init = ();
+    type Input = Msg;
+    type Output = ();
+    type Root = adw::ApplicationWindow;
+    type Widgets = ();
+
+    fn init_root() -> Self::Root {
+        adw::ApplicationWindow::builder()
+            .title("Settings")
+            .default_width(900)
+            .default_height(680)
+            // The least a breakpoint needs to know of.
+            .width_request(360)
+            .height_request(300)
+            .build()
+    }
+
+    fn init(
+        _init: Self::Init,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        root.add_css_class("halfling-settings");
+        let store = Rc::new(Store::new(Paths::from_env()));
+        let input = sender.input_sender().clone();
+        let written: Rc<dyn Fn()> = Rc::new(move || {
+            // Fails only during shutdown.
+            let _ = input.send(Msg::Written);
+        });
+
+        let (appearance, mut groups) = appearance::build(&store, written.clone());
+        let (bar, bar_groups) = bar::build(&store, written);
+        groups.extend(bar_groups);
+        let displays = displays::Displays::new(&store);
+        let about = about::About::new(&store);
+
+        let stack = gtk::Stack::new();
+        let sidebar = gtk::ListBox::new();
+        sidebar.add_css_class("navigation-sidebar");
+        sidebar.update_property(&[gtk::accessible::Property::Label("Pages")]);
+        for page in SettingsPage::ALL {
+            let widget: gtk::Widget = match page {
+                SettingsPage::Displays => displays.widget().clone(),
+                SettingsPage::Appearance => appearance.clone().upcast(),
+                SettingsPage::Bar => bar.clone().upcast(),
+                SettingsPage::About => about.widget.clone().upcast(),
+            };
+            stack.add_named(&widget, Some(page.name()));
+
+            let (name, icon) = title(page);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            line.append(&gtk::Image::from_icon_name(icon));
+            let label = gtk::Label::new(Some(name));
+            label.set_xalign(0.0);
+            line.append(&label);
+            let row = gtk::ListBoxRow::new();
+            row.set_child(Some(&line));
+            row.update_property(&[gtk::accessible::Property::Label(name)]);
+            sidebar.append(&row);
+        }
+
+        let side = adw::ToolbarView::new();
+        side.add_top_bar(&adw::HeaderBar::new());
+        let scrolled = gtk::ScrolledWindow::new();
+        scrolled.set_child(Some(&sidebar));
+        side.set_content(Some(&scrolled));
+
+        let shell_banner = adw::Banner::new(
+            "The halfling shell is not running. Settings are saved and apply when it starts.",
+        );
+        let config_banner = adw::Banner::new("");
+        config_banner.set_use_markup(false);
+        let main = adw::ToolbarView::new();
+        main.add_top_bar(&adw::HeaderBar::new());
+        main.add_top_bar(&shell_banner);
+        main.add_top_bar(&config_banner);
+        main.set_content(Some(&stack));
+        let content = adw::NavigationPage::new(&main, "Settings");
+
+        let split = adw::NavigationSplitView::new();
+        split.set_sidebar(Some(&adw::NavigationPage::new(&side, "Settings")));
+        split.set_content(Some(&content));
+        split.set_min_sidebar_width(180.0);
+        split.set_max_sidebar_width(240.0);
+        root.set_content(Some(&split));
+
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            NARROW,
+            adw::LengthUnit::Sp,
+        ));
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        root.add_breakpoint(narrow);
+
+        let input = sender.input_sender().clone();
+        sidebar.connect_row_activated(move |_, row| {
+            if let Some(page) = SettingsPage::ALL.get(row.index() as usize) {
+                let _ = input.send(Msg::Picked(*page));
+            }
+        });
+
+        let input = sender.input_sender().clone();
+        sidebar.connect_row_selected(move |_, row| {
+            if let Some(page) = row.and_then(|row| SettingsPage::ALL.get(row.index() as usize)) {
+                let _ = input.send(Msg::Selected(*page));
+            }
+        });
+
+        let input = sender.input_sender().clone();
+        glib::timeout_add_local(FILES, move || match input.send(Msg::Tick) {
+            Ok(()) => glib::ControlFlow::Continue,
+            Err(_) => glib::ControlFlow::Break,
+        });
+
+        let font = gtk::CssProvider::new();
+        if let Some(display) = gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &font,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+
+        let mut model = Window {
+            store,
+            root,
+            split,
+            sidebar,
+            content,
+            stack,
+            shell_banner,
+            config_banner,
+            groups,
+            displays,
+            about,
+            page: SettingsPage::default(),
+            font,
+            shown: Cell::default(),
+            ticks: 0,
+        };
+        model.select(model.page);
+        model.apply_config();
+        check_shell(&sender);
+        ComponentParts { model, widgets: () }
+    }
+
+    fn update(&mut self, message: Msg, sender: ComponentSender<Self>) {
+        match message {
+            Msg::Show(page) => {
+                if let Some(page) = page {
+                    self.select(page);
+                    self.split.set_show_content(true);
+                }
+                self.root.present();
+                if self.shown.replace(true) {
+                    focus();
+                }
+                self.show_page();
+            }
+            Msg::Selected(page) => {
+                if page != self.page {
+                    self.select(page);
+                    self.show_page();
+                }
+            }
+            Msg::Picked(page) => {
+                self.select(page);
+                self.split.set_show_content(true);
+                self.show_page();
+            }
+            Msg::Tick => {
+                self.ticks = self.ticks.wrapping_add(1);
+                if self.store.refresh() {
+                    self.apply_config();
+                    self.displays.fetch();
+                }
+                if self.ticks.is_multiple_of(2) {
+                    check_shell(&sender);
+                    self.show_page();
+                }
+            }
+            Msg::Shell(version) => {
+                self.shell_banner.set_revealed(version.is_none());
+                self.displays.set_shell(version.is_some());
+                self.about.set_shell(version);
+            }
+            Msg::Written => self.apply_config(),
+        }
+    }
+}
+
+impl Window {
+    fn select(&mut self, page: SettingsPage) {
+        self.page = page;
+        self.stack.set_visible_child_name(page.name());
+        self.content.set_title(title(page).0);
+        let index = SettingsPage::ALL.iter().position(|known| *known == page);
+        if let Some(index) = index {
+            self.sidebar
+                .select_row(self.sidebar.row_at_index(index as i32).as_ref());
+        }
+    }
+
+    /// Fetches what the page on screen shows from elsewhere.
+    fn show_page(&self) {
+        match self.page {
+            SettingsPage::Displays => self.displays.fetch(),
+            SettingsPage::About => self.about.refresh(),
+            SettingsPage::Appearance | SettingsPage::Bar => {}
+        }
+    }
+
+    /// Brings rows, banners and this window's own look up to the files.
+    fn apply_config(&mut self) {
+        for group in &self.groups {
+            group.refresh();
+        }
+        let loaded = self.store.loaded();
+        match loaded.errors.first() {
+            Some(error) => self
+                .config_banner
+                .set_title(&format!("A config file has an error: {error}")),
+            None => self.config_banner.set_title(""),
+        }
+        self.config_banner.set_revealed(!loaded.errors.is_empty());
+        // As the shell, so that the window matches.
+        if loaded.errors.is_empty() {
+            let appearance = &loaded.config.appearance;
+            adw::StyleManager::default().set_color_scheme(match appearance.color_scheme {
+                ColorScheme::System => adw::ColorScheme::Default,
+                ColorScheme::Light => adw::ColorScheme::ForceLight,
+                ColorScheme::Dark => adw::ColorScheme::ForceDark,
+            });
+            self.font.load_from_string(&format!(
+                "window.halfling-settings {{ font-family: \"{}\"; }}",
+                appearance.font
+            ));
+        }
+    }
+}
+
+fn check_shell(sender: &ComponentSender<Window>) {
+    let input = sender.input_sender().clone();
+    shell::background(
+        || match shell::ask(&Request::Version) {
+            Ok(Response::Version { version }) => Some(version),
+            _ => None,
+        },
+        move |version| {
+            let _ = input.send(Msg::Shell(version));
+        },
+    );
+}
+
+/// A window asked for again may be on another workspace, and presenting it
+/// does not move niri's focus there.
+fn focus() {
+    thread::spawn(|| {
+        // Without niri there is nothing more to do.
+        let _ = Niri::from_env().focus_app(APP_ID);
+    });
+}

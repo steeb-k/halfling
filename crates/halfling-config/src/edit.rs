@@ -1,7 +1,11 @@
-//! Changing one value in the user file, for `halflingctl config set` and the
-//! shell's own switches. Comments, order and everything else in the file stay
-//! as they are, a change that would make the file invalid is refused, and the
-//! file is replaced in one step so that a reader never sees half of it.
+//! Changing values in the user file, for `halflingctl config set`, the shell's
+//! own switches and the settings application. Comments, order and everything
+//! else in the file stay as they are, a change that would make the file invalid
+//! is refused, and the file is replaced in one step so that a reader never sees
+//! half of it.
+//!
+//! Several keys are written at once with [`prepare`], whose result can also put
+//! the file back as it was ([`restore`]).
 //!
 //! Nothing here locks the file: of two writers at the same moment, the last
 //! one wins.
@@ -12,6 +16,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, InlineTable, Item, Key, Table, TableLike, Value};
 
 use crate::{Loaded, Paths, load_layers};
@@ -46,6 +51,225 @@ pub enum Change {
     Written,
     /// It already said so.
     Unchanged,
+}
+
+/// A value to write.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Scalar {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+impl Scalar {
+    fn value(&self) -> Value {
+        match self {
+            Self::Bool(value) => Value::from(*value),
+            Self::Int(value) => Value::from(*value),
+            Self::Float(value) => Value::from(*value),
+            Self::Text(value) => Value::from(value.as_str()),
+        }
+    }
+}
+
+/// One key of a change: the parts of its path, and what it is to say. `None`
+/// removes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    pub key: Vec<String>,
+    pub value: Option<Scalar>,
+}
+
+impl Edit {
+    pub fn set<S: Into<String>>(key: impl IntoIterator<Item = S>, value: Scalar) -> Self {
+        Self {
+            key: key.into_iter().map(Into::into).collect(),
+            value: Some(value),
+        }
+    }
+
+    pub fn unset<S: Into<String>>(key: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            key: key.into_iter().map(Into::into).collect(),
+            value: None,
+        }
+    }
+}
+
+/// A change that has been checked and is ready to be written.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    saved: Saved,
+}
+
+/// What [`restore`] needs to take a change back. It can be stored, so that a
+/// change is still taken back after a crash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    file: PathBuf,
+    /// The whole file before the change; `None` if there was none.
+    before: Option<String>,
+    /// The whole file as the change wrote it.
+    after: String,
+    /// What each key said before, as TOML; `None` if it was absent.
+    previous: Vec<(Vec<String>, Option<String>)>,
+    /// Tables the change had to make, outermost first.
+    created: Vec<Vec<String>>,
+}
+
+impl Prepared {
+    pub fn saved(&self) -> &Saved {
+        &self.saved
+    }
+
+    /// Writes the file, once, unless it has changed since [`prepare`].
+    pub fn commit(&self) -> Result<Change, EditError> {
+        let Saved {
+            file,
+            before,
+            after,
+            ..
+        } = &self.saved;
+        if read_existing(file)? != *before {
+            return Err(EditError::Invalid(format!(
+                "{} was changed by something else just now",
+                file.display()
+            )));
+        }
+        let old = before.as_deref().unwrap_or_default();
+        write(file, old, after)
+    }
+}
+
+/// Applies `edits` to the user file's text without writing it. The result must
+/// be acceptable as a whole; keys are not checked one by one, so keys that are
+/// only valid together work.
+pub fn prepare(paths: &Paths, edits: &[Edit]) -> Result<Prepared, EditError> {
+    let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
+    let before = read_existing(file)?;
+    let old = before.clone().unwrap_or_default();
+    let original = parse(file, &old)?;
+    let checked = check(paths, file, &old);
+
+    let mut document = original.clone();
+    let mut previous = Vec::new();
+    let mut created: Vec<Vec<String>> = Vec::new();
+    for edit in edits {
+        let name = edit.key.join(".");
+        if edit.key.is_empty() {
+            return Err(EditError::Key("the key is empty".into()));
+        }
+        previous.push((edit.key.clone(), value_at(original.as_table(), &edit.key)));
+        match &edit.value {
+            Some(value) => {
+                for length in 1..edit.key.len() {
+                    let table = edit.key[..length].to_vec();
+                    if !exists(original.as_table(), &table) && !created.contains(&table) {
+                        created.push(table);
+                    }
+                }
+                let path = keys(&edit.key);
+                set_in(document.as_table_mut(), false, &path, value.value())
+                    .map_err(|problem| EditError::Key(format!("`{name}`: {problem}")))?;
+            }
+            None => remove(&mut document, &keys(&edit.key)),
+        }
+    }
+    let after = document.to_string();
+    accept(paths, file, &after, &checked).map_err(EditError::Invalid)?;
+    Ok(Prepared {
+        saved: Saved {
+            file: file.to_owned(),
+            before,
+            after,
+            previous,
+            created,
+        },
+    })
+}
+
+/// Writes several keys in one step.
+pub fn apply(paths: &Paths, edits: &[Edit]) -> Result<Change, EditError> {
+    prepare(paths, edits)?.commit()
+}
+
+/// Takes a change back. If nothing else has written the file since, it becomes
+/// byte for byte what it was, or goes away if there was none. Otherwise only
+/// the changed keys are put back: those that were absent are removed again.
+pub fn restore(saved: &Saved) -> Result<Change, EditError> {
+    let file = &saved.file;
+    let current = read_existing(file)?;
+    if current == saved.before {
+        return Ok(Change::Unchanged);
+    }
+    if current.as_deref() == Some(saved.after.as_str()) {
+        let target = resolve(file);
+        match &saved.before {
+            Some(before) => replace(&target, before),
+            None => fs::remove_file(&target),
+        }
+        .map_err(|error| EditError::Io(target, error))?;
+        return Ok(Change::Written);
+    }
+    let current = current.unwrap_or_default();
+    let mut document = parse(file, &current)?;
+    for (key, previous) in &saved.previous {
+        match previous {
+            Some(text) => {
+                let value = text.parse::<Value>().map_err(|error| {
+                    EditError::Invalid(format!("cannot restore `{}`: {error}", key.join(".")))
+                })?;
+                set_in(document.as_table_mut(), false, &keys(key), value)
+                    .map_err(|problem| EditError::Key(format!("`{}`: {problem}", key.join("."))))?;
+            }
+            None => remove(&mut document, &keys(key)),
+        }
+    }
+    for table in saved.created.iter().rev() {
+        if is_empty_table(document.as_table(), table) {
+            remove(&mut document, &keys(table));
+        }
+    }
+    write(file, &current, &document.to_string())
+}
+
+fn keys(path: &[String]) -> Vec<Key> {
+    path.iter().map(Key::new).collect()
+}
+
+fn item_at<'a>(table: &'a Table, path: &[String]) -> Option<&'a Item> {
+    let (first, rest) = path.split_first()?;
+    let mut item = table.get(first)?;
+    for part in rest {
+        item = item.as_table_like()?.get(part)?;
+    }
+    Some(item)
+}
+
+fn exists(table: &Table, path: &[String]) -> bool {
+    item_at(table, path).is_some_and(|item| !item.is_none())
+}
+
+fn is_empty_table(table: &Table, path: &[String]) -> bool {
+    item_at(table, path)
+        .and_then(Item::as_table_like)
+        .is_some_and(TableLike::is_empty)
+}
+
+/// The value of a key as TOML text, without comments or surrounding space.
+fn value_at(table: &Table, path: &[String]) -> Option<String> {
+    let mut value = item_at(table, path)?.as_value()?.clone();
+    value.decor_mut().clear();
+    Some(value.to_string())
+}
+
+/// Removes a key, keeping comments that are not its own.
+fn remove(document: &mut DocumentMut, path: &[Key]) {
+    if let Some(Some(comment)) = unset_in(document.as_table_mut(), path) {
+        let trailing = document.trailing().as_str().unwrap_or_default().to_owned();
+        document.set_trailing(comment + &trailing);
+    }
 }
 
 /// Sets `key` (a dotted TOML key, such as `appearance.color_scheme` or
@@ -118,9 +342,14 @@ fn key_path(key: &str) -> Result<Vec<Key>, EditError> {
 
 /// The file's text, empty if there is none.
 fn read(file: &Path) -> Result<String, EditError> {
+    Ok(read_existing(file)?.unwrap_or_default())
+}
+
+/// The file's text, `None` if there is none.
+fn read_existing(file: &Path) -> Result<Option<String>, EditError> {
     match fs::read_to_string(file) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(EditError::Io(file.to_owned(), error)),
     }
 }
@@ -586,6 +815,173 @@ font = \"IBM Plex Sans\"
         scratch.write("# Heading.\n\na = 1\n# Own.\nbar.size = 40\n");
         unset(&scratch.paths, "a").unwrap();
         assert_eq!(scratch.text(), "# Heading.\n\n# Own.\nbar.size = 40\n");
+    }
+
+    fn output(field: &str, value: Scalar) -> Edit {
+        Edit::set(["niri", "outputs", "Virtual-1", field], value)
+    }
+
+    fn display_change() -> Vec<Edit> {
+        vec![
+            output("scale", Scalar::Float(1.5)),
+            output("transform", Scalar::Text("90".into())),
+            Edit::set(
+                ["niri", "outputs", "Virtual-1", "position", "x"],
+                Scalar::Int(10),
+            ),
+            Edit::set(
+                ["niri", "outputs", "Virtual-1", "position", "y"],
+                Scalar::Int(0),
+            ),
+        ]
+    }
+
+    #[test]
+    fn several_keys_are_one_write() {
+        let scratch = Scratch::new("many");
+        scratch.write(COMMENTED);
+        let prepared = prepare(&scratch.paths, &display_change()).unwrap();
+        // Nothing is written until it is committed.
+        assert_eq!(scratch.text(), COMMENTED);
+        assert_eq!(prepared.commit().unwrap(), Change::Written);
+        assert!(scratch.text().starts_with(COMMENTED), "{}", scratch.text());
+        let config = scratch.loaded().config;
+        let output = &config.niri.outputs["Virtual-1"];
+        assert_eq!(output.scale, Some(1.5));
+        assert_eq!(output.position.map(|at| (at.x, at.y)), Some((10, 0)));
+        assert_eq!(config.bar.size, 40);
+        let beside: Vec<_> = fs::read_dir(scratch.user().parent().unwrap())
+            .unwrap()
+            .collect();
+        assert_eq!(beside.len(), 1, "no temporary file is left");
+    }
+
+    #[test]
+    fn one_refused_key_refuses_the_whole_change() {
+        let scratch = Scratch::new("many-refused");
+        scratch.write(COMMENTED);
+        for bad in [
+            output("scale", Scalar::Float(0.0)),
+            output("colour", Scalar::Int(1)),
+            Edit::set(["bar"], Scalar::Int(1)),
+        ] {
+            let mut edits = display_change();
+            edits.push(bad.clone());
+            assert!(apply(&scratch.paths, &edits).is_err(), "{bad:?}");
+            assert_eq!(scratch.text(), COMMENTED);
+        }
+        scratch.write("[bar\n");
+        assert!(apply(&scratch.paths, &display_change()).is_err());
+        assert_eq!(scratch.text(), "[bar\n");
+    }
+
+    #[test]
+    fn restoring_gives_back_every_byte() {
+        for (name, text) in [
+            ("comments", COMMENTED.to_owned()),
+            // Both of which a parse and print would lose.
+            ("endings", "\u{feff}[bar]\r\nsize = 40\r\n".to_owned()),
+            (
+                "present",
+                "[niri.outputs.Virtual-1]\nscale = 2 # mine\n".to_owned(),
+            ),
+            (
+                "inline",
+                "niri = { outputs = { Virtual-1 = { scale = 2 } } }\n".to_owned(),
+            ),
+            ("empty", String::new()),
+        ] {
+            let scratch = Scratch::new(&format!("restore-{name}"));
+            scratch.write(&text);
+            let prepared = prepare(&scratch.paths, &display_change())
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            prepared.commit().unwrap();
+            assert_ne!(scratch.text(), text, "{name}");
+            assert_eq!(restore(prepared.saved()).unwrap(), Change::Written);
+            assert_eq!(scratch.text(), text, "{name}");
+            assert_eq!(restore(prepared.saved()).unwrap(), Change::Unchanged);
+        }
+    }
+
+    #[test]
+    fn restoring_removes_a_file_that_did_not_exist() {
+        let scratch = Scratch::new("restore-none");
+        let prepared = prepare(&scratch.paths, &display_change()).unwrap();
+        prepared.commit().unwrap();
+        assert!(scratch.user().exists());
+        restore(prepared.saved()).unwrap();
+        assert!(!scratch.user().exists());
+    }
+
+    #[test]
+    fn restoring_leaves_the_system_value_in_charge() {
+        let scratch = Scratch::new("restore-system");
+        fs::write(
+            &scratch.paths.system,
+            "[niri.outputs.\"Virtual-1\"]\nscale = 2\n",
+        )
+        .unwrap();
+        scratch.write("[bar]\nsize = 40\n");
+        let prepared = prepare(&scratch.paths, &display_change()).unwrap();
+        prepared.commit().unwrap();
+        assert_eq!(
+            scratch.loaded().config.niri.outputs["Virtual-1"].scale,
+            Some(1.5)
+        );
+        restore(prepared.saved()).unwrap();
+        assert_eq!(scratch.text(), "[bar]\nsize = 40\n");
+        assert_eq!(
+            scratch.loaded().config.niri.outputs["Virtual-1"].scale,
+            Some(2.0)
+        );
+    }
+
+    #[test]
+    fn restoring_after_another_write_puts_back_only_the_keys() {
+        let scratch = Scratch::new("restore-merge");
+        scratch
+            .write("[niri.outputs.DP-1]\noff = true\n[niri.outputs.Virtual-1]\nscale = 2 # mine\n");
+        let mut edits = display_change();
+        edits.push(Edit::set(
+            ["niri", "outputs", "eDP-1", "scale"],
+            Scalar::Float(1.25),
+        ));
+        let prepared = prepare(&scratch.paths, &edits).unwrap();
+        prepared.commit().unwrap();
+        set(&scratch.paths, "appearance.color_scheme", "dark").unwrap();
+
+        restore(prepared.saved()).unwrap();
+        let text = scratch.text();
+        assert!(text.contains("scale = 2 # mine\n"), "{text}");
+        for gone in ["transform", "position", "eDP-1"] {
+            assert!(!text.contains(gone), "{gone}: {text}");
+        }
+        let config = scratch.loaded().config;
+        assert_eq!(config.appearance.color_scheme, ColorScheme::Dark);
+        assert!(config.niri.outputs["DP-1"].off);
+    }
+
+    #[test]
+    fn saved_state_survives_storing() {
+        let scratch = Scratch::new("saved");
+        scratch.write(COMMENTED);
+        let prepared = prepare(&scratch.paths, &display_change()).unwrap();
+        prepared.commit().unwrap();
+        let stored = serde_json::to_string(prepared.saved()).unwrap();
+        let saved: Saved = serde_json::from_str(&stored).unwrap();
+        assert_eq!(&saved, prepared.saved());
+        restore(&saved).unwrap();
+        assert_eq!(scratch.text(), COMMENTED);
+    }
+
+    #[test]
+    fn a_file_changed_after_preparing_is_not_overwritten() {
+        let scratch = Scratch::new("raced");
+        scratch.write(COMMENTED);
+        let prepared = prepare(&scratch.paths, &display_change()).unwrap();
+        scratch.write("[bar]\nsize = 41\n");
+        assert!(prepared.commit().is_err());
+        assert_eq!(scratch.text(), "[bar]\nsize = 41\n");
     }
 
     #[test]

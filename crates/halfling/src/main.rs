@@ -2,6 +2,7 @@
 
 mod app;
 mod bar;
+mod display_change;
 mod osd;
 mod quick_settings;
 mod server;

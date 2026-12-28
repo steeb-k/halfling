@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub mod display;
 pub mod state;
+
+use display::{ChangeEnd, OutputChange};
 
 /// Overrides the socket path, used by tests.
 pub const SOCKET_ENV: &str = "HALFLING_SOCKET";
@@ -30,11 +33,13 @@ pub fn client_patience(request: &Request) -> Duration {
 pub fn server_patience(request: &Request) -> Duration {
     match request {
         Request::Reload => Duration::from_secs(14),
+        // A reload's worth, then watching niri take the change up.
+        Request::DisplayApply { .. } => Duration::from_secs(20),
         _ => Duration::from_secs(4),
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "kebab-case")]
 pub enum Request {
     Ping,
@@ -62,7 +67,48 @@ pub enum Request {
     PowerProfile {
         action: ProfileAction,
     },
+    /// Open the settings application, or raise it.
+    Settings {
+        page: Option<SettingsPage>,
+    },
+    /// Change displays, to be kept or taken back. The change is taken back if
+    /// the connection this came over closes while it is pending.
+    DisplayApply {
+        changes: Vec<OutputChange>,
+    },
+    DisplayKeep,
+    DisplayRevert,
+    DisplayStatus,
     Quit,
+}
+
+/// A page of the settings application.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingsPage {
+    #[default]
+    Displays,
+    Appearance,
+    Bar,
+    About,
+}
+
+impl SettingsPage {
+    pub const ALL: [Self; 4] = [Self::Displays, Self::Appearance, Self::Bar, Self::About];
+
+    /// The name on a command line and on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Displays => "displays",
+            Self::Appearance => "appearance",
+            Self::Bar => "bar",
+            Self::About => "about",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|page| page.name() == name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +189,17 @@ pub enum Response {
     PowerProfile {
         active: String,
     },
+    /// A display change is on screen and waits to be kept.
+    DisplayPending {
+        seconds_left: u32,
+        /// Part of the change did not take effect.
+        warning: Option<String>,
+    },
+    DisplayStatus {
+        /// Seconds left of the countdown.
+        pending: Option<u32>,
+        last: Option<ChangeEnd>,
+    },
 }
 
 /// `$HALFLING_SOCKET`, or else `$XDG_RUNTIME_DIR/halfling.sock`.
@@ -211,6 +268,16 @@ impl From<io::Error> for ClientError {
 /// Sends one request and waits for the answer. Returns the response both
 /// parsed and as the raw line.
 pub fn send(socket: &Path, request: &Request) -> Result<(Response, String), ClientError> {
+    let (response, line, _) = send_holding(socket, request)?;
+    Ok((response, line))
+}
+
+/// [`send`], handing back the connection. A [`Request::DisplayApply`] lasts
+/// only as long as its connection is held open.
+pub fn send_holding(
+    socket: &Path,
+    request: &Request,
+) -> Result<(Response, String, UnixStream), ClientError> {
     let stream = UnixStream::connect(socket).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ClientError::NotRunning,
         _ => ClientError::Io(error),
@@ -227,7 +294,7 @@ pub fn send(socket: &Path, request: &Request) -> Result<(Response, String), Clie
         )
     })?;
     let response = serde_json::from_str(&line).map_err(io::Error::from)?;
-    Ok((response, line))
+    Ok((response, line, stream))
 }
 
 #[cfg(test)]
@@ -320,6 +387,82 @@ mod tests {
                 &format!(r#"{{"request":"quick-settings","action":{wire}}}"#),
             );
         }
+    }
+
+    #[test]
+    fn display_requests_on_the_wire() {
+        round_trip(Request::DisplayKeep, r#"{"request":"display-keep"}"#);
+        round_trip(Request::DisplayRevert, r#"{"request":"display-revert"}"#);
+        round_trip(Request::DisplayStatus, r#"{"request":"display-status"}"#);
+        let mut change = OutputChange::new("Virtual-1");
+        change.scale = Some(1.5);
+        change.mode = Some(display::DisplayMode {
+            width: 1920,
+            height: 1200,
+            refresh: 59950,
+            preferred: false,
+        });
+        change.position = Some((0, -10));
+        round_trip(
+            Request::DisplayApply {
+                changes: vec![change],
+            },
+            concat!(
+                r#"{"request":"display-apply","changes":[{"output":"Virtual-1","#,
+                r#""mode":{"width":1920,"height":1200,"refresh":59950,"preferred":false},"#,
+                r#""scale":1.5,"position":[0,-10]}]}"#,
+            ),
+        );
+        round_trip(
+            Request::Settings {
+                page: Some(SettingsPage::Bar),
+            },
+            r#"{"request":"settings","page":"bar"}"#,
+        );
+        round_trip(
+            Response::DisplayPending {
+                seconds_left: 15,
+                warning: None,
+            },
+            r#"{"response":"display-pending","seconds_left":15,"warning":null}"#,
+        );
+        round_trip(
+            Response::DisplayStatus {
+                pending: None,
+                last: Some(ChangeEnd::TimedOut),
+            },
+            r#"{"response":"display-status","pending":null,"last":"timed-out"}"#,
+        );
+        round_trip(
+            Response::DisplayStatus {
+                pending: Some(3),
+                last: Some(ChangeEnd::RevertFailed("why".into())),
+            },
+            r#"{"response":"display-status","pending":3,"last":{"revert-failed":"why"}}"#,
+        );
+    }
+
+    #[test]
+    fn settings_pages_have_names() {
+        for page in SettingsPage::ALL {
+            assert_eq!(SettingsPage::from_name(page.name()), Some(page));
+            assert_eq!(
+                serde_json::to_string(&page).unwrap(),
+                format!("\"{}\"", page.name())
+            );
+        }
+        assert_eq!(SettingsPage::from_name("nope"), None);
+    }
+
+    #[test]
+    fn modes_are_written_as_niri_reads_them() {
+        let mode = display::DisplayMode {
+            width: 1280,
+            height: 800,
+            refresh: 74004,
+            preferred: true,
+        };
+        assert_eq!(mode.to_config(), "1280x800@74.004");
     }
 
     #[test]

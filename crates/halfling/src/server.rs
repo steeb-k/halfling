@@ -4,6 +4,7 @@
 use std::io::{self, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -72,7 +73,31 @@ fn bind(path: &Path) -> io::Result<UnixListener> {
     }
 }
 
+/// Tells the shell when a connection that asked for a display change closes,
+/// however it does.
+struct Lease<'a> {
+    connection: u64,
+    held: bool,
+    input: &'a Sender<Msg>,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        if self.held {
+            // Fails only during shutdown.
+            let _ = self.input.send(Msg::Disconnected(self.connection));
+        }
+    }
+}
+
 fn serve(stream: &UnixStream, input: &Sender<Msg>) -> io::Result<()> {
+    static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
+
+    let mut lease = Lease {
+        connection: CONNECTIONS.fetch_add(1, Ordering::Relaxed),
+        held: false,
+        input,
+    };
     stream.set_read_timeout(Some(IDLE))?;
     stream.set_write_timeout(Some(IDLE))?;
     let mut reader = BufReader::new(stream);
@@ -86,7 +111,12 @@ fn serve(stream: &UnixStream, input: &Sender<Msg>) -> io::Result<()> {
             }
         };
         let quit = request == Request::Quit;
-        let response = ask(input, request);
+        if matches!(request, Request::DisplayApply { .. }) {
+            lease.held = true;
+            // Held open for as long as the change is pending, saying nothing.
+            stream.set_read_timeout(None)?;
+        }
+        let response = ask(input, lease.connection, request);
         write_message(stream, &response)?;
         if quit {
             let _ = input.send(Msg::Quit);
@@ -96,10 +126,10 @@ fn serve(stream: &UnixStream, input: &Sender<Msg>) -> io::Result<()> {
     Ok(())
 }
 
-fn ask(input: &Sender<Msg>, request: Request) -> Response {
+fn ask(input: &Sender<Msg>, connection: u64, request: Request) -> Response {
     let (reply, answer) = mpsc::channel();
     let patience = server_patience(&request);
-    let response = match input.send(Msg::Ipc(request, reply)) {
+    let response = match input.send(Msg::Ipc(request, connection, reply)) {
         Ok(()) => answer.recv_timeout(patience).ok(),
         Err(_) => None,
     };

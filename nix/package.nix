@@ -1,4 +1,4 @@
-# The halfling shell and halflingctl.
+# The halfling shell, its settings application and halflingctl.
 {
   lib,
   rustPlatform,
@@ -56,11 +56,12 @@ rustPlatform.buildRustPackage {
   # The tests check the generated config with the real niri.
   nativeCheckInputs = [ niri ];
 
-  # Only the shell is a GTK program. halflingctl stays an unwrapped binary so
-  # that it starts instantly from a keybind.
+  # The shell and the settings application are the GTK programs. halflingctl
+  # stays an unwrapped binary so that it starts instantly from a keybind.
   dontWrapGApps = true;
   postFixup = ''
     wrapGApp $out/bin/halfling
+    wrapGApp $out/bin/halfling-settings
   '';
 
   postInstall = ''
@@ -72,6 +73,12 @@ rustPlatform.buildRustPackage {
     substituteInPlace $out/bin/halfling-session --replace-fail @bindir@ $out/bin
     install -Dm644 data/halfling.desktop $out/share/wayland-sessions/halfling.desktop
     substituteInPlace $out/share/wayland-sessions/halfling.desktop \
+      --replace-fail @bindir@ $out/bin
+
+    # What launchers list as "Settings".
+    install -Dm644 data/dev.halfling.Settings.desktop \
+      $out/share/applications/dev.halfling.Settings.desktop
+    substituteInPlace $out/share/applications/dev.halfling.Settings.desktop \
       --replace-fail @bindir@ $out/bin
   '';
 

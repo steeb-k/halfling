@@ -7,12 +7,12 @@ license.workspace = true
 
 [dependencies]
 halfling-config.workspace = true
+halfling-ipc.workspace = true
 chrono.workspace = true
 log.workspace = true
 niri-ipc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-# The KDL parser niri uses, to check what the generator writes.
+# The KDL parser niri uses: to find `output` blocks in user.kdl, and to check
+# what the generator writes.
 knuffel = "3.2"

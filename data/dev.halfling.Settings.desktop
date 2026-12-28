@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Settings
+Comment=Set up the halfling shell and the displays
+Exec=@bindir@/halfling-settings
+Icon=preferences-system-symbolic
+Type=Application
+Categories=Settings;DesktopSettings;GTK;
+Keywords=display;monitor;scale;resolution;appearance;bar;halfling;
+StartupNotify=true
+StartupWMClass=dev.halfling.Settings

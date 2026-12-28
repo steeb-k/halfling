@@ -2,16 +2,20 @@
 //! config files halfling writes for it. Nothing from `niri_ipc` is exposed.
 //! No GTK.
 
+mod displays;
 mod install;
 mod render;
 mod state;
 mod status;
 mod watch;
 
+use std::io;
 use std::path::PathBuf;
 
 use halfling_config::{Loaded, Paths};
+use halfling_ipc::display::Display;
 
+pub use displays::{Verdict, check_change, config_key, differences, named, user_output_names};
 pub use install::{
     Entry, Outcome, Report, Request, VALIDATE_PATIENCE, Validation, entry_owner, generate,
     user_skipped, validate_with_niri,
@@ -40,6 +44,10 @@ pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> 
         log::warn!("cannot record the result in {}: {error}", state.display());
     }
     report
+}
+
+fn unexpected(response: &niri_ipc::Response) -> io::Error {
+    io::Error::other(format!("unexpected reply from niri: {response:?}"))
 }
 
 /// A handle on the running compositor. Cheap to clone.
@@ -86,6 +94,57 @@ impl Niri {
             },
         );
         self.socket.is_some()
+    }
+
+    /// Every connected output, by connector name. Blocks: not for a main loop.
+    pub fn displays(&self) -> io::Result<Vec<Display>> {
+        match self.ask(niri_ipc::Request::Outputs)? {
+            niri_ipc::Response::Outputs(outputs) => Ok(displays::from_niri(outputs)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// The running niri's version. Blocks.
+    pub fn version(&self) -> io::Result<String> {
+        match self.ask(niri_ipc::Request::Version)? {
+            niri_ipc::Response::Version(version) => Ok(version),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Focuses a window of the application with this id, if it has one.
+    /// Blocks.
+    pub fn focus_app(&self, app_id: &str) -> io::Result<()> {
+        let windows = match self.ask(niri_ipc::Request::Windows)? {
+            niri_ipc::Response::Windows(windows) => windows,
+            other => return Err(unexpected(&other)),
+        };
+        if let Some(window) = windows
+            .iter()
+            .find(|window| window.app_id.as_deref() == Some(app_id))
+        {
+            let action = niri_ipc::Action::FocusWindow { id: window.id };
+            self.ask(niri_ipc::Request::Action(action))?;
+        }
+        Ok(())
+    }
+
+    /// Has niri start a program, so that it is not halfling's child. Does not
+    /// block. False if there is no niri to ask.
+    pub fn spawn(&self, command: Vec<String>) -> bool {
+        watch::send_action(self.socket.clone(), niri_ipc::Action::Spawn { command });
+        self.socket.is_some()
+    }
+
+    /// One request and its answer.
+    fn ask(&self, request: niri_ipc::Request) -> io::Result<niri_ipc::Response> {
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "NIRI_SOCKET is not set"))?;
+        niri_ipc::socket::Socket::connect_to(socket)?
+            .send(request)?
+            .map_err(io::Error::other)
     }
 
     /// Focuses the workspace with this [`Workspace::id`]. Does not block.
