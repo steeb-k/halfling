@@ -10,6 +10,7 @@ pub mod audio;
 pub mod battery;
 pub mod bluetooth;
 pub mod brightness;
+mod dbus;
 pub mod network;
 mod pending;
 pub mod power_profile;

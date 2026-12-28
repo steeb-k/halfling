@@ -1,5 +1,5 @@
 //! GNOME's status cluster: network, Bluetooth, volume and battery, in one
-//! button.
+//! button that opens quick settings.
 
 use gtk::accessible::Property;
 use gtk::glib;
@@ -128,7 +128,8 @@ fn duration(seconds: u64) -> String {
     }
 }
 
-fn battery(state: &battery::State) -> Option<Indicator> {
+/// Also what the quick settings panel says about the battery.
+pub fn battery_indicator(state: &battery::State) -> Option<Indicator> {
     if !state.available {
         return None;
     }
@@ -167,6 +168,9 @@ fn steps(carried: &mut f64, delta: f64, per_step: f64) -> i32 {
 
 pub struct Status {
     button: gtk::Button,
+    /// Shown when there is nothing else to show: the button is the way into
+    /// quick settings.
+    fallback: gtk::Image,
     /// Network, Bluetooth, volume and battery, in that order.
     images: [gtk::Image; 4],
     indicators: [Option<Indicator>; 4],
@@ -181,6 +185,8 @@ impl Status {
             icons.append(&image);
             image
         });
+        let fallback = gtk::Image::from_icon_name("emblem-system-symbolic");
+        icons.append(&fallback);
 
         let button = gtk::Button::new();
         button.set_child(Some(&icons));
@@ -188,8 +194,22 @@ impl Status {
         button.add_css_class("status");
         button.set_halign(gtk::Align::Center);
         button.set_valign(gtk::Align::Center);
-        button.set_visible(false);
         button.update_property(&[Property::Label("System status")]);
+        // The press is told apart from the click: pressing takes the focus from
+        // an open panel, which closes it before the click is complete. Capture,
+        // so that the button's own gesture cannot keep it from being seen.
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let shell = context.shell.clone();
+        press.connect_pressed(move |_, _, _, _| {
+            // Fails only during shutdown.
+            let _ = shell.send(Msg::StatusPressed);
+        });
+        button.add_controller(press);
+        let shell = context.shell.clone();
+        button.connect_clicked(move |_| {
+            let _ = shell.send(Msg::StatusClicked);
+        });
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         let shell = context.shell.clone();
@@ -212,6 +232,7 @@ impl Status {
 
         Self {
             button,
+            fallback,
             images,
             indicators: Default::default(),
         }
@@ -236,8 +257,7 @@ impl Status {
             .flatten()
             .map(|indicator| indicator.text.as_str())
             .collect();
-        // With nothing to say there is no button.
-        self.button.set_visible(!words.is_empty());
+        self.fallback.set_visible(words.is_empty());
         self.button
             .update_property(&[Property::Description(&words.join(". "))]);
     }
@@ -262,8 +282,8 @@ impl BarModule for Status {
             Update::Network(state) => self.show(0, network(state)),
             Update::Bluetooth(state) => self.show(1, bluetooth(state)),
             Update::Audio(state) => self.show(2, volume(state)),
-            Update::Battery(state) => self.show(3, battery(state)),
-            Update::Niri(_) => {}
+            Update::Battery(state) => self.show(3, battery_indicator(state)),
+            Update::Niri(_) | Update::PowerProfile(_) | Update::Brightness(_) => {}
         }
     }
 }
@@ -362,18 +382,21 @@ mod tests {
             seconds_to_empty: Some(4800),
             ..Default::default()
         };
-        let shown = battery(&state).unwrap();
+        let shown = battery_indicator(&state).unwrap();
         assert_eq!(shown.icon, "battery-level-80-symbolic");
         assert_eq!(shown.text, "Battery 84%, 1 h 20 min left");
         state.charging = true;
         state.level = 0.45;
         state.seconds_to_full = Some(600);
-        let shown = battery(&state).unwrap();
+        let shown = battery_indicator(&state).unwrap();
         assert_eq!(shown.icon, "battery-level-50-charging-symbolic");
         assert_eq!(shown.text, "Battery 45%, charging, 10 min until full");
         state.level = 0.97;
-        assert_eq!(icon(battery(&state)), "battery-level-100-charged-symbolic");
-        assert_eq!(battery(&battery::State::default()), None);
+        assert_eq!(
+            icon(battery_indicator(&state)),
+            "battery-level-100-charged-symbolic"
+        );
+        assert_eq!(battery_indicator(&battery::State::default()), None);
     }
 
     #[test]

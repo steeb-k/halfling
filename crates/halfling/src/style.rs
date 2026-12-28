@@ -42,7 +42,7 @@ impl Styles {
     /// been checked to be safe inside quotes.
     pub fn set_font(&self, font: &str) {
         let css = format!(
-            "{BUILT_IN}\nwindow.halfling-bar, window.halfling-osd, tooltip {{ font-family: \"{font}\"; }}\n"
+            "{BUILT_IN}\nwindow.halfling-bar, window.halfling-osd, window.halfling-quick-settings, tooltip {{ font-family: \"{font}\"; }}\n"
         );
         self.built_in.load_from_string(&css);
     }

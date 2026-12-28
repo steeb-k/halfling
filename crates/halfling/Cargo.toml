@@ -12,6 +12,7 @@ halfling-niri.workspace = true
 halfling-services.workspace = true
 adw.workspace = true
 astal-io.workspace = true
+astal-tray.workspace = true
 astal4.workspace = true
 chrono.workspace = true
 env_logger.workspace = true

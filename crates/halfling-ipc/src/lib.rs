@@ -18,8 +18,21 @@ pub const SOCKET_ENV: &str = "HALFLING_SOCKET";
 /// Longest line either side accepts, newline included.
 const MAX_LINE: u64 = 64 * 1024;
 
-/// How long the client waits for the shell.
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long `request`'s sender waits for the answer. Longer than
+/// [`server_patience`], so that the shell's own explanation arrives.
+pub fn client_patience(request: &Request) -> Duration {
+    server_patience(request) + Duration::from_secs(1)
+}
+
+/// How long the shell's control socket waits for its main loop to answer. A
+/// reload is answered once niri's files are written, and each generation may
+/// wait out `niri validate`; one can already be running when it is asked for.
+pub fn server_patience(request: &Request) -> Duration {
+    match request {
+        Request::Reload => Duration::from_secs(14),
+        _ => Duration::from_secs(4),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "kebab-case")]
@@ -38,6 +51,11 @@ pub enum Request {
     },
     /// Toggle the default input's mute.
     MicMute,
+    QuickSettings {
+        action: QuickSettingsAction,
+    },
+    /// Lock the screen.
+    Lock,
     Brightness {
         action: BrightnessAction,
     },
@@ -74,6 +92,25 @@ pub enum ProfileAction {
     Set(String),
     /// Activate the profile after the active one.
     Cycle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuickSettingsAction {
+    Toggle,
+    Show {
+        /// What to open with; `None` for just the panel.
+        page: Option<Page>,
+    },
+    Hide,
+}
+
+/// A part of the quick settings panel that can be opened directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Page {
+    /// The power menu.
+    Power,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,8 +215,9 @@ pub fn send(socket: &Path, request: &Request) -> Result<(Response, String), Clie
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ClientError::NotRunning,
         _ => ClientError::Io(error),
     })?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    let patience = client_patience(request);
+    stream.set_read_timeout(Some(patience))?;
+    stream.set_write_timeout(Some(patience))?;
     write_message(&stream, request)?;
 
     let line = read_line(BufReader::new(&stream))?.ok_or_else(|| {
@@ -257,6 +295,37 @@ mod tests {
                 Request::PowerProfile { action },
                 &format!(r#"{{"request":"power-profile","action":{wire}}}"#),
             );
+        }
+    }
+
+    #[test]
+    fn panel_and_lock_requests_on_the_wire() {
+        round_trip(Request::Lock, r#"{"request":"lock"}"#);
+        for (action, wire) in [
+            (QuickSettingsAction::Toggle, r#""toggle""#),
+            (QuickSettingsAction::Hide, r#""hide""#),
+            (
+                QuickSettingsAction::Show { page: None },
+                r#"{"show":{"page":null}}"#,
+            ),
+            (
+                QuickSettingsAction::Show {
+                    page: Some(Page::Power),
+                },
+                r#"{"show":{"page":"power"}}"#,
+            ),
+        ] {
+            round_trip(
+                Request::QuickSettings { action },
+                &format!(r#"{{"request":"quick-settings","action":{wire}}}"#),
+            );
+        }
+    }
+
+    #[test]
+    fn the_client_outwaits_the_shell() {
+        for request in [Request::Ping, Request::Reload] {
+            assert!(client_patience(&request) > server_patience(&request));
         }
     }
 

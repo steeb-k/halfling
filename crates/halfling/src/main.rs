@@ -3,7 +3,9 @@
 mod app;
 mod bar;
 mod osd;
+mod quick_settings;
 mod server;
+mod session;
 mod style;
 mod watch;
 

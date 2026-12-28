@@ -1,0 +1,377 @@
+//! The quick settings panel: a layer surface of its own beside the status
+//! button, after GNOME's. It only shows state and sends what was asked for to
+//! the shell, which gives it the result.
+
+mod model;
+mod power;
+mod widgets;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use astal4::prelude::WindowExt as _;
+use gtk::accessible::Property;
+use gtk::gdk;
+use gtk::glib;
+use gtk::prelude::*;
+use halfling_config::Config;
+use halfling_services::{audio, brightness};
+use relm4::adw;
+
+pub use model::StatusClick;
+
+use crate::app::Msg;
+use crate::bar::Update;
+use crate::bar::status::{battery_indicator, volume_icon};
+use crate::session::SessionAction;
+use model::Pill;
+use power::PowerSection;
+use widgets::{PillButton, SliderRow, icon_button};
+
+const NAMESPACE: &str = "halfling-quick-settings";
+/// Between the surface and the screen edges or bar; the card has its own margin
+/// for its shadow.
+const MARGIN: i32 = 4;
+const WIDTH: i32 = 340;
+
+/// What the panel asks of the shell.
+#[derive(Debug, Clone, Copy)]
+pub enum PanelMsg {
+    /// 0 to 1.5.
+    Volume(f64),
+    Muted(bool),
+    /// 0 to 1.
+    Brightness(f64),
+    Wifi(bool),
+    Bluetooth(bool),
+    CycleProfile,
+    DarkStyle,
+    Session(SessionAction),
+    /// The keyboard focus went elsewhere.
+    FocusLost,
+    Close,
+    /// Show the current state again.
+    Sync,
+}
+
+/// The switches, in the order they fill the grid.
+const WIFI: usize = 0;
+const WIRED: usize = 1;
+const BLUETOOTH: usize = 2;
+const POWER_MODE: usize = 3;
+const DARK: usize = 4;
+
+pub struct QuickSettings {
+    window: astal4::Window,
+    battery: gtk::Box,
+    battery_icon: gtk::Image,
+    battery_text: gtk::Label,
+    power: Rc<PowerSection>,
+    mute: gtk::ToggleButton,
+    volume: SliderRow,
+    brightness: SliderRow,
+    grid: gtk::Grid,
+    pills: Rc<[PillButton; 5]>,
+    /// Which switches the grid holds now.
+    placed: Cell<[bool; 5]>,
+    shown: RefCell<[bool; 5]>,
+    /// Whether the window has had the keyboard since it was shown.
+    had_focus: Rc<Cell<bool>>,
+    audio: audio::State,
+    backlight: brightness::State,
+    /// `audio.max` and `brightness.min`, in percent.
+    volume_max: u32,
+    brightness_min: u32,
+}
+
+/// Fails only during shutdown.
+fn send(shell: &relm4::Sender<Msg>, message: PanelMsg) {
+    let _ = shell.send(Msg::Panel(message));
+}
+
+impl QuickSettings {
+    /// Builds the panel, hidden.
+    pub fn new(shell: &relm4::Sender<Msg>) -> Self {
+        let window = astal4::Window::builder().namespace(NAMESPACE).build();
+        window.add_css_class("halfling-quick-settings");
+        window.set_title(Some("halfling quick settings"));
+        window.update_property(&[Property::Label("Quick settings")]);
+        // Over fullscreen windows too, as it can be opened from the keyboard.
+        window.set_layer(astal4::Layer::Overlay);
+        window.set_keymode(astal4::Keymode::OnDemand);
+        // No zone of its own, and clear of the bar's.
+        window.set_exclusivity(astal4::Exclusivity::Normal);
+        astal4::prelude::WindowExt::set_margin(&window, MARGIN);
+        // So that it shrinks again when the power menu closes.
+        window.set_resizable(false);
+        // The compositor closes it when its monitor goes; it is used again.
+        window.set_hide_on_close(true);
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        content.add_css_class("qs-content");
+        content.set_width_request(WIDTH);
+
+        // Header: the battery, then the buttons.
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let battery = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let battery_icon = gtk::Image::new();
+        let battery_text = gtk::Label::new(None);
+        battery_text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        battery_text.set_max_width_chars(24);
+        battery.append(&battery_icon);
+        battery.append(&battery_text);
+        battery.set_visible(false);
+        header.append(&battery);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        header.append(&spacer);
+        // A Settings button goes here, before Lock.
+        let lock = icon_button("system-lock-screen-symbolic", "Lock");
+        let to_shell = shell.clone();
+        lock.connect_clicked(move |_| {
+            send(&to_shell, PanelMsg::Session(SessionAction::Lock));
+        });
+        header.append(&lock);
+        let power = PowerSection::new(shell);
+        header.append(&power.button);
+        content.append(&header);
+
+        let mute = gtk::ToggleButton::new();
+        mute.add_css_class("circular");
+        mute.add_css_class("flat");
+        mute.set_tooltip_text(Some("Mute"));
+        mute.update_property(&[Property::Label("Mute")]);
+        let to_shell = shell.clone();
+        mute.connect_clicked(move |mute| send(&to_shell, PanelMsg::Muted(mute.is_active())));
+        let volume = SliderRow::new(&mute, "Volume", shell, |percent| {
+            PanelMsg::Volume(percent / 100.0)
+        });
+        content.append(&volume.row);
+
+        let sun = gtk::Image::from_icon_name("display-brightness-symbolic");
+        // As wide as the mute button, so that the sliders line up.
+        sun.set_size_request(34, -1);
+        let brightness = SliderRow::new(&sun, "Brightness", shell, |percent| {
+            PanelMsg::Brightness(percent / 100.0)
+        });
+        content.append(&brightness.row);
+
+        let grid = gtk::Grid::new();
+        grid.set_column_homogeneous(true);
+        grid.set_row_spacing(8);
+        grid.set_column_spacing(8);
+        let pills: Rc<[PillButton; 5]> = Rc::new([
+            PillButton::toggle(),
+            PillButton::fixed(),
+            PillButton::toggle(),
+            PillButton::button(),
+            PillButton::toggle(),
+        ]);
+        pills[WIFI].on_toggle(shell, PanelMsg::Wifi);
+        pills[BLUETOOTH].on_toggle(shell, PanelMsg::Bluetooth);
+        pills[POWER_MODE].on_click(shell, PanelMsg::CycleProfile);
+        pills[DARK].on_click(shell, PanelMsg::DarkStyle);
+        content.append(&grid);
+        content.append(&power.revealer);
+
+        window.set_child(Some(&content));
+        window.set_application(Some(&relm4::main_application()));
+
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let to_shell = shell.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                send(&to_shell, PanelMsg::Close);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        window.add_controller(keys);
+
+        // niri gives a newly mapped on-demand surface the keyboard, and takes
+        // it away on a click or a focus change elsewhere; GTK shows that here.
+        let had_focus = Rc::new(Cell::new(false));
+        let had = had_focus.clone();
+        let to_shell = shell.clone();
+        window.connect_is_active_notify(move |window| {
+            if window.is_active() {
+                had.set(true);
+            } else if had.replace(false) && window.is_visible() {
+                send(&to_shell, PanelMsg::FocusLost);
+            }
+        });
+
+        let panel = Self {
+            window,
+            battery,
+            battery_icon,
+            battery_text,
+            power,
+            mute,
+            volume,
+            brightness,
+            grid,
+            pills,
+            placed: Cell::default(),
+            shown: RefCell::default(),
+            had_focus,
+            audio: audio::State::default(),
+            backlight: brightness::State::default(),
+            volume_max: 100,
+            brightness_min: 1,
+        };
+
+        // Follows the switch itself, the desktop's preference and the config.
+        let pills = Rc::downgrade(&panel.pills);
+        adw::StyleManager::default().connect_dark_notify(move |style| {
+            if let Some(pills) = pills.upgrade() {
+                pills[DARK].show(&model::dark_style(style.is_dark()));
+            }
+        });
+        panel.show_dark_style();
+        panel.volume.row.set_visible(false);
+        panel.brightness.row.set_visible(false);
+        panel
+    }
+
+    /// Takes up what the config says about placement and slider ranges.
+    pub fn configure(&mut self, config: &Config) {
+        use astal4::WindowAnchor as Anchor;
+        let corner = model::corner(config.bar.position);
+        let vertical = if corner.top {
+            Anchor::TOP
+        } else {
+            Anchor::BOTTOM
+        };
+        let horizontal = if corner.right {
+            Anchor::RIGHT
+        } else {
+            Anchor::LEFT
+        };
+        self.window.set_anchor(vertical | horizontal);
+        self.volume_max = config.audio.max;
+        self.brightness_min = config.brightness.min;
+        self.show_volume();
+        self.show_brightness();
+    }
+
+    /// Also puts the switch right after a click that changed nothing.
+    pub fn show_dark_style(&self) {
+        let dark = adw::StyleManager::default().is_dark();
+        self.set_pill(DARK, Some(model::dark_style(dark)));
+    }
+
+    pub fn visible(&self) -> bool {
+        self.window.is_visible()
+    }
+
+    /// Opens the panel, on the output niri has focused, or with `power` also
+    /// expands the power menu of an open one.
+    pub fn show(&mut self, power: bool) {
+        if !self.visible() {
+            self.power.close();
+            self.had_focus.set(false);
+            self.volume.reset();
+            self.brightness.reset();
+            self.show_volume();
+            self.show_brightness();
+            self.window.present();
+            // Nothing is highlighted until Tab is pressed.
+            gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+        }
+        if power {
+            self.power.open();
+        }
+    }
+
+    pub fn hide(&mut self) {
+        // Before hiding, so that it does not count as losing the focus.
+        self.had_focus.set(false);
+        self.window.set_visible(false);
+        self.power.close();
+        self.volume.reset();
+        self.brightness.reset();
+    }
+
+    pub fn update(&mut self, update: &Update) {
+        match update {
+            Update::Audio(state) => {
+                self.audio = state.clone();
+                self.show_volume();
+            }
+            Update::Brightness(state) => {
+                self.backlight = state.clone();
+                self.show_brightness();
+            }
+            Update::Battery(state) => {
+                let indicator = battery_indicator(state);
+                if let Some(indicator) = &indicator {
+                    self.battery_icon.set_icon_name(Some(&indicator.icon));
+                    self.battery_text.set_label(&indicator.text);
+                }
+                self.battery.set_visible(indicator.is_some());
+            }
+            Update::Network(state) => {
+                self.set_pill(WIFI, model::wifi(state));
+                self.set_pill(WIRED, model::wired(state));
+            }
+            Update::Bluetooth(state) => self.set_pill(BLUETOOTH, model::bluetooth(state)),
+            Update::PowerProfile(state) => self.set_pill(POWER_MODE, model::power_mode(state)),
+            Update::Niri(_) => {}
+        }
+    }
+
+    fn show_volume(&self) {
+        let state = &self.audio;
+        self.volume.row.set_visible(state.available);
+        if !state.available {
+            return;
+        }
+        let icon = volume_icon(state.volume, state.muted);
+        self.mute.set_icon_name(icon);
+        self.mute.set_active(state.muted);
+        self.volume.set(
+            0.0,
+            f64::from(self.volume_max),
+            (state.volume * 100.0).round(),
+        );
+    }
+
+    fn show_brightness(&self) {
+        let state = &self.backlight;
+        self.brightness.row.set_visible(state.available);
+        if state.available {
+            self.brightness.set(
+                f64::from(self.brightness_min),
+                100.0,
+                (state.level * 100.0).round(),
+            );
+        }
+    }
+
+    /// Shows or removes one switch.
+    fn set_pill(&self, at: usize, pill: Option<Pill>) {
+        if let Some(pill) = &pill {
+            self.pills[at].show(pill);
+        }
+        self.shown.borrow_mut()[at] = pill.is_some();
+        let shown = *self.shown.borrow();
+        if self.placed.get() == shown {
+            return;
+        }
+        // Two to a row, with no holes. Only when a switch comes or goes, so
+        // that the keyboard focus otherwise stays put.
+        for (pill, placed) in self.pills.iter().zip(self.placed.get()) {
+            if placed {
+                self.grid.remove(&pill.widget);
+            }
+        }
+        let present = self.pills.iter().zip(shown).filter(|(_, shown)| *shown);
+        for (index, (pill, _)) in (0_i32..).zip(present) {
+            self.grid.attach(&pill.widget, index % 2, index / 2, 1, 1);
+        }
+        self.placed.set(shown);
+    }
+}

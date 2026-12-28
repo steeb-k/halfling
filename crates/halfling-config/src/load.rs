@@ -283,7 +283,8 @@ mod tests {
         assert_eq!((defaults.brightness.step, defaults.brightness.min), (5, 1));
         assert!(defaults.osd.enabled);
         assert_eq!(defaults.osd.timeout_ms, 1500);
-        assert_eq!(defaults.bar.end, [Module::Status]);
+        assert_eq!(defaults.bar.end, [Module::Tray, Module::Status]);
+        assert_eq!(defaults.session.lock_command, "swaylock -f -c 1b1a22");
 
         let loaded = layers(&[
             "[audio]\nmax = 150\n[osd]\nenabled = false",
@@ -305,6 +306,7 @@ mod tests {
             ("[brightness]\nmin = 101", "brightness.min"),
             ("[osd]\ntimeout_ms = 5", "osd.timeout_ms"),
             ("[audio]\nstep = -1", "audio.step"),
+            ("[session]\nlock_command = ' '", "session.lock_command"),
         ] {
             let error = rejected(text);
             assert_eq!(error.key.as_deref(), Some(key), "{error}");

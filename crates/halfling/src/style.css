@@ -86,3 +86,38 @@ window.halfling-osd {
     color: var(--popover-fg-color);
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
+
+.halfling-bar button.tray-item {
+    min-width: 0;
+    min-height: 0;
+    padding: 3px 5px;
+}
+
+.halfling-bar .vertical button.tray-item {
+    padding: 5px 3px;
+}
+
+/* The panel: only the card shows, not the surface around it. */
+window.halfling-quick-settings {
+    background: none;
+}
+
+.halfling-quick-settings .qs-content {
+    margin: 8px;
+    padding: 16px;
+    border-radius: 24px;
+    background-color: var(--popover-bg-color);
+    color: var(--popover-fg-color);
+    box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
+}
+
+.halfling-quick-settings .qs-pill {
+    padding: 8px 14px;
+    border-radius: 9999px;
+    font-weight: normal;
+}
+
+/* The one that is not a button still lines up with those that are. */
+.halfling-quick-settings .qs-fixed {
+    background-color: rgb(127 127 127 / 12%);
+}

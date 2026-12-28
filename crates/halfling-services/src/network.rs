@@ -2,13 +2,20 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use astal_network::prelude::*;
+use glib::Variant;
+use glib::variant::ToVariant;
 pub use halfling_ipc::state::{Network as State, NetworkKind as Kind};
 
-use crate::Subscription;
+use crate::pending::{PATIENCE, Pending};
 use crate::presence::{self, Presence};
 use crate::store::Store;
+use crate::{Error, Subscription, dbus};
+
+const NAME: &str = "org.freedesktop.NetworkManager";
+const NO_WIFI: &str = "no Wi-Fi device";
 
 struct Inner {
     store: Store<State>,
@@ -16,6 +23,7 @@ struct Inner {
     network: RefCell<Option<astal_network::Network>>,
     present: std::cell::Cell<bool>,
     presence: RefCell<Option<Presence>>,
+    wifi_enabled: RefCell<Pending<bool>>,
 }
 
 #[derive(Clone)]
@@ -28,13 +36,14 @@ impl Network {
             network: RefCell::default(),
             present: Default::default(),
             presence: RefCell::default(),
+            wifi_enabled: RefCell::default(),
         });
         let weak = Rc::downgrade(&inner);
         inner
             .store
             .set_reader(move || weak.upgrade().map(|inner| read(&inner)).unwrap_or_default());
         let weak = Rc::downgrade(&inner);
-        let presence = presence::watch("org.freedesktop.NetworkManager", false, move |present| {
+        let presence = presence::watch(NAME, false, move |present| {
             let Some(inner) = weak.upgrade() else { return };
             inner.present.set(present);
             if present && inner.network.borrow().is_none() {
@@ -54,6 +63,47 @@ impl Network {
     pub fn subscribe(&self, callback: impl Fn(&State) + 'static) -> Subscription {
         self.0.store.subscribe(callback)
     }
+
+    /// Turns the Wi-Fi radio on or off. Not through libnm, whose setter waits
+    /// for NetworkManager's answer.
+    pub fn set_wifi_enabled(&self, enabled: bool) -> Result<(), Error> {
+        let mut state = self.state();
+        if !state.wifi_present {
+            return Err(Error::Unavailable(NO_WIFI));
+        }
+        self.0
+            .wifi_enabled
+            .borrow_mut()
+            .set(enabled, Instant::now());
+        state.wifi_enabled = enabled;
+        self.0.store.publish(state);
+
+        let store = self.0.store.clone();
+        let weak = Rc::downgrade(&self.0);
+        dbus::call_system(
+            NAME,
+            "/org/freedesktop/NetworkManager",
+            "org.freedesktop.DBus.Properties",
+            "Set",
+            set_parameters(enabled),
+            move |result| {
+                if let Err(error) = result {
+                    log::warn!("cannot switch Wi-Fi: {error}");
+                    if let Some(inner) = weak.upgrade() {
+                        inner.wifi_enabled.borrow_mut().clear();
+                    }
+                    store.refresh();
+                }
+            },
+        );
+        self.0.store.refresh_after(PATIENCE);
+        Ok(())
+    }
+}
+
+/// The arguments of `org.freedesktop.DBus.Properties.Set`.
+fn set_parameters(enabled: bool) -> Variant {
+    (NAME, "WirelessEnabled", enabled.to_variant()).to_variant()
 }
 
 fn connect(store: &Store<State>) -> Option<astal_network::Network> {
@@ -101,7 +151,11 @@ fn read(inner: &Inner) -> State {
         // Read as properties: the typed getters cannot express NULL.
         state.wifi_present = wifi.property::<Option<glib::Object>>("device").is_some();
         if state.wifi_present {
-            state.wifi_enabled = wifi.is_enabled();
+            state.wifi_enabled = inner.wifi_enabled.borrow_mut().resolve(
+                wifi.is_enabled(),
+                Instant::now(),
+                |a, b| a == b,
+            );
             state.wifi_name = wifi.property::<Option<String>>("ssid");
             state.wifi_strength = wifi.active_access_point().map(|_| wifi.strength());
             wifi_connected = wifi.internet() == Internet::Connected;
@@ -120,4 +174,15 @@ fn read(inner: &Inner) -> State {
         }
     }
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wifi_is_switched_with_a_boolean_property() {
+        let parameters = set_parameters(true);
+        assert_eq!(parameters.type_().as_str(), "(ssv)");
+    }
 }

@@ -4,22 +4,43 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use halfling_config::{ColorScheme, Config, Loaded, Paths, niri::Niri as NiriConfig};
-use halfling_ipc::{BarAction, BrightnessAction, ProfileAction, Request, Response, VolumeAction};
+use halfling_config::edit;
+use halfling_config::{ColorScheme, Config, Loaded, Module, Paths, niri::Niri as NiriConfig};
+use halfling_ipc::{
+    BarAction, BrightnessAction, Page, ProfileAction, QuickSettingsAction, Request, Response,
+    VolumeAction,
+};
 use halfling_niri::{Niri, Outcome, OutputState, Snapshot};
-use halfling_services::{Error, Services, Subscription, step};
+use halfling_services::{Error, Services, Subscription, audio, step};
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
 
-use crate::bar::{BarInit, BarWindow, Update};
+use crate::bar::{BarInit, BarWindow, Update, tray};
 use crate::osd::{self, Osd};
+use crate::quick_settings::{PanelMsg, QuickSettings, StatusClick};
 use crate::server::Server;
+use crate::session::{self, RealSystem, SessionAction};
 use crate::style::Styles;
 use crate::watch;
+
+/// How long after starting a volume key waits for PipeWire rather than fail.
+const STARTUP_GRACE: Duration = Duration::from_secs(3);
+const STARTUP_RETRY: Duration = Duration::from_millis(100);
+
+/// Whether a request is to wait for the first news of the audio service.
+/// (Brightness is read while the services are built, so it has no such gap.)
+fn awaits_audio(request: &Request, audio: &audio::State, since_start: Duration) -> bool {
+    since_start < STARTUP_GRACE
+        && match request {
+            Request::Volume { .. } => !audio.available,
+            Request::MicMute => !audio.input_present,
+            _ => false,
+        }
+}
 
 #[derive(Debug)]
 pub enum Msg {
@@ -28,6 +49,11 @@ pub enum Msg {
     Service(Update),
     /// The volume was scrolled by this many steps, up being positive.
     ScrollVolume(i32),
+    /// The status button was pressed, then clicked.
+    StatusPressed,
+    StatusClicked,
+    /// Something was asked for in the quick settings panel.
+    Panel(PanelMsg),
     /// Writing niri's files finished.
     Generated(Outcome),
     /// A config file, the stylesheet or `user.kdl` changed.
@@ -67,7 +93,11 @@ pub struct Shell {
     niri_waiting: Vec<(mpsc::Sender<Response>, Response)>,
     services: Services,
     osd: Osd,
-    _subscriptions: [Subscription; 4],
+    panel: QuickSettings,
+    status_click: StatusClick,
+    system: RealSystem,
+    started: Instant,
+    _subscriptions: [Subscription; 6],
 }
 
 /// What niri's files depend on.
@@ -130,11 +160,18 @@ impl SimpleComponent for Shell {
             niri_waiting: Vec::new(),
             services,
             osd: Osd::default(),
+            panel: QuickSettings::new(&input),
+            status_click: StatusClick::default(),
+            system: RealSystem { niri: niri.clone() },
+            started: Instant::now(),
             _subscriptions: subscriptions,
             paths,
         };
         model.sync_niri(&initial, true);
         model.apply_appearance();
+        model.panel.configure(&model.config);
+        model.refresh_panel();
+        model.sync_tray();
         model.sync_bars();
 
         let niri_input = input.clone();
@@ -179,17 +216,43 @@ impl SimpleComponent for Shell {
                 self.update_bars();
             }
             Msg::Service(update) => {
+                self.panel.update(&update);
                 for (_, bar) in &self.bars {
                     bar.emit(update.clone());
                 }
             }
             Msg::ScrollVolume(steps) => self.scroll_volume(steps),
+            Msg::StatusPressed => {
+                self.status_click
+                    .press(self.panel.visible(), Instant::now());
+            }
+            Msg::StatusClicked => {
+                if self.status_click.click(self.panel.visible()) {
+                    self.panel.show(false);
+                } else {
+                    self.panel.hide();
+                }
+            }
+            Msg::Panel(message) => self.panel_asked(message),
             Msg::Generated(outcome) => self.generated(outcome),
             Msg::FilesChanged => {
                 let _ = self.reload(false);
             }
             Msg::MonitorsChanged => self.sync_bars(),
             Msg::MonitorNamed => self.update_bars(),
+            Msg::Ipc(request, reply)
+                if awaits_audio(
+                    &request,
+                    &self.services.audio.state(),
+                    self.started.elapsed(),
+                ) =>
+            {
+                let input = self.input.clone();
+                glib::timeout_add_local_once(STARTUP_RETRY, move || {
+                    // Fails only during shutdown.
+                    let _ = input.send(Msg::Ipc(request, reply));
+                });
+            }
             Msg::Ipc(request, reply) => {
                 let reload = request == Request::Reload;
                 let response = self.handle(request);
@@ -250,8 +313,134 @@ impl Shell {
                 Response::Ok
             })),
             Request::PowerProfile { action } => answer(self.power_profile(action)),
+            Request::QuickSettings { action } => {
+                match action {
+                    QuickSettingsAction::Toggle if self.panel.visible() => self.panel.hide(),
+                    QuickSettingsAction::Toggle => self.panel.show(false),
+                    QuickSettingsAction::Show { page } => {
+                        self.panel.show(page == Some(Page::Power));
+                    }
+                    QuickSettingsAction::Hide => self.panel.hide(),
+                }
+                Response::Ok
+            }
+            Request::Lock => {
+                self.session(SessionAction::Lock);
+                Response::Ok
+            }
             // The server sends `Msg::Quit` once the answer is written.
             Request::Quit => Response::Ok,
+        }
+    }
+
+    fn session(&mut self, action: SessionAction) {
+        // Out of the way first; it may be what is on screen after unlocking.
+        self.panel.hide();
+        session::perform(&self.system, action, &self.config.session.lock_command);
+    }
+
+    /// Carries out what a control in the panel asked for.
+    fn panel_asked(&mut self, message: PanelMsg) {
+        let services = &self.services;
+        let result = match message {
+            PanelMsg::Volume(volume) => {
+                // As with the keys, turning it up is asking to hear it.
+                let audio = &services.audio;
+                if audio.state().muted && volume > 0.0 {
+                    audio
+                        .set_muted(false)
+                        .and_then(|()| audio.set_volume(volume))
+                } else {
+                    audio.set_volume(volume)
+                }
+            }
+            PanelMsg::Brightness(level) => {
+                let percent = (level * 100.0).round() as u32;
+                let level = step::brightness_set(percent, self.config.brightness.min);
+                services.brightness.set_level(level)
+            }
+            PanelMsg::Muted(muted) => services.audio.set_muted(muted),
+            PanelMsg::Wifi(enabled) => services.network.set_wifi_enabled(enabled),
+            PanelMsg::Bluetooth(powered) => services.bluetooth.set_powered(powered),
+            PanelMsg::CycleProfile => services.power_profile.cycle().map(drop),
+            PanelMsg::DarkStyle => {
+                self.toggle_dark_style();
+                Ok(())
+            }
+            PanelMsg::Session(action) => {
+                self.session(action);
+                return;
+            }
+            PanelMsg::FocusLost => {
+                if self.panel.visible() {
+                    self.status_click.focus_lost(Instant::now());
+                    self.panel.hide();
+                }
+                return;
+            }
+            PanelMsg::Close => {
+                self.panel.hide();
+                return;
+            }
+            PanelMsg::Sync => Ok(()),
+        };
+        if let Err(error) = &result {
+            log::warn!("{error}");
+        }
+        // A switch that was clicked has flipped itself, whatever came of it.
+        // Sliders are left to the service's own updates, unless refused.
+        let slider = matches!(message, PanelMsg::Volume(_) | PanelMsg::Brightness(_));
+        if !slider || result.is_err() {
+            self.refresh_panel();
+        }
+    }
+
+    /// Writes the choice to the user's config and applies it at once.
+    fn toggle_dark_style(&mut self) {
+        let showing_dark = adw::StyleManager::default().is_dark();
+        let scheme = session::toggled_scheme(self.config.appearance.color_scheme, showing_dark);
+        let value = if scheme == ColorScheme::Dark {
+            "dark"
+        } else {
+            "light"
+        };
+        match edit::set(&self.paths, "appearance.color_scheme", value) {
+            // The watcher would get there too, a moment later.
+            Ok(_) => {
+                if let Err(error) = self.reload(false) {
+                    log::warn!("{error}");
+                }
+            }
+            Err(error) => log::warn!("cannot change the color scheme: {error}"),
+        }
+    }
+
+    /// The present state of every service.
+    fn service_updates(&self) -> Vec<Update> {
+        let services = &self.services;
+        vec![
+            Update::Audio(services.audio.state()),
+            Update::Network(services.network.state()),
+            Update::Bluetooth(services.bluetooth.state()),
+            Update::Battery(services.battery.state()),
+            Update::PowerProfile(services.power_profile.state()),
+            Update::Brightness(services.brightness.state()),
+        ]
+    }
+
+    fn refresh_panel(&mut self) {
+        for update in self.service_updates() {
+            self.panel.update(&update);
+        }
+        self.panel.show_dark_style();
+    }
+
+    /// Becomes the tray host if the bar is to have a tray.
+    fn sync_tray(&self) {
+        let bar = &self.config.bar;
+        let mut modules = bar.start.iter().chain(&bar.center).chain(&bar.end);
+        if modules.any(|module| *module == Module::Tray) {
+            tray::start();
         }
     }
 
@@ -410,7 +599,23 @@ impl Shell {
             self.sync_niri(&loaded, force);
         }
         if self.niri_running.is_none() {
+            // What a reload was waiting to hear.
+            let failure = match &self.niri_outcome {
+                Some(Outcome::UserError { error, .. }) => {
+                    Some(format!("user.kdl has an error: {error}"))
+                }
+                Some(Outcome::Failed { error, .. }) => {
+                    Some(format!("cannot write niri's config: {error}"))
+                }
+                _ => None,
+            };
             for (reply, response) in self.niri_waiting.drain(..) {
+                let response = match (&failure, response) {
+                    (Some(message), Response::Ok) => Response::Error {
+                        message: message.clone(),
+                    },
+                    (_, response) => response,
+                };
                 let _ = reply.send(response);
             }
         }
@@ -449,6 +654,9 @@ impl Shell {
             if old.appearance != self.config.appearance {
                 self.apply_appearance();
             }
+            // Placement and slider ranges. The panel stays open through this.
+            self.panel.configure(&self.config);
+            self.sync_tray();
             if old.bar != self.config.bar {
                 if old.bar.enabled != self.config.bar.enabled {
                     self.bar_override = None;
@@ -470,6 +678,7 @@ impl Shell {
             ColorScheme::Dark => adw::ColorScheme::ForceDark,
         });
         self.styles.set_font(&appearance.font);
+        session::follow_color_scheme(&self.system, appearance.color_scheme);
     }
 
     fn bar_visible(&self) -> bool {
@@ -495,13 +704,9 @@ impl Shell {
 
     /// Everything a new bar on this monitor starts from.
     fn current(&self, monitor: &gdk::Monitor) -> Vec<Update> {
-        vec![
-            Update::Niri(output_state(&self.snapshot, monitor)),
-            Update::Audio(self.services.audio.state()),
-            Update::Network(self.services.network.state()),
-            Update::Bluetooth(self.services.bluetooth.state()),
-            Update::Battery(self.services.battery.state()),
-        ]
+        let mut current = self.service_updates();
+        current.push(Update::Niri(output_state(&self.snapshot, monitor)));
+        current
     }
 
     /// Makes the bars match the monitors and whether bars are wanted.
@@ -541,20 +746,16 @@ impl Shell {
     }
 }
 
-/// Sends the changes of the services the bar shows to the shell.
-fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 4] {
+/// Sends the changes of the services to the shell.
+fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 6] {
     // A failed send happens only during shutdown.
     let send = |input: relm4::Sender<Msg>| {
         move |update| {
             let _ = input.send(Msg::Service(update));
         }
     };
-    let (audio, network, bluetooth, battery) = (
-        send(input.clone()),
-        send(input.clone()),
-        send(input.clone()),
-        send(input.clone()),
-    );
+    let [audio, network, bluetooth, battery, profile, backlight] =
+        std::array::from_fn(|_| send(input.clone()));
     [
         services
             .audio
@@ -568,6 +769,12 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
         services
             .battery
             .subscribe(move |state| battery(Update::Battery(state.clone()))),
+        services
+            .power_profile
+            .subscribe(move |state| profile(Update::PowerProfile(state.clone()))),
+        services
+            .brightness
+            .subscribe(move |state| backlight(Update::Brightness(state.clone()))),
     ]
 }
 
@@ -604,4 +811,38 @@ fn problems(loaded: &Loaded) -> Vec<String> {
     let errors = loaded.errors.iter().map(ToString::to_string);
     let warnings = loaded.warnings.iter().map(ToString::to_string);
     errors.chain(warnings).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use halfling_ipc::VolumeAction;
+
+    use super::*;
+
+    #[test]
+    fn early_volume_keys_wait_for_audio() {
+        let none = audio::State::default();
+        let ready = audio::State {
+            available: true,
+            input_present: true,
+            ..Default::default()
+        };
+        let up = Request::Volume {
+            action: VolumeAction::Up,
+        };
+        let early = Duration::from_millis(100);
+        for request in [&up, &Request::MicMute] {
+            assert!(awaits_audio(request, &none, early));
+            assert!(!awaits_audio(request, &ready, early));
+            assert!(!awaits_audio(request, &none, STARTUP_GRACE));
+        }
+        assert!(!awaits_audio(&Request::Status, &none, early));
+    }
+
+    #[test]
+    fn the_shell_outwaits_niri_validate_on_reload() {
+        let patience = halfling_ipc::server_patience(&Request::Reload);
+        // One generation may be running when another is asked for.
+        assert!(patience > 2 * halfling_niri::VALIDATE_PATIENCE);
+    }
 }

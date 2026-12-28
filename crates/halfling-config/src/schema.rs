@@ -22,6 +22,7 @@ pub struct Config {
     pub audio: Audio,
     pub brightness: Brightness,
     pub osd: Osd,
+    pub session: Session,
     pub niri: Niri,
 }
 
@@ -73,7 +74,7 @@ impl Default for Bar {
             size: 32,
             start: vec![Module::Workspaces, Module::WindowTitle],
             center: vec![Module::Clock],
-            end: vec![Module::Status],
+            end: vec![Module::Tray, Module::Status],
             clock: Clock::default(),
         }
     }
@@ -105,6 +106,8 @@ pub enum Module {
     Clock,
     /// Network, Bluetooth, volume and battery.
     Status,
+    /// Icons of the applications that offer one (StatusNotifierItem).
+    Tray,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +180,32 @@ impl Default for Osd {
             timeout_ms: 1500,
         }
     }
+}
+
+/// Things the session is asked to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    /// Run through `sh -c` to lock the screen.
+    #[serde(deserialize_with = "command_line")]
+    pub lock_command: String,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            // A stand-in until halfling has a lock screen.
+            lock_command: "swaylock -f -c 1b1a22".into(),
+        }
+    }
+}
+
+fn command_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let command = String::deserialize(deserializer)?;
+    if command.trim().is_empty() || command.contains('\0') {
+        return Err(D::Error::custom("the command is empty"));
+    }
+    Ok(command)
 }
 
 fn number_in<'de, D: Deserializer<'de>>(

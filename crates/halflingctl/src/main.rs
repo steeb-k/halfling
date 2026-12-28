@@ -7,16 +7,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use halfling_config::{Loaded, Paths};
+use halfling_config::{Loaded, Paths, edit};
 use halfling_ipc::state::{NetworkKind, Status};
 use halfling_ipc::{
-    BarAction, BrightnessAction, ClientError, ProfileAction, Request, Response, VolumeAction,
+    BarAction, BrightnessAction, ClientError, Page, ProfileAction, QuickSettingsAction, Request,
+    Response, VolumeAction,
 };
 
-/// Exit code when there is no shell to talk to.
-const NOT_RUNNING: u8 = 2;
-/// Exit code when what was asked for is missing on this machine.
+/// Exit codes: 0 done, 1 failed, 2 usage (clap's own), then these.
+/// What was asked for is missing on this machine.
 const UNAVAILABLE: u8 = 3;
+/// There is no shell to talk to.
+const NOT_RUNNING: u8 = 4;
 
 #[derive(Parser)]
 #[command(version, about = "Control the halfling desktop shell")]
@@ -52,7 +54,12 @@ enum Command {
     /// Read or change the power profile.
     #[command(subcommand)]
     PowerProfile(ProfileCommand),
-    /// Inspect the config files; works without the shell.
+    /// Open or close the quick settings panel.
+    #[command(subcommand)]
+    QuickSettings(PanelCommand),
+    /// Lock the screen, with `session.lock_command`.
+    Lock,
+    /// Inspect and change the config files; works without the shell.
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Manage niri's config files; works without the shell.
@@ -107,6 +114,26 @@ enum ProfileCommand {
 }
 
 #[derive(Subcommand)]
+enum PanelCommand {
+    /// Open it, or close it if it is open.
+    Toggle,
+    /// Open it.
+    Show {
+        /// Open with this part of it showing.
+        #[arg(long)]
+        page: Option<PageName>,
+    },
+    /// Close it.
+    Hide,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PageName {
+    /// The power menu.
+    Power,
+}
+
+#[derive(Subcommand)]
 enum ConfigCommand {
     /// Print the effective merged config.
     Show,
@@ -114,6 +141,16 @@ enum ConfigCommand {
     Check,
     /// Print where the layers come from.
     Path,
+    /// Set one key in the user file, keeping its comments and layout.
+    Set {
+        /// A dotted TOML key, such as appearance.color_scheme.
+        key: String,
+        /// A TOML value, or plain text.
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Remove one key from the user file.
+    Unset { key: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -139,6 +176,16 @@ fn main() -> ExitCode {
             },
         },
         Command::Quit => Request::Quit,
+        Command::Lock => Request::Lock,
+        Command::QuickSettings(command) => Request::QuickSettings {
+            action: match command {
+                PanelCommand::Toggle => QuickSettingsAction::Toggle,
+                PanelCommand::Show { page } => QuickSettingsAction::Show {
+                    page: page.map(|PageName::Power| Page::Power),
+                },
+                PanelCommand::Hide => QuickSettingsAction::Hide,
+            },
+        },
         Command::Status => Request::Status,
         Command::Volume(command) => Request::Volume {
             action: match command {
@@ -186,11 +233,7 @@ fn send(request: &Request, json: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let code = match response {
-        Response::Error { .. } => ExitCode::FAILURE,
-        Response::Unavailable { .. } => ExitCode::from(UNAVAILABLE),
-        _ => ExitCode::SUCCESS,
-    };
+    let code = ExitCode::from(exit_code(&response));
     // Setting a profile by name has nothing new to say.
     let quiet = matches!(
         request,
@@ -214,6 +257,14 @@ fn send(request: &Request, json: bool) -> ExitCode {
         }
     }
     code
+}
+
+fn exit_code(response: &Response) -> u8 {
+    match response {
+        Response::Error { .. } => 1,
+        Response::Unavailable { .. } => UNAVAILABLE,
+        _ => 0,
+    }
 }
 
 /// `status` for people; `--json` has every field.
@@ -309,6 +360,8 @@ fn describe(status: &Status) -> String {
 fn config(command: ConfigCommand) -> ExitCode {
     let paths = Paths::from_env();
     match command {
+        ConfigCommand::Set { key, value } => edited(edit::set(&paths, &key, &value)),
+        ConfigCommand::Unset { key } => edited(edit::unset(&paths, &key)),
         ConfigCommand::Path => {
             let describe = |path: Option<PathBuf>| match path {
                 Some(path) if path.exists() => path.display().to_string(),
@@ -337,6 +390,17 @@ fn config(command: ConfigCommand) -> ExitCode {
     }
 }
 
+/// A refused or failed change leaves the file as it was.
+fn edited(result: Result<edit::Change, edit::EditError>) -> ExitCode {
+    match result {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("halflingctl: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Prints problems to stderr. Fails if any file was rejected.
 pub(crate) fn report(loaded: &Loaded) -> ExitCode {
     for warning in &loaded.warnings {
@@ -355,6 +419,35 @@ pub(crate) fn report(loaded: &Loaded) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_outcome_has_its_exit_code() {
+        let message = String::new;
+        assert_eq!(exit_code(&Response::Ok), 0);
+        assert_eq!(exit_code(&Response::Error { message: message() }), 1);
+        assert_eq!(exit_code(&Response::Unavailable { message: message() }), 3);
+        assert_eq!(NOT_RUNNING, 4);
+        // Usage errors are clap's.
+        let usage = Cli::try_parse_from(["halflingctl", "nonsense"])
+            .err()
+            .unwrap();
+        assert_eq!(usage.exit_code(), 2);
+    }
+
+    #[test]
+    fn the_commands_parse() {
+        for line in [
+            "halflingctl lock",
+            "halflingctl quick-settings toggle",
+            "halflingctl quick-settings show --page power",
+            "halflingctl quick-settings hide",
+            "halflingctl config set appearance.color_scheme dark",
+            "halflingctl config set niri.layout.gaps -1",
+            "halflingctl config unset appearance.color_scheme",
+        ] {
+            Cli::try_parse_from(line.split(' ')).unwrap_or_else(|error| panic!("{line}: {error}"));
+        }
+    }
 
     #[test]
     fn status_says_what_is_missing() {

@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use halfling_config::{Loaded, Paths};
 
 pub use install::{
-    Entry, Outcome, Report, Request, Validation, entry_owner, generate, user_skipped,
-    validate_with_niri,
+    Entry, Outcome, Report, Request, VALIDATE_PATIENCE, Validation, entry_owner, generate,
+    user_skipped, validate_with_niri,
 };
 pub use render::{ENTRY, Files, MARKER, RenderError, USER, render};
 pub use state::{OutputState, Snapshot, Workspace};
@@ -62,6 +62,30 @@ impl Niri {
     /// `on_change` returns false.
     pub fn watch(&self, on_change: impl FnMut(Snapshot) -> bool + Send + 'static) {
         watch::spawn(self.socket.clone(), on_change);
+    }
+
+    /// Has niri run `command` through `sh -c`, so that it outlives halfling.
+    /// Does not block. False if there is no niri to ask.
+    pub fn spawn_sh(&self, command: &str) -> bool {
+        watch::send_action(
+            self.socket.clone(),
+            niri_ipc::Action::SpawnSh {
+                command: command.to_owned(),
+            },
+        );
+        self.socket.is_some()
+    }
+
+    /// Ends the session, without niri asking again. Does not block. False if
+    /// there is no niri to ask.
+    pub fn quit(&self) -> bool {
+        watch::send_action(
+            self.socket.clone(),
+            niri_ipc::Action::Quit {
+                skip_confirmation: true,
+            },
+        );
+        self.socket.is_some()
     }
 
     /// Focuses the workspace with this [`Workspace::id`]. Does not block.

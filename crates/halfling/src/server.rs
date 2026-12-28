@@ -8,15 +8,13 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use halfling_ipc::{Request, Response, read_line, write_message};
+use halfling_ipc::{Request, Response, read_line, server_patience, write_message};
 use relm4::Sender;
 
 use crate::app::Msg;
 
 /// Idle connections are closed after this long.
 const IDLE: Duration = Duration::from_secs(10);
-/// How long the main loop has to answer; less than the client's patience.
-const ANSWER: Duration = Duration::from_secs(4);
 
 /// Removes the socket when dropped.
 pub struct Server {
@@ -100,8 +98,9 @@ fn serve(stream: &UnixStream, input: &Sender<Msg>) -> io::Result<()> {
 
 fn ask(input: &Sender<Msg>, request: Request) -> Response {
     let (reply, answer) = mpsc::channel();
+    let patience = server_patience(&request);
     let response = match input.send(Msg::Ipc(request, reply)) {
-        Ok(()) => answer.recv_timeout(ANSWER).ok(),
+        Ok(()) => answer.recv_timeout(patience).ok(),
         Err(_) => None,
     };
     response.unwrap_or_else(|| Response::Error {

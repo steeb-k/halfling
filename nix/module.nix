@@ -41,6 +41,9 @@ in
     ];
     environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 
+    # Where the color scheme is written for other programs to follow.
+    programs.dconf.enable = lib.mkDefault true;
+
     # "halfling" in display managers: generates niri's config, then starts niri.
     services.displayManager.sessionPackages = [ cfg.package ];
 

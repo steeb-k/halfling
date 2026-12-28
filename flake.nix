@@ -76,6 +76,7 @@
           (with pkgs; [
             gtk4
             gtk4-layer-shell
+            gsettings-desktop-schemas
             ibm-plex
             json-glib
             libadwaita

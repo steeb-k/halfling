@@ -2,6 +2,7 @@
 
 mod clock;
 pub mod status;
+pub mod tray;
 mod window_title;
 mod workspaces;
 
@@ -11,7 +12,7 @@ use gtk::gdk;
 use gtk::prelude::*;
 use halfling_config::{Bar, Module, Position};
 use halfling_niri::{Niri, OutputState};
-use halfling_services::{audio, battery, bluetooth, network};
+use halfling_services::{audio, battery, bluetooth, brightness, network, power_profile};
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::app::Msg;
@@ -26,6 +27,8 @@ pub enum Topic {
     Network,
     Bluetooth,
     Battery,
+    PowerProfile,
+    Brightness,
 }
 
 /// New state of one topic.
@@ -37,6 +40,8 @@ pub enum Update {
     Network(network::State),
     Bluetooth(bluetooth::State),
     Battery(battery::State),
+    PowerProfile(power_profile::State),
+    Brightness(brightness::State),
 }
 
 impl Update {
@@ -47,6 +52,8 @@ impl Update {
             Self::Network(_) => Topic::Network,
             Self::Bluetooth(_) => Topic::Bluetooth,
             Self::Battery(_) => Topic::Battery,
+            Self::PowerProfile(_) => Topic::PowerProfile,
+            Self::Brightness(_) => Topic::Brightness,
         }
     }
 }
@@ -97,6 +104,7 @@ fn create(module: Module, context: &Context) -> Option<Box<dyn BarModule>> {
         Module::WindowTitle => Box::new(window_title::WindowTitle::new()),
         Module::Clock => Box::new(clock::Clock::new(context)),
         Module::Status => Box::new(status::Status::new(context)),
+        Module::Tray => Box::new(tray::Tray::new(context)),
     })
 }
 

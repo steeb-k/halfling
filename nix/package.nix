@@ -8,6 +8,7 @@
   gtk4,
   gtk4-layer-shell,
   libadwaita,
+  gsettings-desktop-schemas,
   networkmanager,
   niri,
   astalPkgs,
@@ -44,9 +45,12 @@ rustPlatform.buildRustPackage {
     astalPkgs.battery
     astalPkgs.bluetooth
     astalPkgs.network
+    astalPkgs.tray
     astalPkgs.wireplumber
     # libnm, which the network bindings link directly.
     networkmanager
+    # org.gnome.desktop.interface, for the desktop-wide color scheme.
+    gsettings-desktop-schemas
   ];
 
   # The tests check the generated config with the real niri.

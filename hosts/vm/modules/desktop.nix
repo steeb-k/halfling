@@ -82,10 +82,14 @@ in
 
   environment.systemPackages = with pkgs; [
     adwaita-icon-theme
+    # `dconf read`, to see the color scheme halfling sets.
+    dconf
     fuzzel
     kitty
     libnotify
     nautilus
+    # A tray application to test with: `nm-applet --indicator`.
+    networkmanagerapplet
     swaylock
     wdisplays
     wl-clipboard

@@ -32,7 +32,7 @@ pub enum Validation {
 }
 
 /// Far longer than `niri validate` takes; a hung one must not hang halfling.
-const VALIDATE_PATIENCE: Duration = Duration::from_secs(5);
+pub const VALIDATE_PATIENCE: Duration = Duration::from_secs(5);
 
 /// `niri validate -c <config>`, with whatever `niri` is on `PATH`.
 pub fn validate_with_niri(config: &Path) -> Validation {

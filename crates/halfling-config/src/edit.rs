@@ -1,0 +1,617 @@
+//! Changing one value in the user file, for `halflingctl config set` and the
+//! shell's own switches. Comments, order and everything else in the file stay
+//! as they are, a change that would make the file invalid is refused, and the
+//! file is replaced in one step so that a reader never sees half of it.
+//!
+//! Nothing here locks the file: of two writers at the same moment, the last
+//! one wins.
+
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use toml_edit::{DocumentMut, InlineTable, Item, Key, Table, TableLike, Value};
+
+use crate::{Loaded, Paths, load_layers};
+
+/// Why nothing was written.
+#[derive(Debug)]
+pub enum EditError {
+    /// Neither `XDG_CONFIG_HOME` nor `HOME` says where the user file is.
+    NoUserFile,
+    /// The key path cannot be used.
+    Key(String),
+    /// The file, as it is or as it would become, is not acceptable.
+    Invalid(String),
+    Io(PathBuf, io::Error),
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoUserFile => f.write_str("neither XDG_CONFIG_HOME nor HOME is set"),
+            Self::Key(message) | Self::Invalid(message) => f.write_str(message),
+            Self::Io(path, error) => write!(f, "{}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+/// Whether the file was rewritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Written,
+    /// It already said so.
+    Unchanged,
+}
+
+/// Sets `key` (a dotted TOML key, such as `appearance.color_scheme` or
+/// `niri.binds."Mod+Y".action`) in the user file, creating the file if need be.
+///
+/// `value` is read as a TOML value where that gives an acceptable file
+/// (`40`, `true`, `["clock"]`), and otherwise as a plain string (`dark`).
+pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Change, EditError> {
+    let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
+    let path = key_path(key)?;
+    let old = read(file)?;
+    let document = parse(file, &old)?;
+    let before = check(paths, file, &old);
+
+    let typed = value.parse::<Value>().ok().map(|mut value| {
+        value.decor_mut().clear();
+        value
+    });
+    // Quotes say that a string is meant, and are not part of it.
+    let quoted = value.starts_with(['"', '\'']);
+    let plain = (typed.is_none() || !quoted).then(|| Value::from(value));
+
+    let mut refusal = None;
+    for candidate in typed.into_iter().chain(plain) {
+        let mut document = document.clone();
+        set_in(document.as_table_mut(), false, &path, candidate)
+            .map_err(|problem| EditError::Key(format!("`{key}`: {problem}")))?;
+        let new = document.to_string();
+        match accept(paths, file, &new, &before) {
+            Ok(()) => return write(file, &old, &new),
+            // The first reason is about the value as it was most likely meant.
+            Err(problem) => {
+                refusal.get_or_insert(problem);
+            }
+        }
+    }
+    Err(EditError::Invalid(refusal.unwrap_or_else(|| {
+        format!("`{value}` is not a usable value")
+    })))
+}
+
+/// Removes `key` from the user file. A key that is not there is not an error.
+pub fn unset(paths: &Paths, key: &str) -> Result<Change, EditError> {
+    let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
+    let path = key_path(key)?;
+    let old = read(file)?;
+    let mut document = parse(file, &old)?;
+    let before = check(paths, file, &old);
+
+    let Some(orphaned) = unset_in(document.as_table_mut(), &path) else {
+        return Ok(Change::Unchanged);
+    };
+    if let Some(comment) = orphaned {
+        let trailing = document.trailing().as_str().unwrap_or_default().to_owned();
+        document.set_trailing(comment + &trailing);
+    }
+    let new = document.to_string();
+    accept(paths, file, &new, &before).map_err(EditError::Invalid)?;
+    write(file, &old, &new)
+}
+
+fn key_path(key: &str) -> Result<Vec<Key>, EditError> {
+    Key::parse(key).map_err(|_| {
+        EditError::Key(format!(
+            "`{key}` is not a key path; quote parts with other characters, as in \
+             niri.binds.\"Mod+Y\".action"
+        ))
+    })
+}
+
+/// The file's text, empty if there is none.
+fn read(file: &Path) -> Result<String, EditError> {
+    match fs::read_to_string(file) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(EditError::Io(file.to_owned(), error)),
+    }
+}
+
+fn parse(file: &Path, text: &str) -> Result<DocumentMut, EditError> {
+    text.parse().map_err(|error| {
+        EditError::Invalid(format!(
+            "{} has a syntax error, which has to be fixed first: {error}",
+            file.display()
+        ))
+    })
+}
+
+/// What halfling would make of the system file and this text as the user file.
+fn check(paths: &Paths, file: &Path, text: &str) -> Loaded {
+    let system = match fs::read_to_string(&paths.system) {
+        Ok(text) => Some((paths.system.clone(), Ok(text))),
+        // Missing or unreadable, it takes no part in what the user file means.
+        Err(_) => None,
+    };
+    load_layers(
+        system
+            .into_iter()
+            .chain([(file.to_owned(), Ok(text.to_owned()))]),
+    )
+}
+
+/// Refuses a new text that halfling would reject, or that gained a key it does
+/// not know (a typing mistake, most likely).
+fn accept(paths: &Paths, file: &Path, new: &str, before: &Loaded) -> Result<(), String> {
+    let after = check(paths, file, new);
+    if let Some(error) = after.errors.iter().find(|error| error.file == file) {
+        return Err(error.to_string());
+    }
+    if let Some(warning) = after
+        .warnings
+        .iter()
+        .find(|warning| warning.file == file && !before.warnings.contains(warning))
+    {
+        return Err(format!("unknown key `{}`", warning.key));
+    }
+    Ok(())
+}
+
+fn set_in(
+    table: &mut dyn TableLike,
+    inline: bool,
+    path: &[Key],
+    mut value: Value,
+) -> Result<(), &'static str> {
+    let Some((key, rest)) = path.split_first() else {
+        return Err("the key is empty");
+    };
+    let name = key.get();
+    if rest.is_empty() {
+        match table.get_mut(name) {
+            Some(Item::Value(old)) => {
+                // Keeps a comment at the end of the line.
+                *value.decor_mut() = old.decor().clone();
+                *old = value;
+            }
+            Some(Item::None) | None => {
+                table.insert(name, Item::Value(value));
+            }
+            Some(_) => return Err("this is a table; set one of the keys in it"),
+        }
+        return Ok(());
+    }
+    if !table.contains_key(name) {
+        let child = if inline {
+            Item::Value(Value::InlineTable(InlineTable::new()))
+        } else {
+            let mut child = Table::new();
+            // No header of its own unless it gets values.
+            child.set_implicit(true);
+            Item::Table(child)
+        };
+        table.insert(name, child);
+    }
+    let item = table.get_mut(name).ok_or("the key is missing")?;
+    let inline = item.is_inline_table();
+    let child = item
+        .as_table_like_mut()
+        .ok_or("part of the key path is not a table")?;
+    set_in(child, inline, rest, value)
+}
+
+/// `None` if the key was not there. Otherwise, comments that stood on their own
+/// above it and found no new place.
+fn unset_in(table: &mut Table, path: &[Key]) -> Option<Option<String>> {
+    let (key, rest) = path.split_first()?;
+    let name = key.get();
+    if !rest.is_empty() {
+        return match table.get_mut(name)? {
+            Item::Table(child) => unset_in(child, rest),
+            item => remove_inline(item.as_table_like_mut()?, rest).then_some(None),
+        };
+    }
+    if !table.contains_key(name) {
+        return None;
+    }
+
+    // A comment directly above the key is about it and goes with it. One set
+    // off by an empty line (a file's heading, say) is not, and stays.
+    let prefix = table
+        .key(name)
+        .and_then(|key| key.leaf_decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .unwrap_or_default();
+    let detached = prefix
+        .rfind("\n\n")
+        .map(|at| prefix[..at + 2].to_owned())
+        .filter(|detached| detached.contains('#'));
+
+    let next = table
+        .iter()
+        .skip_while(|(other, _)| *other != name)
+        .nth(1)
+        .map(|(next, _)| next.to_owned());
+    table.remove(name);
+
+    // Whatever now follows takes the comment over.
+    Some(detached.filter(|detached| !next.is_some_and(|next| prepend(table, &next, detached))))
+}
+
+/// Puts `comment` in front of the entry called `name`.
+fn prepend(table: &mut Table, name: &str, comment: &str) -> bool {
+    let joined = |decor: &toml_edit::Decor, otherwise: &str| {
+        let old = decor.prefix().and_then(|prefix| prefix.as_str());
+        format!("{comment}{}", old.unwrap_or(otherwise))
+    };
+    if table.get(name).is_some_and(Item::is_value) {
+        return table.key_mut(name).is_some_and(|mut key| {
+            let prefix = joined(key.leaf_decor(), "");
+            key.leaf_decor_mut().set_prefix(prefix);
+            true
+        });
+    }
+    match table.get_mut(name) {
+        // `a.b = 1` lines: the comment goes before the first of them.
+        Some(Item::Table(child)) if child.is_dotted() => {
+            let first = child.iter().next().map(|(first, _)| first.to_owned());
+            first.is_some_and(|first| prepend(child, &first, comment))
+        }
+        Some(Item::Table(child)) if !child.is_implicit() => {
+            let prefix = joined(child.decor(), "\n");
+            child.decor_mut().set_prefix(prefix);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn remove_inline(table: &mut dyn TableLike, path: &[Key]) -> bool {
+    let Some((key, rest)) = path.split_first() else {
+        return false;
+    };
+    if rest.is_empty() {
+        return table.remove(key.get()).is_some();
+    }
+    table
+        .get_mut(key.get())
+        .and_then(Item::as_table_like_mut)
+        .is_some_and(|child| remove_inline(child, rest))
+}
+
+/// The file that writing to `path` should replace: where its symlinks lead, so
+/// that a linked config (kept with other dotfiles, say) stays a link.
+fn resolve(path: &Path) -> PathBuf {
+    let mut path = path.to_owned();
+    // As the kernel does, give up on long or circular chains.
+    for _ in 0..40 {
+        let Ok(target) = fs::read_link(&path) else {
+            break;
+        };
+        path = match path.parent() {
+            Some(parent) => parent.join(target),
+            None => target,
+        };
+    }
+    path
+}
+
+fn write(file: &Path, old: &str, new: &str) -> Result<Change, EditError> {
+    if old == new {
+        return Ok(Change::Unchanged);
+    }
+    let target = resolve(file);
+    replace(&target, new).map_err(|error| EditError::Io(target, error))?;
+    Ok(Change::Written)
+}
+
+/// Writes a temporary file beside `target` and renames it over.
+fn replace(target: &Path, text: &str) -> io::Result<()> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::other("there is no directory to write into"))?;
+    fs::create_dir_all(parent)?;
+    let temporary = parent.join(format!(
+        ".config.toml.{}.{}.tmp",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut file = fs::File::create_new(&temporary)?;
+        if let Ok(metadata) = fs::metadata(target) {
+            file.set_permissions(metadata.permissions())?;
+        }
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, target)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+    use crate::{ColorScheme, Module};
+
+    /// A user file and a system file in a fresh directory.
+    struct Scratch {
+        dir: PathBuf,
+        paths: Paths,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("halfling-edit-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let paths = Paths {
+                system: dir.join("system.toml"),
+                user: Some(dir.join("user/halfling/config.toml")),
+                style: None,
+                niri: None,
+                state: None,
+            };
+            Self { dir, paths }
+        }
+
+        fn user(&self) -> &Path {
+            self.paths.user.as_deref().unwrap()
+        }
+
+        fn write(&self, text: &str) {
+            fs::create_dir_all(self.user().parent().unwrap()).unwrap();
+            fs::write(self.user(), text).unwrap();
+        }
+
+        fn text(&self) -> String {
+            fs::read_to_string(self.user()).unwrap()
+        }
+
+        fn loaded(&self) -> Loaded {
+            let loaded = crate::load(&self.paths);
+            assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+            loaded
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const COMMENTED: &str = "\
+# My settings.
+
+[bar]
+# Thicker than usual.
+size = 40   # pixels
+position = \"left\"
+
+# What it looks like.
+[appearance]
+font = \"IBM Plex Sans\"
+";
+
+    #[test]
+    fn a_new_key_leaves_everything_else_alone() {
+        let scratch = Scratch::new("add");
+        scratch.write(COMMENTED);
+        assert_eq!(
+            set(&scratch.paths, "appearance.color_scheme", "dark").unwrap(),
+            Change::Written
+        );
+        assert_eq!(
+            scratch.text(),
+            format!("{COMMENTED}color_scheme = \"dark\"\n")
+        );
+        assert_eq!(
+            scratch.loaded().config.appearance.color_scheme,
+            ColorScheme::Dark
+        );
+    }
+
+    #[test]
+    fn changing_a_value_keeps_its_comments_and_place() {
+        let scratch = Scratch::new("change");
+        scratch.write(COMMENTED);
+        set(&scratch.paths, "bar.size", "48").unwrap();
+        assert_eq!(scratch.text(), COMMENTED.replace("40", "48"));
+        assert_eq!(
+            set(&scratch.paths, "bar.size", "48").unwrap(),
+            Change::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_file_is_created_from_nothing() {
+        let scratch = Scratch::new("create");
+        set(&scratch.paths, "appearance.color_scheme", "light").unwrap();
+        assert_eq!(scratch.text(), "[appearance]\ncolor_scheme = \"light\"\n");
+        assert_eq!(
+            unset(&scratch.paths, "bar.size").unwrap(),
+            Change::Unchanged
+        );
+    }
+
+    #[test]
+    fn values_are_read_as_toml_or_as_text() {
+        let scratch = Scratch::new("values");
+        for (key, value) in [
+            ("osd.enabled", "false"),
+            ("osd.timeout_ms", "3000"),
+            ("bar.end", "[\"clock\"]"),
+            ("bar.clock.format", "%H:%M"),
+            ("appearance.font", "true"),
+            ("session.lock_command", "\"swaylock -f\""),
+            ("niri.outputs.\"DP-1\".transform", "90"),
+            ("niri.binds.\"Mod+Y\".action", "close-window"),
+        ] {
+            set(&scratch.paths, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+        }
+        let config = scratch.loaded().config;
+        assert!(!config.osd.enabled);
+        assert_eq!(config.osd.timeout_ms, 3000);
+        assert_eq!(config.bar.end, [Module::Clock]);
+        assert_eq!(config.bar.clock.format, "%H:%M");
+        assert_eq!(config.appearance.font, "true");
+        assert_eq!(config.session.lock_command, "swaylock -f");
+        assert_eq!(config.niri.binds["Mod+Y"].action, "close-window");
+    }
+
+    #[test]
+    fn tables_are_added_without_disturbing_the_others() {
+        let scratch = Scratch::new("tables");
+        scratch
+            .write("[bar.clock]\nformat = \"%H\"\n\n# the popup\n[osd]\nenabled = true\n# end\n");
+        set(&scratch.paths, "bar.size", "40").unwrap();
+        set(&scratch.paths, "audio.step", "2").unwrap();
+        let text = scratch.text();
+        assert!(
+            text.contains("# the popup\n[osd]\nenabled = true\n"),
+            "{text}"
+        );
+        assert!(text.contains("# end\n"), "{text}");
+        let config = scratch.loaded().config;
+        assert_eq!((config.bar.size, config.audio.step), (40, 2));
+        assert_eq!(config.bar.clock.format, "%H");
+    }
+
+    #[test]
+    fn inline_tables_stay_inline() {
+        let scratch = Scratch::new("inline");
+        scratch.write("bar = { size = 40, clock = { format = \"%H\" } } # all of it\n");
+        set(&scratch.paths, "bar.clock.format", "%M").unwrap();
+        set(&scratch.paths, "bar.enabled", "false").unwrap();
+        let text = scratch.text();
+        assert!(text.starts_with("bar = {"), "{text}");
+        assert!(text.ends_with("# all of it\n"), "{text}");
+        assert_eq!(scratch.loaded().config.bar.clock.format, "%M");
+        unset(&scratch.paths, "bar.clock.format").unwrap();
+        assert_eq!(
+            scratch.loaded().config.bar.clock,
+            crate::Config::default().bar.clock
+        );
+    }
+
+    #[test]
+    fn invalid_values_and_keys_change_nothing() {
+        let scratch = Scratch::new("refuse");
+        scratch.write(COMMENTED);
+        for (key, value) in [
+            ("appearance.color_scheme", "mauve"),
+            ("bar.size", "1000"),
+            ("bar.size", "big"),
+            ("session.lock_command", "\"\""),
+            // Not a key halfling knows.
+            ("bar.siez", "40"),
+            // Tables and values do not stand in for each other.
+            ("bar", "1"),
+            ("bar.size.deeper", "1"),
+            ("niri.binds.Mod+Y.action", "quit"),
+            ("", "1"),
+        ] {
+            assert!(set(&scratch.paths, key, value).is_err(), "{key} = {value}");
+            assert_eq!(scratch.text(), COMMENTED, "{key} = {value}");
+        }
+        let error = set(&scratch.paths, "bar.size", "1000").unwrap_err();
+        assert!(error.to_string().contains("out of range"), "{error}");
+    }
+
+    #[test]
+    fn nothing_is_created_for_a_refused_value() {
+        let scratch = Scratch::new("refuse-new");
+        assert!(set(&scratch.paths, "bar.size", "1").is_err());
+        assert!(!scratch.user().exists());
+    }
+
+    #[test]
+    fn the_system_file_counts_toward_validity() {
+        let scratch = Scratch::new("system");
+        fs::write(&scratch.paths.system, "[bar]\nposition = { top = {} }\n").unwrap();
+        assert!(set(&scratch.paths, "bar.position.left", "{}").is_err());
+        set(&scratch.paths, "bar.position", "left").unwrap();
+    }
+
+    #[test]
+    fn a_broken_file_is_left_for_its_owner() {
+        let scratch = Scratch::new("broken");
+        scratch.write("[bar\nsize = 3");
+        let error = set(&scratch.paths, "bar.size", "40").unwrap_err();
+        assert!(error.to_string().contains("syntax error"), "{error}");
+        assert_eq!(scratch.text(), "[bar\nsize = 3");
+
+        // A bad value elsewhere refuses the change, but can itself be fixed.
+        scratch.write("[bar]\nsize = 4\n");
+        assert!(set(&scratch.paths, "osd.enabled", "false").is_err());
+        set(&scratch.paths, "bar.size", "40").unwrap();
+        assert_eq!(scratch.text(), "[bar]\nsize = 40\n");
+    }
+
+    #[test]
+    fn unsetting_takes_the_keys_own_comment_only() {
+        let scratch = Scratch::new("unset");
+        scratch.write(COMMENTED);
+        unset(&scratch.paths, "bar.size").unwrap();
+        assert_eq!(
+            scratch.text(),
+            COMMENTED.replace("# Thicker than usual.\nsize = 40   # pixels\n", "")
+        );
+
+        scratch.write("# Heading.\n\nosd = { enabled = false }\n# About audio.\n\n[audio]\n");
+        unset(&scratch.paths, "osd").unwrap();
+        assert!(
+            scratch.text().contains("# Heading.\n"),
+            "{}",
+            scratch.text()
+        );
+        assert!(scratch.text().contains("# About audio.\n\n[audio]\n"));
+
+        scratch.write("# Heading.\n\na = 1\n# Own.\nbar.size = 40\n");
+        unset(&scratch.paths, "a").unwrap();
+        assert_eq!(scratch.text(), "# Heading.\n\n# Own.\nbar.size = 40\n");
+    }
+
+    #[test]
+    fn the_file_is_replaced_and_keeps_its_mode_and_link() {
+        let scratch = Scratch::new("atomic");
+        let real = scratch.dir.join("dotfiles/halfling.toml");
+        fs::create_dir_all(real.parent().unwrap()).unwrap();
+        fs::write(&real, "[bar]\nsize = 40\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::create_dir_all(scratch.user().parent().unwrap()).unwrap();
+        symlink(&real, scratch.user()).unwrap();
+
+        // A reader that opened the old file still sees all of it.
+        let mut held = fs::File::open(&real).unwrap();
+        set(&scratch.paths, "bar.size", "41").unwrap();
+        let mut old = String::new();
+        io::Read::read_to_string(&mut held, &mut old).unwrap();
+        assert_eq!(old, "[bar]\nsize = 40\n");
+
+        assert!(fs::symlink_metadata(scratch.user()).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "[bar]\nsize = 41\n");
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let beside: Vec<_> = fs::read_dir(real.parent().unwrap()).unwrap().collect();
+        assert_eq!(beside.len(), 1, "no temporary file is left");
+    }
+}

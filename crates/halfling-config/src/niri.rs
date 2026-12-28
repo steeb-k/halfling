@@ -646,12 +646,23 @@ fn default_binds() -> BTreeMap<String, Bind> {
     add("Mod+Space", "spawn", &spawn("fuzzel"), |bind| {
         bind.title = Some("Application Launcher".into());
     });
+    add("Mod+Alt+L", "spawn", &spawn("halflingctl lock"), |bind| {
+        bind.title = Some("Lock Screen".into());
+    });
     add(
-        "Mod+Alt+L",
+        "Mod+S",
         "spawn",
-        &spawn("swaylock -f -c 1b1a22"),
+        &spawn("halflingctl quick-settings toggle"),
         |bind| {
-            bind.title = Some("Lock Screen".into());
+            bind.title = Some("Quick Settings".into());
+        },
+    );
+    add(
+        "Mod+X",
+        "spawn",
+        &spawn("halflingctl quick-settings show --page power"),
+        |bind| {
+            bind.title = Some("Power Menu".into());
         },
     );
     add("Mod+E", "spawn", &spawn("nautilus"), |bind| {

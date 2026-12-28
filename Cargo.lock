@@ -186,6 +186,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "astal-tray"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f9fa605c158b285b32ec31de55c9fd6ea0258ca57d1da59f313a21a6a327889"
+dependencies = [
+ "astal-tray-sys",
+ "gdk-pixbuf",
+ "gio",
+ "glib",
+]
+
+[[package]]
+name = "astal-tray-sys"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4005be71aa8df20ca5fe4cfd3c369000ed768161e66967fc4dcea8eb80629043"
+dependencies = [
+ "gdk-pixbuf-sys",
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps",
+]
+
+[[package]]
 name = "astal-wp"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -819,6 +845,7 @@ name = "halfling"
 version = "0.1.0"
 dependencies = [
  "astal-io",
+ "astal-tray",
  "astal4",
  "chrono",
  "env_logger",
@@ -845,6 +872,7 @@ dependencies = [
  "serde_ignored",
  "serde_path_to_error",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
 ]
 
 [[package]]
@@ -1744,6 +1772,7 @@ dependencies = [
  "indexmap",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.5",
 ]
 
