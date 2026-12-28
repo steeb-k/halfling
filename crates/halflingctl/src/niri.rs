@@ -7,7 +7,7 @@ use clap::Subcommand;
 use halfling_config::{Loaded, Paths};
 use halfling_niri::{
     ENTRY, Entry, Outcome, Report, Request, USER, Validation, apply, entry_owner, generate,
-    last_record, validate_with_niri,
+    last_record, user_skipped, validate_with_niri,
 };
 
 #[derive(Subcommand)]
@@ -70,8 +70,8 @@ fn describe(report: &Report, dry_run: bool) -> ExitCode {
         Outcome::UserError { changed, error } => {
             files(changed);
             eprintln!(
-                "error: user.kdl has an error, so niri cannot load its config until it is \
-                 fixed:\n{error}"
+                "error: user.kdl has an error, so it is left out until it is fixed; \
+                 halfling's own settings apply:\n{error}"
             );
         }
         Outcome::Failed { error, fallback } => {
@@ -136,6 +136,11 @@ fn status(paths: &Paths, loaded: &Loaded) -> ExitCode {
     // The record is from then; user.kdl may have changed since.
     if state == "managed" && owner == Entry::Ours {
         match validate_with_niri(&dir.join(ENTRY)) {
+            Validation::Valid if user_skipped(dir) => println!(
+                "now:       niri accepts the config, which leaves out user.kdl because of an \
+                 error\n           (once fixed, the running shell or `halflingctl niri generate` \
+                 includes it again)"
+            ),
             Validation::Valid => println!("now:       niri accepts the config"),
             Validation::Invalid(error) => {
                 println!("now:       niri rejects the config\n{}", indent(&error));
@@ -151,9 +156,10 @@ fn summary(outcome: &Outcome) -> (String, Option<&str>) {
     match outcome {
         Outcome::Installed { changed, .. } if changed.is_empty() => ("up to date".into(), None),
         Outcome::Installed { changed, .. } => (format!("wrote {}", changed.join(", ")), None),
-        Outcome::UserError { error, .. } => {
-            ("installed; user.kdl has an error".into(), Some(error))
-        }
+        Outcome::UserError { error, .. } => (
+            "installed without user.kdl, which has an error".into(),
+            Some(error),
+        ),
         Outcome::Failed {
             error,
             fallback: false,

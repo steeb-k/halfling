@@ -1,6 +1,7 @@
 //! The shell's root component: it owns the config and the service handles and
 //! keeps one bar per monitor.
 
+use std::path::PathBuf;
 use std::sync::mpsc;
 
 use gtk::prelude::*;
@@ -19,7 +20,7 @@ use crate::watch;
 #[derive(Debug)]
 pub enum Msg {
     Niri(Snapshot),
-    /// A config file or the stylesheet changed.
+    /// A config file, the stylesheet or `user.kdl` changed.
     FilesChanged,
     MonitorsChanged,
     /// A new monitor's connector name arrived.
@@ -42,9 +43,10 @@ pub struct Shell {
     server: Option<Server>,
     /// The problems last logged, so each is logged once.
     reported: Vec<String>,
-    /// The `[niri]` config that niri's files were last generated from, if that
-    /// worked. Anything else is tried again at the next change.
-    niri_applied: Option<NiriConfig>,
+    /// The `[niri]` config and `user.kdl` contents that niri's files were last
+    /// generated from, if that worked. Anything else is tried again at the next
+    /// change.
+    niri_applied: Option<(NiriConfig, Option<Vec<u8>>)>,
     /// The last generation's result, so each problem is logged once.
     niri_outcome: Option<Outcome>,
 }
@@ -110,6 +112,9 @@ impl SimpleComponent for Shell {
 
         let mut watched: Vec<_> = model.paths.files().cloned().collect();
         watched.extend(model.paths.style.clone());
+        // Not generated: a fixed user.kdl must be included again, and a broken
+        // one left out.
+        watched.extend(model.user_kdl());
         let watch_input = input.clone();
         if let Err(error) =
             watch::spawn(watched, move || watch_input.send(Msg::FilesChanged).is_ok())
@@ -188,17 +193,31 @@ impl Shell {
         }
     }
 
-    /// Brings niri's files in line with the config, if `[niri]` is new or
-    /// `force` asks for it regardless. Only files that differ are written, and
+    fn user_kdl(&self) -> Option<PathBuf> {
+        Some(self.paths.niri.as_ref()?.join(halfling_niri::USER))
+    }
+
+    /// Brings niri's files in line with the config, if `[niri]` or `user.kdl`
+    /// is new or `force` asks for it regardless. Only files that differ are written, and
     /// niri notices those itself.
     fn sync_niri(&mut self, loaded: &Loaded, force: bool) {
         let niri = &loaded.config.niri;
-        if !force && loaded.errors.is_empty() && self.niri_applied.as_ref() == Some(niri) {
+        // Read before generating: a later edit then differs and is picked up.
+        let user = self.user_kdl().and_then(|path| std::fs::read(path).ok());
+        let current = Some((niri.clone(), user));
+        if !force && loaded.errors.is_empty() && self.niri_applied == current {
             return;
         }
         let request = halfling_niri::Request::default();
         let outcome = halfling_niri::apply(loaded, &self.paths, "halfling", request).outcome;
-        let repeated = self.niri_outcome.as_ref() == Some(&outcome);
+        let repeated = match (&self.niri_outcome, &outcome) {
+            // The same error, whatever was written along with it.
+            (
+                Some(Outcome::UserError { error: old, .. }),
+                Outcome::UserError { error: new, .. },
+            ) => old == new,
+            (old, new) => old.as_ref() == Some(new),
+        };
         match &outcome {
             Outcome::Installed { changed, validated } if !changed.is_empty() => {
                 log::info!("niri config written: {}", changed.join(", "));
@@ -209,7 +228,7 @@ impl Shell {
             Outcome::Installed { .. } | Outcome::Disabled => {}
             _ if repeated => {}
             Outcome::UserError { error, .. } => log::error!(
-                "user.kdl has an error, so niri cannot load its config until it is fixed: {error}"
+                "user.kdl has an error, so niri's config leaves it out until it is fixed: {error}"
             ),
             Outcome::Failed { error, fallback } => {
                 let kept = if *fallback {
@@ -227,9 +246,7 @@ impl Shell {
             }
         }
         self.niri_applied = match &outcome {
-            Outcome::Installed { .. } | Outcome::UserError { .. } | Outcome::Disabled => {
-                Some(niri.clone())
-            }
+            Outcome::Installed { .. } | Outcome::UserError { .. } | Outcome::Disabled => current,
             _ => None,
         };
         self.niri_outcome = Some(outcome);

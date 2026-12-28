@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use halfling_config::{Loaded, Paths};
 
 pub use install::{
-    Entry, Outcome, Report, Request, Validation, entry_owner, generate, validate_with_niri,
+    Entry, Outcome, Report, Request, Validation, entry_owner, generate, user_skipped,
+    validate_with_niri,
 };
 pub use render::{ENTRY, Files, MARKER, RenderError, USER, render};
 pub use state::{OutputState, Snapshot, Workspace};

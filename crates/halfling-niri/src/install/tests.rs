@@ -307,14 +307,93 @@ fn a_fault_in_user_kdl_still_installs() {
         }
     };
     let report = dir.run(GAPS, Request::default(), &fussy);
-    let Outcome::UserError { error, changed } = &report.outcome else {
+    let Outcome::UserError {
+        error,
+        changed: written,
+    } = &report.outcome
+    else {
         panic!("{report:?}");
     };
-    assert!(changed.contains(&"halfling/layout.kdl".to_owned()));
+    assert!(written.contains(&"halfling/layout.kdl".to_owned()));
     // Reported against the real directory, not the staging one.
     assert_eq!(error, &format!("bad {}", dir.path(ENTRY).display()));
-    // The installed entry names user.kdl relatively, as niri will read it.
+    // niri would reject an entry that includes it, so it is left out.
+    assert_eq!(dir.read(ENTRY), render::entry(None));
+    assert_eq!(entry_owner(&dir.niri()), Entry::Ours);
+    assert!(user_skipped(&dir.niri()));
+    assert_eq!(dir.read(USER), "BROKEN\n");
+
+    // Again with nothing new: still reported, nothing written.
+    let before = dir.snapshot();
+    tick();
+    let report = dir.run(GAPS, Request::default(), &fussy);
+    assert!(
+        matches!(&report.outcome, Outcome::UserError { changed, .. } if changed.is_empty()),
+        "{report:?}"
+    );
+    assert_eq!(dir.snapshot(), before);
+
+    // Once niri accepts it, only the entry changes, and names it relatively.
+    assert_eq!(changed(&dir.generate(GAPS)), [ENTRY]);
     assert!(dir.read(ENTRY).contains("include \"user.kdl\""));
+    assert!(!user_skipped(&dir.niri()));
+}
+
+#[test]
+fn a_broken_user_kdl_does_not_excuse_halflings_own_errors() {
+    let dir = Dir::new("bothbroken");
+    dir.generate("");
+    dir.write(USER, "BROKEN\n");
+    let before = dir.snapshot();
+    let report = dir.run(GAPS, Request::default(), &reject);
+    assert!(
+        matches!(report.outcome, Outcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert_eq!(dir.snapshot(), before);
+}
+
+#[test]
+fn generators_take_turns() {
+    let dir = Dir::new("race");
+    let running = AtomicU32::new(0);
+    let slow = |_: &Path| {
+        assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0, "two at once");
+        std::thread::sleep(Duration::from_millis(50));
+        running.fetch_sub(1, Ordering::SeqCst);
+        Validation::Valid
+    };
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| dir.run(GAPS, Request::default(), &slow)))
+            .collect();
+        for run in runs {
+            changed(&run.join().unwrap());
+        }
+    });
+    assert!(dir.read("halfling/layout.kdl").contains("gaps 16"));
+    dir.assert_no_stage_left();
+}
+
+#[test]
+fn a_read_only_directory_is_an_error_and_stays_as_it_was() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Dir::new("readonly");
+    dir.generate("");
+    let before = dir.snapshot();
+    let mode = |mode| fs::set_permissions(dir.niri(), fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    // Root may write anyway.
+    let enforced = fs::write(dir.path("probe"), "").is_err();
+    let report = dir.generate(GAPS);
+    mode(0o755);
+    if enforced {
+        assert!(
+            matches!(report.outcome, Outcome::Failed { .. }),
+            "{report:?}"
+        );
+        assert_eq!(dir.snapshot(), before);
+    }
 }
 
 #[test]
@@ -532,6 +611,15 @@ mod niri {
         };
         assert!(error.contains("user.kdl"), "{error}");
         assert!(dir.read("halfling/layout.kdl").contains("gaps 16"));
+        // What is installed works, without the user's file.
+        assert_eq!(validate_with_niri(&dir.path(ENTRY)), Validation::Valid);
+        assert!(user_skipped(&dir.niri()));
+
+        dir.write(USER, "window-rule { opacity 0.9; }\n");
+        let report = real(&dir, &load(GAPS));
+        assert_eq!(changed(&report), [ENTRY]);
+        assert!(!user_skipped(&dir.niri()));
+        assert_eq!(validate_with_niri(&dir.path(ENTRY)), Validation::Valid);
     }
 
     /// The user's binds and outputs must win over halfling's.

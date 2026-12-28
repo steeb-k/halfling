@@ -46,7 +46,8 @@ pub fn render(niri: &Niri) -> Result<Files, RenderError> {
     ]))
 }
 
-/// `config.kdl`, including the user's file from `user` if at all.
+/// `config.kdl`, including the user's file from `user`. `None` leaves it out,
+/// for when it has an error: niri rejects the whole config over one bad include.
 ///
 /// Later settings override earlier ones, so `user.kdl` comes after halfling's
 /// files. Outputs are the exception: niri takes the *first* `output` block that
@@ -58,6 +59,11 @@ pub(crate) fn entry(user: Option<&str>) -> String {
     }
     if let Some(user) = user {
         let _ = writeln!(text, "include {}", quote(user));
+    } else {
+        text.push_str(
+            "// user.kdl is skipped because it has an error: see `halflingctl niri status`.\n\
+             // halfling includes it again once it is fixed.\n",
+        );
     }
     text.push_str("// After user.kdl: niri uses the first block that names an output.\n");
     text.push_str("include \"halfling/outputs.kdl\"\n");
@@ -389,6 +395,13 @@ pub(crate) mod tests {
         let at = |needle: &str| entry.find(needle).unwrap();
         assert!(at("halfling/misc.kdl") < at("\"user.kdl\""));
         assert!(at("\"user.kdl\"") < at("\"halfling/outputs.kdl\""));
+
+        // Without the user's file, everything else is still there.
+        let without = super::entry(None);
+        assert_eq!(parse(&without).nodes.len(), files.len() - 1);
+        assert!(without.starts_with(MARKER));
+        assert!(!without.contains("include \"user.kdl\""));
+        assert!(without.contains("// user.kdl is skipped"));
     }
 
     #[test]

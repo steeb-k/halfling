@@ -4,13 +4,15 @@
 //! - a `config.kdl` halfling did not write is never overwritten ([`Request::adopt`]
 //!   moves it aside first);
 //! - `user.kdl` is created if missing and otherwise never written;
-//! - nothing is installed unless niri accepts it.
+//! - nothing is installed unless niri accepts it. A `user.kdl` niri rejects is
+//!   left out of the entry, so that the rest still applies.
 
 use std::fs;
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use halfling_config::Loaded;
 use halfling_config::niri::Niri;
@@ -106,6 +108,11 @@ pub fn entry_owner(dir: &Path) -> Entry {
     }
 }
 
+/// Whether the installed entry leaves `user.kdl` out because of an error.
+pub fn user_skipped(dir: &Path) -> bool {
+    unchanged(&dir.join(ENTRY), &render::entry(None))
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Request {
     /// Move a foreign `config.kdl` aside and take over.
@@ -125,7 +132,7 @@ pub enum Outcome {
         changed: Vec<String>,
         validated: bool,
     },
-    /// Installed, but niri rejects the result because of `user.kdl`.
+    /// Installed without `user.kdl`, because niri rejects that file.
     UserError { changed: Vec<String>, error: String },
     /// halfling could not produce a config niri accepts, or could not write it.
     /// The existing files stay. `fallback` means there were none, and the
@@ -140,7 +147,7 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Whether niri's files reflect the config and niri can load them.
+    /// Whether niri's files reflect the config, `user.kdl` included.
     pub fn is_success(&self) -> bool {
         matches!(self, Self::Installed { .. } | Self::Disabled)
     }
@@ -168,6 +175,20 @@ pub fn generate(
     if !niri.manage && !request.ignore_manage {
         return report(Outcome::Disabled);
     }
+    // Held until the end: the shell and halflingctl may generate at once.
+    let _lock = if request.dry_run {
+        None
+    } else {
+        match lock(dir) {
+            Ok(lock) => lock,
+            Err(error) => {
+                return report(Outcome::Failed {
+                    error: format!("{}: {error}", dir.display()),
+                    fallback: false,
+                });
+            }
+        }
+    };
     let owner = entry_owner(dir);
     if owner == Entry::Foreign && !request.adopt {
         return report(Outcome::Unmanaged);
@@ -194,6 +215,7 @@ pub fn generate(
     // niri writes a config of its own when it starts without one, which would
     // then be foreign. Never leave a first session in that state.
     let fallback = owner == Entry::Missing
+        && entry_owner(dir) == Entry::Missing
         && *niri != Niri::default()
         && matches!(
             generator.run(&Niri::default()),
@@ -206,6 +228,33 @@ pub fn generate(
         error: failed,
         fallback,
     })
+}
+
+/// How long to wait for another generation, which takes well under a second.
+const LOCK_PATIENCE: Duration = Duration::from_secs(3);
+
+/// Keeps other generators out of `dir` while the result lives. The directory
+/// itself is locked, so no lock file is left in it.
+fn lock(dir: &Path) -> io::Result<Option<fs::File>> {
+    fs::create_dir_all(dir)?;
+    let file = fs::File::open(dir)?;
+    let deadline = Instant::now() + LOCK_PATIENCE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::other("another generation is still running"));
+            }
+            // Not every filesystem can lock; that is no reason to do nothing.
+            Err(fs::TryLockError::Error(error)) => {
+                log::debug!("cannot lock {}: {error}", dir.display());
+                return Ok(None);
+            }
+        }
+    }
 }
 
 /// Whether every file halfling generates is there.
@@ -223,7 +272,7 @@ struct Generator<'a> {
 impl Generator<'_> {
     /// Stages, validates and installs. An error means nothing was installed.
     fn run(&self, niri: &Niri) -> Result<Report, String> {
-        let files = render::render(niri).map_err(|error| error.0)?;
+        let mut files = render::render(niri).map_err(|error| error.0)?;
         let io = |error: io::Error| format!("{}: {error}", self.dir.display());
 
         // Beside the targets, so that installing is a rename.
@@ -272,6 +321,7 @@ impl Generator<'_> {
                     return Err(real_paths(own));
                 }
                 user_error = Some(real_paths(error));
+                files.insert(ENTRY, render::entry(None));
             }
         }
         stage.write(ENTRY, &files[ENTRY]).map_err(io)?;
@@ -297,6 +347,7 @@ impl Generator<'_> {
                 continue;
             }
             if write {
+                stage.sync(name)?;
                 fs::rename(stage.path.join(name), &target)?;
             }
             changed.push(name.to_owned());
@@ -318,6 +369,9 @@ impl Generator<'_> {
         let target = self.dir.join(ENTRY);
         let staged = stage.path.join(ENTRY);
         let mut backup = None;
+        if write && !unchanged(&target, &files[ENTRY]) {
+            stage.sync(ENTRY)?;
+        }
         // Looked at again: it may have changed since the start.
         match entry_owner(self.dir) {
             Entry::Ours if unchanged(&target, &files[ENTRY]) => return Ok((changed, backup)),
@@ -397,6 +451,12 @@ impl Stage {
 
     fn write(&self, name: &str, text: &str) -> io::Result<()> {
         fs::write(self.path.join(name), text)
+    }
+
+    /// To disk before the rename: a crash must not leave an empty config.kdl,
+    /// which would look foreign.
+    fn sync(&self, name: &str) -> io::Result<()> {
+        fs::File::open(self.path.join(name))?.sync_all()
     }
 }
 
