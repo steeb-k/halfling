@@ -37,6 +37,9 @@ in
     environment.systemPackages = [ cfg.package ];
     environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 
+    # "halfling" in display managers: generates niri's config, then starts niri.
+    services.displayManager.sessionPackages = [ cfg.package ];
+
     # The unit comes from the package; this only starts it with the session.
     systemd.packages = [ cfg.package ];
     systemd.user.services.halfling = {

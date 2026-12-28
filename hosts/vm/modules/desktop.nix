@@ -1,5 +1,6 @@
 # niri, halfling, and stand-ins for parts not yet written.
 {
+  config,
   lib,
   pkgs,
   ...
@@ -19,14 +20,19 @@ let
   };
 in
 {
+  # halfling writes niri's config, in ~/.config/niri.
   programs.niri.enable = true;
-  # niri reads this when ~/.config/niri/config.kdl does not exist.
-  environment.etc."niri/config.kdl".source = ../niri/config.kdl;
 
   services.greetd = {
     enable = true;
     useTextGreeter = true;
-    settings.default_session.command = "${lib.getExe pkgs.tuigreet} --time --remember --asterisks --cmd niri-session";
+    settings.default_session.command = "${lib.getExe pkgs.tuigreet} --time --remember --asterisks --cmd halfling-session";
+    # Logs in without a password after boot, so that tests can exercise a fresh
+    # login. This is for the playground VM only; logging out shows the greeter.
+    settings.initial_session = {
+      command = "${config.programs.halfling.package}/bin/halfling-session";
+      user = "steeb";
+    };
   };
   security.pam.services.greetd.enableGnomeKeyring = true;
   security.pam.services.swaylock = { };
@@ -34,7 +40,14 @@ in
   programs.halfling = {
     enable = true;
     # Written to /etc/halfling/config.toml; a user file overrides it per key.
-    settings.bar.clock.format = "%a %b %-d  %H:%M";
+    settings = {
+      bar.clock.format = "%a %b %-d  %H:%M";
+      niri = {
+        input.keyboard.options = "caps:menu";
+        # Boxes gives the VM twice the window's logical size, so 2 matches the host.
+        outputs."Virtual-1".scale = 2;
+      };
+    };
   };
 
   # Accessibility. Without this NixOS exports GTK_A11Y=none.

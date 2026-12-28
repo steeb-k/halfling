@@ -69,6 +69,8 @@
           rust-analyzer
           pkg-config
           gobject-introspection
+          # For `niri validate`, in the tests.
+          niri
         ];
         buildInputs =
           (with pkgs; [

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=halfling
+Comment=The niri compositor with the halfling shell
+Exec=@bindir@/halfling-session
+Type=Application
+DesktopNames=niri

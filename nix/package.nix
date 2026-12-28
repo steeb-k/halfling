@@ -8,6 +8,7 @@
   gtk4,
   gtk4-layer-shell,
   libadwaita,
+  niri,
   astalPkgs,
 }:
 let
@@ -41,6 +42,9 @@ rustPlatform.buildRustPackage {
     astalPkgs.astal4
   ];
 
+  # The tests check the generated config with the real niri.
+  nativeCheckInputs = [ niri ];
+
   # Only the shell is a GTK program. halflingctl stays an unwrapped binary so
   # that it starts instantly from a keybind.
   dontWrapGApps = true;
@@ -52,7 +56,16 @@ rustPlatform.buildRustPackage {
     install -Dm644 data/halfling.service $out/lib/systemd/user/halfling.service
     substituteInPlace $out/lib/systemd/user/halfling.service \
       --replace-fail @bindir@ $out/bin
+
+    install -Dm755 data/halfling-session $out/bin/halfling-session
+    substituteInPlace $out/bin/halfling-session --replace-fail @bindir@ $out/bin
+    install -Dm644 data/halfling.desktop $out/share/wayland-sessions/halfling.desktop
+    substituteInPlace $out/share/wayland-sessions/halfling.desktop \
+      --replace-fail @bindir@ $out/bin
   '';
+
+  # What `services.displayManager.sessionPackages` asks for.
+  passthru.providedSessions = [ "halfling" ];
 
   meta.mainProgram = "halfling";
 }
