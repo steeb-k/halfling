@@ -1,5 +1,10 @@
 #!/bin/sh
 # Writes niri's config from halfling's, then starts the niri session.
 # A failure here must not keep the session from starting.
-@bindir@/halflingctl niri generate || echo "halfling: niri's config was not updated" >&2
+if ! output=$(@bindir@/halflingctl niri generate 2>&1); then
+    output="niri's config was not updated: $output"
+fi
+printf '%s\n' "$output" >&2
+# For `journalctl -t halfling-session`; the display manager may discard stderr.
+logger -t halfling-session -- "$output" 2>/dev/null || true
 exec niri-session
