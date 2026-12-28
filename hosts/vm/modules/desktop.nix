@@ -1,9 +1,7 @@
-# niri, the placeholder Astal bar, and stand-ins for parts not yet written.
+# niri, halfling, and stand-ins for parts not yet written.
 {
   lib,
   pkgs,
-  simple-bar,
-  halfling,
   ...
 }:
 
@@ -28,14 +26,21 @@ in
   services.greetd = {
     enable = true;
     useTextGreeter = true;
-    settings.default_session.command =
-      "${lib.getExe pkgs.tuigreet} --time --remember --asterisks --cmd niri-session";
+    settings.default_session.command = "${lib.getExe pkgs.tuigreet} --time --remember --asterisks --cmd niri-session";
   };
   security.pam.services.greetd.enableGnomeKeyring = true;
   security.pam.services.swaylock = { };
 
-  # The bar, plus stand-ins that the Rust shell should eventually replace.
-  systemd.user.services.simple-bar = sessionService "Placeholder Astal bar" (lib.getExe simple-bar);
+  programs.halfling = {
+    enable = true;
+    # Written to /etc/halfling/config.toml; a user file overrides it per key.
+    settings.bar.clock.format = "%a %b %-d  %H:%M";
+  };
+
+  # Accessibility. Without this NixOS exports GTK_A11Y=none.
+  services.gnome.at-spi2-core.enable = true;
+
+  # Stand-ins that the Rust shell should eventually replace.
   systemd.user.services.mako = sessionService "Notification daemon" (lib.getExe pkgs.mako);
   systemd.user.services.polkit-agent = sessionService "Polkit authentication agent" "${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1";
 
@@ -63,8 +68,6 @@ in
   };
 
   environment.systemPackages = with pkgs; [
-    halfling
-    simple-bar
     adwaita-icon-theme
     fuzzel
     kitty

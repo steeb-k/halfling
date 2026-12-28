@@ -12,13 +12,24 @@
   };
 
   outputs =
-    { nixpkgs, astal, ... }:
+    {
+      self,
+      nixpkgs,
+      astal,
+      ...
+    }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       astalPkgs = astal.packages.${system};
-      simple-bar = pkgs.callPackage ./hosts/vm/pkgs/simple-bar.nix { inherit astal astalPkgs; };
       halfling = pkgs.callPackage ./nix/package.nix { inherit astalPkgs; };
+      # The NixOS module, with this flake's build as the default package.
+      halflingModule =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/module.nix ];
+          programs.halfling.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.halfling;
+        };
       # The host's fontconfig setup plus IBM Plex, which the host may not have.
       devFonts = pkgs.writeText "halfling-fonts.conf" ''
         <?xml version="1.0"?>
@@ -32,12 +43,19 @@
     {
       nixosConfigurations.vm = nixpkgs.lib.nixosSystem {
         inherit system;
-        specialArgs = { inherit simple-bar halfling; };
-        modules = [ ./hosts/vm/configuration.nix ];
+        modules = [
+          halflingModule
+          ./hosts/vm/configuration.nix
+        ];
+      };
+
+      nixosModules = {
+        halfling = halflingModule;
+        default = halflingModule;
       };
 
       packages.${system} = {
-        inherit halfling simple-bar;
+        inherit halfling;
         default = halfling;
       };
 

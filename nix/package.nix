@@ -1,4 +1,4 @@
-# The halfling shell itself.
+# The halfling shell and halflingctl.
 {
   lib,
   rustPlatform,
@@ -23,6 +23,7 @@ rustPlatform.buildRustPackage {
       ../Cargo.toml
       ../Cargo.lock
       ../crates
+      ../data
     ];
   };
   cargoLock.lockFile = ../Cargo.lock;
@@ -39,6 +40,19 @@ rustPlatform.buildRustPackage {
     astalPkgs.io
     astalPkgs.astal4
   ];
+
+  # Only the shell is a GTK program. halflingctl stays an unwrapped binary so
+  # that it starts instantly from a keybind.
+  dontWrapGApps = true;
+  postFixup = ''
+    wrapGApp $out/bin/halfling
+  '';
+
+  postInstall = ''
+    install -Dm644 data/halfling.service $out/lib/systemd/user/halfling.service
+    substituteInPlace $out/lib/systemd/user/halfling.service \
+      --replace-fail @bindir@ $out/bin
+  '';
 
   meta.mainProgram = "halfling";
 }
