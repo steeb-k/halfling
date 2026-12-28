@@ -1,0 +1,92 @@
+{
+  description = "halfling: a Rust desktop shell for niri, and the VM that tests it";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+
+    # nixpkgs no longer packages Astal and points at this flake instead.
+    astal = {
+      url = "github:Aylur/astal";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    { nixpkgs, astal, ... }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+      astalPkgs = astal.packages.${system};
+      simple-bar = pkgs.callPackage ./hosts/vm/pkgs/simple-bar.nix { inherit astal astalPkgs; };
+      halfling = pkgs.callPackage ./nix/package.nix { inherit astalPkgs; };
+      # The host's fontconfig setup plus IBM Plex, which the host may not have.
+      devFonts = pkgs.writeText "halfling-fonts.conf" ''
+        <?xml version="1.0"?>
+        <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+        <fontconfig>
+          <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+          <dir>${pkgs.ibm-plex}/share/fonts</dir>
+        </fontconfig>
+      '';
+    in
+    {
+      nixosConfigurations.vm = nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = { inherit simple-bar halfling; };
+        modules = [ ./hosts/vm/configuration.nix ];
+      };
+
+      packages.${system} = {
+        inherit halfling simple-bar;
+        default = halfling;
+      };
+
+      # `nix develop`: Rust plus every C library the shell will link.
+      devShells.${system}.default = pkgs.mkShell {
+        nativeBuildInputs = with pkgs; [
+          cargo
+          rustc
+          clippy
+          rustfmt
+          rust-analyzer
+          pkg-config
+          gobject-introspection
+        ];
+        buildInputs =
+          (with pkgs; [
+            gtk4
+            gtk4-layer-shell
+            ibm-plex
+            json-glib
+            libadwaita
+            networkmanager
+          ])
+          ++ (with astalPkgs; [
+            io
+            astal4
+            apps
+            auth
+            battery
+            bluetooth
+            greet
+            mpris
+            network
+            notifd
+            powerprofiles
+            tray
+            wireplumber
+            workspace
+          ]);
+        RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+        # Outside NixOS there is no /run/opengl-driver, so Nix-built GTK finds no
+        # GPU driver and silently draws in software. Point it at the pinned Mesa.
+        shellHook = ''
+          if [ ! -e /run/opengl-driver ]; then
+            export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+            export VK_DRIVER_FILES=${pkgs.mesa}/share/vulkan/icd.d
+            export FONTCONFIG_FILE=${devFonts}
+          fi
+        '';
+      };
+    };
+}

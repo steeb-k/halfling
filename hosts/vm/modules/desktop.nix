@@ -3,6 +3,7 @@
   lib,
   pkgs,
   simple-bar,
+  halfling,
   ...
 }:
 
@@ -53,10 +54,16 @@ in
   fonts.enableDefaultPackages = true;
   fonts.packages = with pkgs; [
     adwaita-fonts
+    ibm-plex
     nerd-fonts.symbols-only
   ];
+  fonts.fontconfig.defaultFonts = {
+    sansSerif = [ "IBM Plex Sans" ];
+    monospace = [ "IBM Plex Mono" ];
+  };
 
   environment.systemPackages = with pkgs; [
+    halfling
     simple-bar
     adwaita-icon-theme
     fuzzel

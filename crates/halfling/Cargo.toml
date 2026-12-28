@@ -1,0 +1,12 @@
+[package]
+name = "halfling"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+adw.workspace = true
+astal-io.workspace = true
+astal4.workspace = true
+gtk.workspace = true
+relm4.workspace = true

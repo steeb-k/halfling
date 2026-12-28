@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/halfling"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+adw = { package = "libadwaita", version = "0.8" }
+astal-io = "0.1"
+astal4 = "0.1"
+gtk = { package = "gtk4", version = "0.10" }
+relm4 = { version = "0.10", features = ["libadwaita"] }
