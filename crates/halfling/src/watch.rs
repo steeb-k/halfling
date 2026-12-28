@@ -1,0 +1,251 @@
+//! Watching files that may not exist yet, may be replaced by rename, and may be
+//! reached through symlinks that are swapped (as NixOS does with `/etc/static`).
+
+use std::collections::{BTreeSet, VecDeque};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use notify::event::{AccessKind, AccessMode};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
+/// Editors write in several steps; wait for this much quiet.
+const QUIET: Duration = Duration::from_millis(100);
+/// But never longer than this.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+type Events = Receiver<notify::Result<notify::Event>>;
+
+/// Calls `on_change` from a new thread, once when watching has started and then
+/// whenever the contents of any of `files` change (including appearing or
+/// disappearing). Stops when `on_change` returns false.
+pub fn spawn(
+    files: Vec<PathBuf>,
+    on_change: impl FnMut() -> bool + Send + 'static,
+) -> notify::Result<()> {
+    let (send, events) = mpsc::channel();
+    let watcher = notify::recommended_watcher(send)?;
+    thread::Builder::new()
+        .name("files".into())
+        .spawn(move || run(&files, watcher, &events, on_change))?;
+    Ok(())
+}
+
+fn run(
+    files: &[PathBuf],
+    mut watcher: RecommendedWatcher,
+    events: &Events,
+    mut on_change: impl FnMut() -> bool,
+) {
+    let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut last = None;
+    loop {
+        // What could change what the files say.
+        let entries: BTreeSet<PathBuf> = files.iter().flat_map(|file| chain(file)).collect();
+        // Watch afresh: a directory may have been replaced under the same name.
+        for dir in &dirs {
+            let _ = watcher.unwatch(dir);
+        }
+        dirs = entries
+            .iter()
+            .filter_map(|entry| entry.parent().map(PathBuf::from))
+            .collect();
+        for dir in &dirs {
+            if let Err(error) = watcher.watch(dir, RecursiveMode::NonRecursive) {
+                log::warn!("cannot watch {}: {error}", dir.display());
+            }
+        }
+
+        // Read only after watching, so that no change slips between.
+        let contents: Vec<_> = files.iter().map(|file| std::fs::read(file).ok()).collect();
+        if last.as_ref() != Some(&contents) {
+            last = Some(contents);
+            if !on_change() {
+                return;
+            }
+        }
+
+        let relevant = |event: notify::Result<notify::Event>| match event {
+            // Reading a file is an event too.
+            Ok(event) => {
+                let read_only = matches!(event.kind, EventKind::Access(kind)
+                    if kind != AccessKind::Close(AccessMode::Write));
+                event.need_rescan()
+                    || (!read_only
+                        && event
+                            .paths
+                            .iter()
+                            .any(|path| entries.contains(path) || dirs.contains(path)))
+            }
+            Err(error) => {
+                log::warn!("watching files: {error}");
+                true
+            }
+        };
+        loop {
+            let Ok(event) = events.recv() else { return };
+            if relevant(event) {
+                break;
+            }
+        }
+        let deadline = Instant::now() + PATIENCE;
+        let mut quiet_at = Instant::now() + QUIET;
+        loop {
+            let wait = quiet_at
+                .min(deadline)
+                .saturating_duration_since(Instant::now());
+            match events.recv_timeout(wait) {
+                Ok(event) => {
+                    if relevant(event) {
+                        quiet_at = Instant::now() + QUIET;
+                    }
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+/// The paths whose change can change what reading `path` returns: every symlink
+/// on the way, and either the file reached or the first part that is missing.
+fn chain(path: &Path) -> Vec<PathBuf> {
+    let parts = |path: &Path| -> Vec<OsString> {
+        path.components()
+            .filter(|part| !matches!(part, Component::RootDir | Component::CurDir))
+            .map(|part| part.as_os_str().to_owned())
+            .collect()
+    };
+    let mut entries = Vec::new();
+    let mut pending: VecDeque<OsString> = parts(path).into();
+    let mut current = PathBuf::from("/");
+    let mut links = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == ".." {
+            current.pop();
+            continue;
+        }
+        let next = current.join(part);
+        match std::fs::symlink_metadata(&next) {
+            Ok(metadata) if metadata.is_symlink() => {
+                entries.push(next.clone());
+                links += 1;
+                // As the kernel does, give up on long or circular chains.
+                let Ok(target) = std::fs::read_link(&next) else {
+                    return entries;
+                };
+                if links > 40 {
+                    return entries;
+                }
+                if target.is_absolute() {
+                    current = PathBuf::from("/");
+                }
+                for part in parts(&target).into_iter().rev() {
+                    pending.push_front(part);
+                }
+            }
+            Ok(_) => current = next,
+            Err(_) => {
+                entries.push(next);
+                return entries;
+            }
+        }
+    }
+    entries.push(current);
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// A fresh directory with no symlinks in its path.
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("halfling-watch-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn chain_stops_at_the_first_missing_part() {
+        let dir = scratch("missing");
+        assert_eq!(chain(&dir.join("a/b.toml")), [dir.join("a")]);
+    }
+
+    #[test]
+    fn chain_lists_every_symlink() {
+        let dir = scratch("links");
+        fs::create_dir_all(dir.join("store/etc")).unwrap();
+        fs::write(dir.join("store/etc/c"), "x").unwrap();
+        symlink("store", dir.join("static")).unwrap();
+        symlink(dir.join("static/etc/c"), dir.join("c")).unwrap();
+        assert_eq!(
+            chain(&dir.join("c")),
+            [dir.join("c"), dir.join("static"), dir.join("store/etc/c")]
+        );
+    }
+
+    fn start(file: PathBuf) -> Receiver<Option<String>> {
+        let (send, seen) = mpsc::channel();
+        let read = file.clone();
+        spawn(vec![file], move || {
+            send.send(fs::read_to_string(&read).ok()).is_ok()
+        })
+        .unwrap();
+        seen
+    }
+
+    fn next(seen: &Receiver<Option<String>>) -> Option<String> {
+        seen.recv_timeout(Duration::from_secs(5)).expect("a change")
+    }
+
+    #[test]
+    fn follows_a_file_through_creation_replacement_and_removal() {
+        let dir = scratch("life");
+        let file = dir.join("sub/config.toml");
+        let seen = start(file.clone());
+        assert_eq!(next(&seen), None);
+
+        fs::create_dir(dir.join("sub")).unwrap();
+        fs::write(&file, "one").unwrap();
+        assert_eq!(next(&seen).as_deref(), Some("one"));
+
+        fs::write(dir.join("sub/new"), "two").unwrap();
+        fs::rename(dir.join("sub/new"), &file).unwrap();
+        assert_eq!(next(&seen).as_deref(), Some("two"));
+
+        fs::remove_dir_all(dir.join("sub")).unwrap();
+        assert_eq!(next(&seen), None);
+
+        fs::create_dir(dir.join("sub")).unwrap();
+        fs::write(&file, "three").unwrap();
+        assert_eq!(next(&seen).as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn notices_a_swapped_directory_symlink() {
+        let dir = scratch("swap");
+        for (name, text) in [("v1", "one"), ("v2", "two")] {
+            fs::create_dir(dir.join(name)).unwrap();
+            fs::write(dir.join(name).join("c"), text).unwrap();
+        }
+        symlink("v1", dir.join("static")).unwrap();
+        symlink("static/c", dir.join("c")).unwrap();
+        let seen = start(dir.join("c"));
+        assert_eq!(next(&seen).as_deref(), Some("one"));
+
+        symlink("v2", dir.join("static.tmp")).unwrap();
+        fs::rename(dir.join("static.tmp"), dir.join("static")).unwrap();
+        assert_eq!(next(&seen).as_deref(), Some("two"));
+    }
+}

@@ -1,0 +1,20 @@
+//! halfling's configuration: schema, defaults, layered loading and validation.
+//!
+//! Three layers, later wins per key: the defaults compiled in here, the system
+//! file (what Nix writes), and the user file. No GTK.
+
+mod load;
+mod paths;
+mod schema;
+pub mod strftime;
+
+pub use load::{ConfigError, Loaded, Warning, load, load_layers};
+pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
+pub use schema::{Appearance, Bar, Clock, ColorScheme, Config, Module, Position};
+
+impl Config {
+    /// The config as TOML, for `halflingctl config show`.
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).expect("the schema is representable in TOML")
+    }
+}

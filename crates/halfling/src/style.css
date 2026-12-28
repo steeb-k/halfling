@@ -1,0 +1,63 @@
+/* halfling's own rules, on top of stock libadwaita. No custom colors: only
+   the text color and libadwaita's named ones. */
+
+.halfling-bar .content.horizontal {
+    padding: 0 8px;
+}
+
+/* Keeps a long title off the center modules. */
+.halfling-bar .content.horizontal > .center {
+    margin: 0 12px;
+}
+
+.halfling-bar .content.vertical {
+    padding: 8px 0;
+}
+
+.halfling-bar .clock {
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+
+/* The button is the click target; the dot inside is what shows. */
+.halfling-bar button.workspace {
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 4px 3px;
+    background: none;
+    border: none;
+    box-shadow: none;
+}
+
+.halfling-bar .vertical button.workspace {
+    padding: 3px 4px;
+}
+
+.halfling-bar button.workspace .dot {
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 9999px;
+    background-color: currentColor;
+    opacity: 0.4;
+    transition: min-width 200ms, min-height 200ms, opacity 200ms;
+}
+
+.halfling-bar button.workspace:hover .dot {
+    opacity: 0.7;
+}
+
+.halfling-bar button.workspace.active .dot {
+    min-width: 24px;
+    opacity: 1;
+}
+
+.halfling-bar .vertical button.workspace.active .dot {
+    min-width: 8px;
+    min-height: 24px;
+}
+
+.halfling-bar button.workspace.urgent .dot {
+    background-color: var(--warning-color);
+    opacity: 1;
+}

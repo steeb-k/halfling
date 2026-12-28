@@ -1,0 +1,238 @@
+//! The protocol between `halflingctl` and the shell: a Unix socket carrying one
+//! JSON object per line each way. No GTK.
+
+use std::env;
+use std::fmt;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+/// Overrides the socket path, used by tests.
+pub const SOCKET_ENV: &str = "HALFLING_SOCKET";
+
+/// Longest line either side accepts, newline included.
+const MAX_LINE: u64 = 64 * 1024;
+
+/// How long the client waits for the shell.
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "kebab-case")]
+pub enum Request {
+    Ping,
+    Version,
+    /// Re-read the config files and the stylesheet now.
+    Reload,
+    Bar {
+        action: BarAction,
+    },
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarAction {
+    Toggle,
+    Show,
+    Hide,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "response", rename_all = "kebab-case")]
+pub enum Response {
+    Ok,
+    Pong,
+    Version { version: String },
+    Bar { visible: bool },
+    Error { message: String },
+}
+
+/// `$HALFLING_SOCKET`, or else `$XDG_RUNTIME_DIR/halfling.sock`.
+pub fn socket_path() -> Option<PathBuf> {
+    resolve_socket(env::var_os(SOCKET_ENV), env::var_os("XDG_RUNTIME_DIR"))
+}
+
+fn resolve_socket(
+    explicit: Option<std::ffi::OsString>,
+    runtime_dir: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let set =
+        |value: Option<std::ffi::OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
+    set(explicit).or_else(|| set(runtime_dir).map(|dir| dir.join("halfling.sock")))
+}
+
+/// Writes one message as a line.
+pub fn write_message(mut to: impl Write, message: &impl Serialize) -> io::Result<()> {
+    let mut line = serde_json::to_string(message)?;
+    line.push('\n');
+    to.write_all(line.as_bytes())?;
+    to.flush()
+}
+
+/// Reads one line, without its newline. `None` at end of stream.
+pub fn read_line(from: impl BufRead) -> io::Result<Option<String>> {
+    let mut line = String::new();
+    if from.take(MAX_LINE).read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    if line.ends_with('\n') {
+        line.pop();
+    } else if line.len() as u64 >= MAX_LINE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "message too long",
+        ));
+    }
+    Ok(Some(line))
+}
+
+#[derive(Debug)]
+pub enum ClientError {
+    /// Nothing is listening on the socket.
+    NotRunning,
+    Io(io::Error),
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRunning => f.write_str("halfling is not running"),
+            Self::Io(error) => write!(f, "talking to halfling: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+impl From<io::Error> for ClientError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Sends one request and waits for the answer. Returns the response both
+/// parsed and as the raw line.
+pub fn send(socket: &Path, request: &Request) -> Result<(Response, String), ClientError> {
+    let stream = UnixStream::connect(socket).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ClientError::NotRunning,
+        _ => ClientError::Io(error),
+    })?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    write_message(&stream, request)?;
+
+    let line = read_line(BufReader::new(&stream))?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "connection closed without an answer",
+        )
+    })?;
+    let response = serde_json::from_str(&line).map_err(io::Error::from)?;
+    Ok((response, line))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    fn round_trip<T>(value: T, wire: &str)
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
+    {
+        assert_eq!(serde_json::to_string(&value).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<T>(wire).unwrap(), value);
+    }
+
+    #[test]
+    fn requests_on_the_wire() {
+        round_trip(Request::Ping, r#"{"request":"ping"}"#);
+        round_trip(Request::Version, r#"{"request":"version"}"#);
+        round_trip(Request::Reload, r#"{"request":"reload"}"#);
+        round_trip(Request::Quit, r#"{"request":"quit"}"#);
+        round_trip(
+            Request::Bar {
+                action: BarAction::Toggle,
+            },
+            r#"{"request":"bar","action":"toggle"}"#,
+        );
+    }
+
+    #[test]
+    fn responses_on_the_wire() {
+        round_trip(Response::Ok, r#"{"response":"ok"}"#);
+        round_trip(Response::Pong, r#"{"response":"pong"}"#);
+        round_trip(
+            Response::Version {
+                version: "1.2.3".into(),
+            },
+            r#"{"response":"version","version":"1.2.3"}"#,
+        );
+        round_trip(
+            Response::Bar { visible: false },
+            r#"{"response":"bar","visible":false}"#,
+        );
+        round_trip(
+            Response::Error {
+                message: "a\nb".into(),
+            },
+            r#"{"response":"error","message":"a\nb"}"#,
+        );
+    }
+
+    #[test]
+    fn lines_are_split_and_bounded() {
+        let mut input: &[u8] = b"one\ntwo\n";
+        assert_eq!(read_line(&mut input).unwrap().unwrap(), "one");
+        assert_eq!(read_line(&mut input).unwrap().unwrap(), "two");
+        assert_eq!(read_line(&mut input).unwrap(), None);
+
+        let long = vec![b'x'; MAX_LINE as usize + 1];
+        assert!(read_line(long.as_slice()).is_err());
+    }
+
+    #[test]
+    fn socket_path_resolution() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(resolve_socket(os("/a"), os("/run")), Some("/a".into()));
+        assert_eq!(
+            resolve_socket(None, os("/run")),
+            Some("/run/halfling.sock".into())
+        );
+        assert_eq!(resolve_socket(os(""), None), None);
+    }
+
+    #[test]
+    fn client_talks_to_a_listener() {
+        let dir = env::temp_dir().join(format!("halfling-ipc-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("s");
+        assert!(matches!(
+            send(&socket, &Request::Ping),
+            Err(ClientError::NotRunning)
+        ));
+
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let line = read_line(BufReader::new(&stream)).unwrap().unwrap();
+            assert_eq!(line, r#"{"request":"ping"}"#);
+            write_message(&stream, &Response::Pong).unwrap();
+        });
+        let (response, raw) = send(&socket, &Request::Ping).unwrap();
+        server.join().unwrap();
+        assert_eq!(response, Response::Pong);
+        assert_eq!(raw, r#"{"response":"pong"}"#);
+
+        // The listener is gone but its socket file remains.
+        assert!(matches!(
+            send(&socket, &Request::Ping),
+            Err(ClientError::NotRunning)
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

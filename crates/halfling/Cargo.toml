@@ -5,8 +5,18 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+halfling-config.workspace = true
+halfling-ipc.workspace = true
+halfling-niri.workspace = true
 adw.workspace = true
 astal-io.workspace = true
 astal4.workspace = true
+chrono.workspace = true
+env_logger.workspace = true
 gtk.workspace = true
+libc.workspace = true
+log.workspace = true
+notify.workspace = true
 relm4.workspace = true
+rustix.workspace = true
+serde_json.workspace = true

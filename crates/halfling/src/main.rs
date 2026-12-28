@@ -1,56 +1,30 @@
-use gtk::prelude::*;
-use relm4::{ComponentParts, ComponentSender, RelmApp, SimpleComponent};
+//! The halfling shell.
+
+mod app;
+mod bar;
+mod server;
+mod style;
+mod watch;
+
+use relm4::RelmApp;
 
 const APP_ID: &str = "dev.halfling.Shell";
 
-const CSS: &str = r#"
-.halfling-bar {
-    font-family: "IBM Plex Sans";
-    padding: 6px;
-}
-"#;
-
-/// The top bar. For now it only shows the name.
-struct Bar;
-
-impl SimpleComponent for Bar {
-    type Init = ();
-    type Input = ();
-    type Output = ();
-    type Root = astal4::Window;
-    type Widgets = ();
-
-    fn init_root() -> Self::Root {
-        astal4::Window::builder()
-            .namespace("halfling")
-            .anchor(
-                astal4::WindowAnchor::TOP
-                    | astal4::WindowAnchor::LEFT
-                    | astal4::WindowAnchor::RIGHT,
-            )
-            .exclusivity(astal4::Exclusivity::Exclusive)
-            .build()
-    }
-
-    fn init(
-        _init: Self::Init,
-        root: Self::Root,
-        _sender: ComponentSender<Self>,
-    ) -> ComponentParts<Self> {
-        let label = gtk::Label::new(Some("halfling"));
-        label.add_css_class("halfling-bar");
-        root.set_child(Some(&label));
-
-        ComponentParts {
-            model: Bar,
-            widgets: (),
-        }
-    }
-}
+/// Sets the log level, for example `debug` or `halfling=debug`.
+const LOG_ENV: &str = "HALFLING_LOG";
 
 fn main() {
+    let env = env_logger::Env::new().filter_or(LOG_ENV, "info");
+    let mut logger = env_logger::Builder::from_env(env);
+    // The journal already records the time.
+    if std::env::var_os("JOURNAL_STREAM").is_some() {
+        logger.format_timestamp(None);
+    }
+    logger.init();
+
     // relm4 creates an adw::Application, which also initializes libadwaita.
-    let app = RelmApp::new(APP_ID);
-    relm4::set_global_css(CSS);
-    app.run::<Bar>(());
+    // The root window only keeps the application alive and is never shown.
+    RelmApp::new(APP_ID)
+        .visible_on_activate(false)
+        .run::<app::Shell>(());
 }

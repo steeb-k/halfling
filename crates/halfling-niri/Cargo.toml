@@ -1,0 +1,12 @@
+[package]
+name = "halfling-niri"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+niri-ipc.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
