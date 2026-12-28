@@ -9,7 +9,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use halfling_services::notifications::{DEFAULT, Shown};
 
-use super::{NotificationMsg, picture, send};
+use super::picture::{self, Files};
+use super::{NotificationMsg, send};
 use crate::app::Msg;
 
 /// Keeps a long line from widening the card.
@@ -23,6 +24,7 @@ pub struct Card {
     shown: RefCell<Option<Shown>>,
     /// What a click on the notification is; where the keyboard goes.
     main: RefCell<Option<gtk::Button>>,
+    files: Files,
     /// In the list the group's heading already names the application.
     in_list: bool,
 }
@@ -77,6 +79,7 @@ impl Card {
             id,
             shown: RefCell::default(),
             main: RefCell::default(),
+            files: Files::default(),
             in_list,
         })
     }
@@ -114,21 +117,24 @@ impl Card {
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let app_icon = gtk::Image::new();
         app_icon.set_pixel_size(16);
-        // The application's icon is shown large below when nothing else is, so
-        // not here too.
-        let own_picture = n.image.is_some() || n.image_path.is_some();
-        let found = n
-            .desktop_entry
-            .as_deref()
-            .is_some_and(|entry| picture::show_application(&app_icon, entry))
-            || n.app_icon
-                .as_deref()
-                .filter(|_| own_picture)
-                .is_some_and(|icon| picture::show(&app_icon, icon));
-        if !found {
-            app_icon.set_icon_name(Some("application-x-executable-symbolic"));
-        }
         app_icon.set_visible(!self.in_list);
+        if !self.in_list {
+            const UNKNOWN: &str = "application-x-executable-symbolic";
+            // The application's icon is shown large below when nothing else is,
+            // so not here too.
+            let own_picture = n.image.is_some() || n.image_path.is_some();
+            let found = n
+                .desktop_entry
+                .as_deref()
+                .is_some_and(|entry| picture::show_application(&app_icon, entry))
+                || n.app_icon
+                    .as_deref()
+                    .filter(|_| own_picture)
+                    .is_some_and(|icon| self.files.show(&app_icon, icon, Some(UNKNOWN)));
+            if !found {
+                app_icon.set_icon_name(Some(UNKNOWN));
+            }
+        }
         header.append(&app_icon);
         let name = label(Some("caption"));
         name.set_label(app);
@@ -162,7 +168,7 @@ impl Card {
                 .image_path
                 .as_deref()
                 .or(n.app_icon.as_deref())
-                .is_some_and(|source| picture::show(&image, source)),
+                .is_some_and(|source| self.files.show(&image, source, None)),
         };
         image.set_visible(pictured);
         content.append(&image);
@@ -179,6 +185,13 @@ impl Card {
         body.set_lines(BODY_LINES);
         body.set_markup(&one_line(&n.body.markup));
         body.set_visible(!n.body.text.is_empty());
+        // Not GTK's own way of opening it: that names the window as the parent
+        // in a way that is a protocol error for a layer surface, and fatal.
+        let to_shell = shell.clone();
+        body.connect_activate_link(move |_, uri| {
+            send(&to_shell, NotificationMsg::OpenLink(uri.to_owned()));
+            glib::Propagation::Stop
+        });
 
         let main = gtk::Button::new();
         main.add_css_class("flat");

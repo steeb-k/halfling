@@ -630,6 +630,7 @@ impl Shell {
             NotificationMsg::Dismiss(id) => {
                 notifications.dismiss(id);
             }
+            NotificationMsg::OpenLink(uri) => session::open_link(&self.niri, &uri),
             NotificationMsg::Hover(id, hovered) => notifications.hover(id, hovered),
             NotificationMsg::Clear => notifications.clear(),
             NotificationMsg::DoNotDisturb(on) => notifications.set_do_not_disturb(on),

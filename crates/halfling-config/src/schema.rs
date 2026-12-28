@@ -38,7 +38,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            color_scheme: ColorScheme::System,
+            color_scheme: ColorScheme::Dark,
             font: "IBM Plex Sans".into(),
         }
     }

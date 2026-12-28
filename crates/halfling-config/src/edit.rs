@@ -649,16 +649,16 @@ font = \"IBM Plex Sans\"
         let scratch = Scratch::new("add");
         scratch.write(COMMENTED);
         assert_eq!(
-            set(&scratch.paths, "appearance.color_scheme", "dark").unwrap(),
+            set(&scratch.paths, "appearance.color_scheme", "light").unwrap(),
             Change::Written
         );
         assert_eq!(
             scratch.text(),
-            format!("{COMMENTED}color_scheme = \"dark\"\n")
+            format!("{COMMENTED}color_scheme = \"light\"\n")
         );
         assert_eq!(
             scratch.loaded().config.appearance.color_scheme,
-            ColorScheme::Dark
+            ColorScheme::Light
         );
     }
 
@@ -954,7 +954,7 @@ font = \"IBM Plex Sans\"
         ));
         let prepared = prepare(&scratch.paths, &edits).unwrap();
         prepared.commit().unwrap();
-        set(&scratch.paths, "appearance.color_scheme", "dark").unwrap();
+        set(&scratch.paths, "appearance.color_scheme", "light").unwrap();
 
         restore(prepared.saved()).unwrap();
         let text = scratch.text();
@@ -963,7 +963,7 @@ font = \"IBM Plex Sans\"
             assert!(!text.contains(gone), "{gone}: {text}");
         }
         let config = scratch.loaded().config;
-        assert_eq!(config.appearance.color_scheme, ColorScheme::Dark);
+        assert_eq!(config.appearance.color_scheme, ColorScheme::Light);
         assert!(config.niri.outputs["DP-1"].off);
     }
 

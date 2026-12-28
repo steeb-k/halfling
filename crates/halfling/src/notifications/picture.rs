@@ -1,7 +1,9 @@
 //! Icons and pictures named by a sender. Files are checked before they are
 //! read: what a sender points at is not to be trusted.
 
+use std::cell::RefCell;
 use std::fs;
+use std::rc::Rc;
 
 use gtk::gdk::gdk_pixbuf::Pixbuf;
 use gtk::prelude::*;
@@ -40,13 +42,58 @@ fn from_file(path: &str) -> Option<gdk::Texture> {
     Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
-/// Shows an icon name or a file. False if there is nothing to show.
-pub fn show(widget: &gtk::Image, source: &str) -> bool {
-    if source.starts_with('/') {
-        let texture = from_file(source);
-        widget.set_paintable(texture.as_ref());
-        return texture.is_some();
+/// The files a card has shown last, so that filling it in anew does not make
+/// them blink.
+#[derive(Default)]
+pub struct Files(Rc<RefCell<Vec<(String, gdk::Texture)>>>);
+
+/// A card has an icon and a picture.
+const FILES: usize = 2;
+
+impl Files {
+    /// Shows an icon name or a file. False if there is nothing to show. A file
+    /// is read off the main loop, which one made to be slow would hold up; if it
+    /// turns out to be no picture, the icon `otherwise` stands in for it, or the
+    /// widget is hidden.
+    pub fn show(&self, widget: &gtk::Image, source: &str, otherwise: Option<&'static str>) -> bool {
+        if !source.starts_with('/') {
+            return show_named(widget, source);
+        }
+        let known = self
+            .0
+            .borrow()
+            .iter()
+            .find(|(path, _)| path == source)
+            .map(|(_, texture)| texture.clone());
+        match &known {
+            Some(texture) => widget.set_paintable(Some(texture)),
+            None => widget.set_icon_name(otherwise),
+        }
+        let (path, shown, widget) = (source.to_owned(), self.0.clone(), widget.downgrade());
+        glib::spawn_future_local(async move {
+            let read = path.clone();
+            let texture = gio::spawn_blocking(move || from_file(&read)).await;
+            // The card may have been filled in with something else since.
+            let Some(widget) = widget.upgrade() else {
+                return;
+            };
+            let mut shown = shown.borrow_mut();
+            shown.retain(|(other, _)| *other != path);
+            match texture.ok().flatten() {
+                Some(texture) => {
+                    widget.set_paintable(Some(&texture));
+                    shown.insert(0, (path, texture));
+                    shown.truncate(FILES);
+                }
+                None if otherwise.is_some() => widget.set_icon_name(otherwise),
+                None => widget.set_visible(false),
+            }
+        });
+        true
     }
+}
+
+fn show_named(widget: &gtk::Image, source: &str) -> bool {
     let known = gdk::Display::default()
         .is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(source));
     if known {
@@ -57,7 +104,7 @@ pub fn show(widget: &gtk::Image, source: &str) -> bool {
 
 /// Shows the icon of the application with this desktop entry.
 pub fn show_application(widget: &gtk::Image, entry: &str) -> bool {
-    if show(widget, entry) {
+    if show_named(widget, entry) {
         return true;
     }
     let id = format!("{entry}.desktop");

@@ -62,6 +62,17 @@ pub fn perform(system: &dyn System, action: SessionAction, lock_command: &str) {
     }
 }
 
+/// Opens a link in the program for it. niri starts that: a child of the shell
+/// would end with it.
+pub fn open_link(niri: &Niri, uri: &str) {
+    if niri.spawn(vec!["xdg-open".into(), uri.into()]) {
+        return;
+    }
+    if let Err(error) = gio::AppInfo::launch_default_for_uri(uri, gio::AppLaunchContext::NONE) {
+        log::warn!("cannot open {uri}: {error}");
+    }
+}
+
 /// With `dark` or `light`, halfling says what the desktop prefers. With
 /// `system` it only listens, after taking back what it wrote itself, unless
 /// something else has written there since.

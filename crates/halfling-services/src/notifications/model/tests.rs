@@ -392,6 +392,22 @@ fn a_flood_is_bounded() {
 }
 
 #[test]
+fn a_flood_of_critical_ones_is_bounded() {
+    let mut scene = Scene::new();
+    let first = scene.send(note());
+    for _ in 0..1000 {
+        scene.send(critical());
+    }
+    assert!(scene.center.entries.len() <= 50 + MOST_WAITING + 4);
+    assert_eq!(scene.popups().len(), 3);
+    // They do not push out the others that wait.
+    assert!(scene.center.position(first).is_some());
+    // All of it can be cleared, also what the list was too short for.
+    scene.center.clear(scene.now);
+    assert!(scene.center.entries.is_empty());
+}
+
+#[test]
 fn unread_until_the_list_is_opened() {
     let mut scene = Scene::new();
     scene.send(note());

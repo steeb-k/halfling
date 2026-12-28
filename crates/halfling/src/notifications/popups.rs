@@ -1,10 +1,12 @@
 //! The popups: a layer surface of their own, never taking the keyboard, on the
 //! output that was focused when it appeared.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use astal4::prelude::WindowExt as _;
 use gtk::accessible::Property;
+use gtk::cairo;
 use gtk::prelude::*;
 use halfling_config::PopupPosition;
 use halfling_services::notifications::Shown;
@@ -69,6 +71,8 @@ impl Popups {
         column.set_width_request(WIDTH);
         window.set_child(Some(&column));
         window.set_application(Some(&relm4::main_application()));
+        let cards = column.clone();
+        window.connect_realize(move |window| only_cards_take_input(window, &cards));
         let mut popups = Self {
             shell: shell.clone(),
             window,
@@ -146,6 +150,40 @@ impl Popups {
             before = Some(&card.root);
         }
     }
+}
+
+/// Lets clicks between and beside the cards through to what is behind: the
+/// surface is larger than they are, for their shadows.
+fn only_cards_take_input(window: &astal4::Window, column: &gtk::Box) {
+    let (Some(surface), Some(clock)) = (window.surface(), window.frame_clock()) else {
+        return;
+    };
+    let (window, column) = (window.downgrade(), column.downgrade());
+    let last = RefCell::new(None);
+    // Once per frame drawn, after the cards have been given their places.
+    clock.connect_layout(move |_| {
+        let (Some(window), Some(column)) = (window.upgrade(), column.upgrade()) else {
+            return;
+        };
+        let mut cards = Vec::new();
+        let mut next = column.first_child();
+        while let Some(card) = next {
+            // Without the margin, which is where the shadow goes.
+            if let Some(bounds) = card.compute_bounds(&window) {
+                cards.push(cairo::RectangleInt::new(
+                    bounds.x() as i32,
+                    bounds.y() as i32,
+                    bounds.width() as i32,
+                    bounds.height() as i32,
+                ));
+            }
+            next = card.next_sibling();
+        }
+        if last.borrow().as_ref() != Some(&cards) {
+            surface.set_input_region(&cairo::Region::create_rectangles(&cards));
+            last.replace(Some(cards));
+        }
+    });
 }
 
 #[cfg(test)]

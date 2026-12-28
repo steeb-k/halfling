@@ -245,6 +245,21 @@ mod tests {
     }
 
     #[test]
+    fn dark_is_the_default_and_the_others_can_be_chosen() {
+        let scheme = |text: &str| layers(&[text]).config.appearance.color_scheme;
+        assert_eq!(scheme(""), ColorScheme::Dark);
+        assert_eq!(scheme("[appearance]\nfont = \"x\""), ColorScheme::Dark);
+        for (name, chosen) in [
+            ("system", ColorScheme::System),
+            ("light", ColorScheme::Light),
+            ("dark", ColorScheme::Dark),
+        ] {
+            let text = format!("[appearance]\ncolor_scheme = \"{name}\"");
+            assert_eq!(scheme(&text), chosen);
+        }
+    }
+
+    #[test]
     fn later_layers_win_per_key() {
         let system = r#"
             [bar]
@@ -256,7 +271,7 @@ mod tests {
         "#;
         let user = r#"
             [appearance]
-            color_scheme = "dark"
+            color_scheme = "light"
             [bar]
             position = "left"
             end = ["clock"]
@@ -272,7 +287,7 @@ mod tests {
         assert_eq!(config.bar.end, [Module::Clock]);
         assert_eq!(config.bar.center, []);
         assert_eq!(config.bar.start, Config::default().bar.start);
-        assert_eq!(config.appearance.color_scheme, ColorScheme::Dark);
+        assert_eq!(config.appearance.color_scheme, ColorScheme::Light);
         assert_eq!(config.appearance.font, "IBM Plex Sans");
     }
 

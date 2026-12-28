@@ -22,7 +22,7 @@ in
       type = toml.type;
       default = { };
       example = {
-        appearance.color_scheme = "dark";
+        appearance.color_scheme = "light";
         bar.position = "left";
       };
       description = ''
@@ -38,6 +38,8 @@ in
       cfg.package
       # The status icons are looked up in the icon theme.
       pkgs.adwaita-icon-theme
+      # Opens the links in notifications.
+      pkgs.xdg-utils
     ];
     environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 

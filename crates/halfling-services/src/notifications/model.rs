@@ -10,8 +10,8 @@ use halfling_ipc::notification::{Action, Urgency};
 use super::image::Image;
 use super::markup::Body;
 
-/// Popups that may wait for a free place. The oldest beyond this are only in
-/// the list.
+/// Popups that may wait for a free place, critical ones and others counted
+/// apart. The oldest beyond this are only in the list.
 const MOST_WAITING: usize = 100;
 
 /// The key of the action that clicking a notification invokes.
@@ -297,15 +297,17 @@ impl Center {
         }
     }
 
-    /// Dismisses everything in the list.
+    /// Dismisses everything in the list, and popups that the list was too short
+    /// for. Transient ones were never in it.
     pub fn clear(&mut self, now: Instant) -> Vec<Signal> {
         let mut signals = Vec::new();
         self.entries.retain(|entry| {
-            if entry.listed && !entry.closed {
+            let keep = entry.notification.transient;
+            if !keep && !entry.closed {
                 let id = entry.notification.id;
                 signals.push(Signal::Closed(id, Reason::Dismissed));
             }
-            !entry.listed
+            keep
         });
         signals.extend(self.settle(now));
         signals
@@ -455,18 +457,21 @@ impl Center {
         self.fill();
 
         // The queue: the oldest beyond its length give up their popup.
-        let mut waiting: Vec<u64> = self
-            .entries
-            .iter()
-            .filter(|e| e.popup == Popup::Waiting && !e.critical())
-            .map(|e| e.born)
-            .collect();
-        if waiting.len() > MOST_WAITING {
-            waiting.sort_unstable();
-            let first_kept = waiting[waiting.len() - MOST_WAITING];
-            for entry in &mut self.entries {
-                if entry.popup == Popup::Waiting && !entry.critical() && entry.born < first_kept {
-                    entry.popup = Popup::None;
+        for critical in [false, true] {
+            let waits = |e: &Entry| e.popup == Popup::Waiting && e.critical() == critical;
+            let mut waiting: Vec<u64> = self
+                .entries
+                .iter()
+                .filter(|e| waits(e))
+                .map(|e| e.born)
+                .collect();
+            if waiting.len() > MOST_WAITING {
+                waiting.sort_unstable();
+                let first_kept = waiting[waiting.len() - MOST_WAITING];
+                for entry in &mut self.entries {
+                    if waits(entry) && entry.born < first_kept {
+                        entry.popup = Popup::None;
+                    }
                 }
             }
         }

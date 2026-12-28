@@ -18,6 +18,8 @@ pub enum NotificationMsg {
     Activate(u32),
     Invoke(u32, String),
     Dismiss(u32),
+    /// A link in a body was clicked.
+    OpenLink(String),
     /// The pointer came onto a popup, or left it.
     Hover(u32, bool),
     Clear,
