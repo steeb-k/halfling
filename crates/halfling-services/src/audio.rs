@@ -23,7 +23,6 @@ struct Requested {
 
 struct Inner {
     store: Store<State>,
-    wp: astal_wp::Wp,
     audio: astal_wp::Audio,
     requested: RefCell<Requested>,
 }
@@ -38,7 +37,6 @@ impl Audio {
         let audio = wp.audio();
         let inner = Rc::new(Inner {
             store: Store::new(),
-            wp,
             audio,
             requested: RefCell::default(),
         });
@@ -50,12 +48,15 @@ impl Audio {
 
         let changed = inner.store.notifier();
         {
+            // Only the signal: reading `connected` always fails, because the
+            // library forgot it in its getter. Nor is it needed, as the
+            // endpoints are gone by the time a disconnect is announced.
             let changed = changed.clone();
-            inner.wp.connect_connected_notify(move |_| changed());
+            wp.connect_connected_notify(move |_| changed());
         }
         {
             let changed = changed.clone();
-            inner.wp.connect_ready(move |_| changed());
+            wp.connect_ready(move |_| changed());
         }
         // Real endpoints, not the library's stand-ins for "the default": those
         // are recreated when PipeWire restarts, and these say which they are.
@@ -147,22 +148,12 @@ impl Audio {
     }
 
     fn output(&self) -> Result<astal_wp::Endpoint, Error> {
-        connected(&self.0.wp)
-            .then(|| default_of(self.0.audio.speakers()))
-            .flatten()
-            .ok_or(Error::Unavailable(NO_OUTPUT))
+        default_of(self.0.audio.speakers()).ok_or(Error::Unavailable(NO_OUTPUT))
     }
 
     fn input(&self) -> Result<astal_wp::Endpoint, Error> {
-        connected(&self.0.wp)
-            .then(|| default_of(self.0.audio.microphones()))
-            .flatten()
-            .ok_or(Error::Unavailable(NO_INPUT))
+        default_of(self.0.audio.microphones()).ok_or(Error::Unavailable(NO_INPUT))
     }
-}
-
-fn connected(wp: &astal_wp::Wp) -> bool {
-    wp.property::<bool>("connected")
 }
 
 fn default_of(endpoints: Vec<astal_wp::Endpoint>) -> Option<astal_wp::Endpoint> {
@@ -173,10 +164,6 @@ fn read(inner: &Inner) -> State {
     let now = Instant::now();
     let mut requested = inner.requested.borrow_mut();
     let mut state = State::default();
-    if !connected(&inner.wp) {
-        *requested = Requested::default();
-        return state;
-    }
     match default_of(inner.audio.speakers()) {
         Some(output) => {
             state.available = true;
