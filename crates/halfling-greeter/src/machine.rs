@@ -61,6 +61,8 @@ pub enum Event {
     Entry {
         empty: bool,
     },
+    /// Somebody is there: a key, a click or the pointer moving.
+    Activity,
     /// A deadline from [`Machine::next_deadline`] has come.
     Tick,
 }
@@ -82,6 +84,8 @@ pub enum Action {
     Start,
     /// Keep biometrics out, or let them in.
     PasswordOnly(bool),
+    /// Keep the camera from looking until somebody is there, or let it.
+    FaceWaits(bool),
     /// Say yes to Gaze's request to confirm a recognized face.
     Confirm,
     /// Forget what was entered.
@@ -178,6 +182,10 @@ pub struct Machine {
     /// Whose biometrics are resting, and until when.
     resting: Option<(String, Instant)>,
     attempt: Attempt,
+    /// There has been input.
+    active: bool,
+    /// The camera did not look, for want of any.
+    face_waits: bool,
     entry_empty: bool,
     started: bool,
     silent: bool,
@@ -211,6 +219,8 @@ impl Machine {
             password_only: false,
             resting: None,
             attempt: Attempt::default(),
+            active: false,
+            face_waits: false,
             entry_empty: true,
             started: false,
             silent: false,
@@ -241,6 +251,7 @@ impl Machine {
             Event::Enter => self.enter(now, &mut out),
             Event::Escape { empty } => self.escape(empty, &mut out),
             Event::Entry { empty } => self.entry_empty = empty,
+            Event::Activity => self.activity(&mut out),
             Event::Tick => self.tick(now, &mut out),
         }
         self.advance(now, &mut out);
@@ -375,6 +386,30 @@ impl Machine {
         self.clear_attempt();
     }
 
+    fn activity(&mut self, out: &mut Vec<Action>) {
+        if !self.active {
+            self.active = true;
+            out.push(Action::FaceWaits(false));
+        }
+        self.let_face_look(out);
+    }
+
+    /// Starts over with the camera, if it has been waiting for somebody to be
+    /// there and nothing has been decided meanwhile.
+    fn let_face_look(&mut self, out: &mut Vec<Action>) {
+        if !self.active || !std::mem::take(&mut self.face_waits) {
+            return;
+        }
+        let begun = self.queued
+            || self.attempt.answered
+            || self.attempt.recognized
+            || self.attempt.authenticated;
+        if !begun && !self.restart && !self.stale {
+            self.restart = true;
+            self.end_scan(out);
+        }
+    }
+
     /// What the session so far showed is no longer true.
     fn clear_attempt(&mut self) {
         self.attempt = Attempt::default();
@@ -459,6 +494,7 @@ impl Machine {
                 Reply::Success => {
                     self.started = true;
                     self.password_only(false, out);
+                    out.push(Action::FaceWaits(true));
                     if let Some(user) = &self.user {
                         out.push(Action::Remember(user.clone()));
                     }
@@ -595,6 +631,10 @@ impl Machine {
             Line::Asks(factor, text) => {
                 self.attempt.confirm = messages::confirmation(&text).is_some();
                 *self.slot(factor) = Some(indicator::face_prompt(&text));
+            }
+            Line::Waits(_) => {
+                self.face_waits = true;
+                self.let_face_look(out);
             }
             Line::Success(factor) => {
                 self.attempt.recognized = true;

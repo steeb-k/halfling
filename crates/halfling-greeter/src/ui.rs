@@ -75,6 +75,8 @@ pub enum Input {
     Entry {
         empty: bool,
     },
+    /// The first key, click or movement of the pointer.
+    Activity,
     Power(Power),
 }
 
@@ -113,6 +115,7 @@ pub struct Ui {
     /// What the screen itself has to say, until the next thing entered.
     note: RefCell<Option<String>>,
     empty: Cell<bool>,
+    active: Cell<bool>,
     echo: Cell<bool>,
 }
 
@@ -331,6 +334,7 @@ impl Ui {
             view: RefCell::default(),
             note: RefCell::default(),
             empty: Cell::new(true),
+            active: Cell::default(),
             echo: Cell::default(),
         });
         ui.connect(&other, &back);
@@ -416,6 +420,7 @@ impl Ui {
             let Some(ui) = ui.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            ui.activity();
             if key != gdk::Key::Escape {
                 return glib::Propagation::Proceed;
             }
@@ -439,6 +444,30 @@ impl Ui {
             }
         });
         self.window.add_controller(keys);
+
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = Rc::downgrade(self);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(ui) = ui.upgrade() {
+                ui.activity();
+            }
+        });
+        self.window.add_controller(click);
+        let motion = gtk::EventControllerMotion::new();
+        let ui = Rc::downgrade(self);
+        let from = Cell::new(None::<(f64, f64)>);
+        motion.connect_motion(move |_, x, y| {
+            // The first event only says where the pointer already was.
+            let moved = from
+                .replace(Some((x, y)))
+                .is_some_and(|(a, b)| (a - x).abs() + (b - y).abs() > 1.0);
+            if moved && let Some(ui) = ui.upgrade() {
+                ui.activity();
+            }
+        });
+        self.window.add_controller(motion);
 
         for (power, row) in &self.power.rows {
             let power = *power;
@@ -484,6 +513,12 @@ impl Ui {
                     }
                 }
             });
+        }
+    }
+
+    fn activity(&self) {
+        if !self.active.replace(true) {
+            (self.send)(Input::Activity);
         }
     }
 

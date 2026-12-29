@@ -183,6 +183,11 @@ fn run() -> Option<()> {
         return None;
     }
 
+    if factor == Factor::Face && greeter::exists(&runtime.join(greeter::FACE_WAITS)) {
+        speaker.say(&Line::Waits(factor));
+        return None;
+    }
+
     // Exiting is what releases the reader and the camera: their daemons watch
     // for the caller to leave the bus.
     let watcher = speaker.clone();

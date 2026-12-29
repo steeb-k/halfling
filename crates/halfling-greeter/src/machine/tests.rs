@@ -49,6 +49,8 @@ struct Greetd {
     flag: bool,
     confirmed: bool,
     started: Option<String>,
+    /// The file that keeps the camera waiting.
+    face_waits: bool,
     start_fails: bool,
 }
 
@@ -90,6 +92,10 @@ impl Greetd {
                 At::Factor(index) => match self.factors.get(index) {
                     None => session.at = At::Password,
                     Some(_) if self.flag => session.at = At::Factor(index + 1),
+                    Some((Factor::Face, _)) if self.face_waits => {
+                        session.queue.push_back(info(Line::Waits(Factor::Face)));
+                        session.at = At::Factor(index + 1);
+                    }
                     Some(&(factor, _)) => {
                         session.queue.push_back(info(ready(factor)));
                         session.at = At::Scanning(index);
@@ -336,6 +342,10 @@ impl Rig {
                 self.greetd.confirmed = true;
                 self.greetd.produce()
             }
+            Action::FaceWaits(on) => {
+                self.greetd.face_waits = on;
+                None
+            }
             Action::Forget => {
                 self.typed = None;
                 None
@@ -412,9 +422,10 @@ fn a_finger_logs_in_with_no_key_pressed() {
     rig.recognize();
     assert!(started(&rig));
     assert_eq!(
-        rig.done[rig.done.len() - 3..],
+        rig.done[rig.done.len() - 4..],
         [
             Action::PasswordOnly(false),
+            Action::FaceWaits(true),
             Action::Remember("ada".into()),
             Action::Quit
         ]
@@ -777,6 +788,71 @@ fn a_silent_greetd_is_said_on_screen() {
     assert_eq!(rig.view().error.as_deref(), Some(NOT_ANSWERING));
     assert_eq!(rig.machine.next_deadline(), None);
     rig.recognize();
+    assert!(started(&rig));
+}
+
+/// A rig in the state the login before leaves behind.
+fn after_a_logout(factors: &[(Factor, Module)]) -> Rig {
+    let mut rig = Rig::new(factors);
+    rig.greetd.face_waits = true;
+    rig.event(Event::Show("ada".into()));
+    rig
+}
+
+#[test]
+fn a_login_leaves_the_camera_waiting() {
+    let mut rig = Rig::shown(&[FACE]);
+    rig.recognize();
+    assert!(started(&rig));
+    assert!(rig.greetd.face_waits);
+}
+
+#[test]
+fn after_a_logout_the_camera_waits_for_somebody() {
+    let mut rig = after_a_logout(&[FACE]);
+    assert_eq!(rig.view().face, None);
+    assert!(rig.view().prompt.is_some());
+    rig.wait(Duration::from_secs(600));
+    assert!(rig.greetd.face_waits && rig.view().face.is_none());
+    rig.event(Event::Activity);
+    assert!(rig.view().face.is_some());
+    rig.recognize();
+    assert!(started(&rig));
+}
+
+#[test]
+fn a_running_fingerprint_scan_makes_way_for_the_camera_once() {
+    let mut rig = after_a_logout(&[FACE, FINGER]);
+    assert!(rig.view().fingerprint.is_some());
+    rig.event(Event::Activity);
+    assert!(rig.view().face.is_some());
+    let created = |rig: &Rig| {
+        rig.done
+            .iter()
+            .filter(|action| matches!(action, Action::Create(_)))
+            .count()
+    };
+    assert_eq!(created(&rig), 2);
+    rig.event(Event::Activity);
+    assert_eq!(created(&rig), 2);
+}
+
+#[test]
+fn a_password_typed_while_the_camera_waits_needs_no_scan() {
+    let mut rig = after_a_logout(&[FACE]);
+    // Entered so fast that the first key's restart is still under way, or
+    // after it: either way it is what logs in.
+    rig.event(Event::Activity);
+    rig.type_in(PASSWORD);
+    assert!(started(&rig));
+}
+
+#[test]
+fn a_fingerprint_that_matched_is_not_thrown_away_by_a_key() {
+    let mut rig = after_a_logout(&[FACE, FINGER]);
+    rig.recognize();
+    assert!(started(&rig));
+    rig.event(Event::Activity);
     assert!(started(&rig));
 }
 

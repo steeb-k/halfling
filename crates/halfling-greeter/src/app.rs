@@ -155,6 +155,7 @@ impl Greeter {
             Msg::Input(Input::Enter) => self.step(Event::Enter),
             Msg::Input(Input::Escape { empty }) => self.step(Event::Escape { empty }),
             Msg::Input(Input::Entry { empty }) => self.step(Event::Entry { empty }),
+            Msg::Input(Input::Activity) => self.step(Event::Activity),
             Msg::Input(Input::Power(power)) => self.power(power),
         }
     }
@@ -189,6 +190,7 @@ impl Greeter {
                 });
             }
             Action::PasswordOnly(on) => self.runtime.password_only(on),
+            Action::FaceWaits(on) => self.runtime.face_waits(on),
             Action::Confirm => self.runtime.confirm(),
             Action::Forget => {
                 self.secret.replace(None);

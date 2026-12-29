@@ -18,6 +18,9 @@ pub const RUNTIME_DIR: &str = "/run/halfling-greeter";
 pub const PASSWORD_ONLY: &str = "password-only";
 /// The person pressed Enter to confirm a recognized face.
 pub const CONFIRM: &str = "confirm";
+/// Somebody has logged in since the login screen last saw any input. The camera
+/// would otherwise log a person who has just logged out straight back in.
+pub const FACE_WAITS: &str = "face-waits";
 /// Locked by a running login screen. Without it there is nobody to show a
 /// fingerprint or face prompt to, and no biometrics.
 pub const ALIVE: &str = "greeter.lock";
@@ -64,6 +67,8 @@ pub enum Line {
     Said(Factor, String),
     /// The module asks this: only ever to confirm a recognized face.
     Asks(Factor, String),
+    /// The factor did not run because of [`FACE_WAITS`].
+    Waits(Factor),
     /// The module succeeded: this login is the factor's doing.
     Success(Factor),
     /// The module is done and did not succeed.
@@ -79,6 +84,7 @@ impl Line {
         let (factor, kind, text) = match self {
             Self::Said(factor, text) => (factor, "said", text.as_str()),
             Self::Asks(factor, text) => (factor, "asks", text.as_str()),
+            Self::Waits(factor) => (factor, "waits", ""),
             Self::Success(factor) => (factor, "success", ""),
             Self::End(factor) => (factor, "end", ""),
         };
@@ -99,6 +105,7 @@ impl Line {
         Some(match kind {
             "said" => Self::Said(factor, text),
             "asks" => Self::Asks(factor, text),
+            "waits" => Self::Waits(factor),
             "success" => Self::Success(factor),
             "end" => Self::End(factor),
             _ => return None,
@@ -189,6 +196,7 @@ mod tests {
                 Factor::Face,
                 "Face Verified. Press Enter to confirm.".into(),
             ),
+            Line::Waits(Factor::Face),
             Line::Success(Factor::Fingerprint),
             Line::End(Factor::Fingerprint),
         ] {

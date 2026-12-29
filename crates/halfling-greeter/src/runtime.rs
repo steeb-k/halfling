@@ -78,6 +78,16 @@ impl Runtime {
         }
     }
 
+    /// Outlives this login screen: it is for the one after the next logout.
+    pub fn face_waits(&self, on: bool) {
+        let path = self.dir.join(greeter::FACE_WAITS);
+        if !on {
+            take_away(&path);
+        } else if let Err(error) = put(&path) {
+            log::warn!("cannot keep the camera waiting: {error}");
+        }
+    }
+
     pub fn confirm(&self) {
         let path = self.dir.join(greeter::CONFIRM);
         if let Err(error) = put(&path) {
@@ -120,11 +130,17 @@ mod tests {
         assert!(Alive::open(&dir).unwrap().is_held());
         runtime.password_only(true);
         runtime.confirm();
+        runtime.face_waits(true);
         assert!(greeter::exists(&dir.join(PASSWORD_ONLY)));
         drop(runtime);
         assert!(!greeter::exists(&dir.join(PASSWORD_ONLY)));
         assert!(!greeter::exists(&dir.join(CONFIRM)));
         assert!(!Alive::open(&dir).unwrap().is_held());
+        assert!(greeter::exists(&dir.join(greeter::FACE_WAITS)));
+        let next = Runtime::open(&dir);
+        assert!(greeter::exists(&dir.join(greeter::FACE_WAITS)));
+        next.face_waits(false);
+        assert!(!greeter::exists(&dir.join(greeter::FACE_WAITS)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
