@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use astal4::prelude::WindowExt as _;
 use gtk::accessible::Property;
 use gtk::cairo;
 use gtk::prelude::*;
@@ -13,6 +12,7 @@ use halfling_services::notifications::Shown;
 
 use super::card::Card;
 use crate::app::Msg;
+use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
 
 const NAMESPACE: &str = "halfling-notifications";
 /// Between the surface and the screen edges or bar; the cards have their own
@@ -47,7 +47,7 @@ pub fn placement(position: PopupPosition) -> Placement {
 
 pub struct Popups {
     shell: relm4::Sender<Msg>,
-    window: astal4::Window,
+    window: gtk::Window,
     column: gtk::Box,
     cards: Vec<Rc<Card>>,
     position: PopupPosition,
@@ -56,14 +56,11 @@ pub struct Popups {
 impl Popups {
     /// Built at once, and mapped only while there is something to show.
     pub fn new(shell: &relm4::Sender<Msg>) -> Self {
-        let window = astal4::Window::builder().namespace(NAMESPACE).build();
+        let window = layer::window(NAMESPACE, Layer::Overlay, KeyboardMode::None, Zone::Clear);
         window.add_css_class("halfling-notifications");
         window.set_title(Some("halfling notifications"));
         window.update_property(&[Property::Label("Notification popups")]);
-        window.set_layer(astal4::Layer::Overlay);
-        window.set_keymode(astal4::Keymode::None);
-        window.set_exclusivity(astal4::Exclusivity::Normal);
-        astal4::prelude::WindowExt::set_margin(&window, MARGIN);
+        layer::margin(&window, &layer::ALL, MARGIN);
         // So that it shrinks when cards go.
         window.set_resizable(false);
         window.set_hide_on_close(true);
@@ -101,16 +98,15 @@ impl Popups {
     }
 
     fn anchor(&mut self) {
-        use astal4::WindowAnchor as Anchor;
         let at = placement(self.position);
-        let mut anchor = if at.top { Anchor::TOP } else { Anchor::BOTTOM };
+        let mut edges = vec![if at.top { Edge::Top } else { Edge::Bottom }];
         if at.left {
-            anchor |= Anchor::LEFT;
+            edges.push(Edge::Left);
         }
         if at.right {
-            anchor |= Anchor::RIGHT;
+            edges.push(Edge::Right);
         }
-        self.window.set_anchor(anchor);
+        layer::anchor(&self.window, &edges);
     }
 
     /// `popups` has the newest first.
@@ -162,7 +158,7 @@ impl Popups {
 
 /// Lets clicks between and beside the cards through to what is behind: the
 /// surface is larger than they are, for their shadows.
-fn only_cards_take_input(window: &astal4::Window, column: &gtk::Box) {
+fn only_cards_take_input(window: &gtk::Window, column: &gtk::Box) {
     let (Some(surface), Some(clock)) = (window.surface(), window.frame_clock()) else {
         return;
     };

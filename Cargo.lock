@@ -136,30 +136,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "astal-io"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88e8b7a02abf9e5b6597f6a7ef4144a4d8a81588086e0e501d9d22c52a54cca9"
-dependencies = [
- "astal-io-sys",
- "gio",
- "glib",
-]
-
-[[package]]
-name = "astal-io-sys"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acd3513a8dce0b7c7364d115fd289ce7de8616ee7835f6999af1024bb203102"
-dependencies = [
- "gio-sys",
- "glib-sys",
- "gobject-sys",
- "libc",
- "system-deps",
-]
-
-[[package]]
 name = "astal-network"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -229,35 +205,6 @@ checksum = "66098d9890acfd349cdea516f4de22f8ddf6f1f4e5ce1a11f10fad354ec6bc73"
 dependencies = [
  "glib-sys",
  "gobject-sys",
- "libc",
- "system-deps",
-]
-
-[[package]]
-name = "astal4"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9b5d53310bc8b108b21638d08ec51d7bc168c33d40ba32735c4258bced6b88b"
-dependencies = [
- "astal-io",
- "astal4-sys",
- "gdk4",
- "gio",
- "glib",
- "gtk4",
-]
-
-[[package]]
-name = "astal4-sys"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd123a72ba2a6af554b1b796898fd4758610f71db7e10b4e103cc8bfb50bd9f0"
-dependencies = [
- "gdk4",
- "gio-sys",
- "glib-sys",
- "gtk4",
- "gtk4-sys",
  "libc",
  "system-deps",
 ]
@@ -837,6 +784,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "gtk4-layer-shell"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1d422cce9367945916b7a5083eedf67b0a5380d326af1943a0b5cef9afb6e48"
+dependencies = [
+ "bitflags",
+ "gdk4",
+ "glib",
+ "glib-sys",
+ "gtk4",
+ "gtk4-layer-shell-sys",
+ "libc",
+]
+
+[[package]]
+name = "gtk4-layer-shell-sys"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e386481f3d83ab32e4ee457d9706d4ebbafa29ea013f9ae5066070713d2efacc"
+dependencies = [
+ "gdk4-sys",
+ "glib-sys",
+ "gtk4-sys",
+ "libc",
+ "system-deps",
+]
+
+[[package]]
 name = "gtk4-macros"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -899,14 +874,13 @@ dependencies = [
 name = "halfling"
 version = "0.1.0"
 dependencies = [
- "astal-io",
  "astal-tray",
- "astal4",
  "chrono",
  "env_logger",
  "gio",
  "glib",
  "gtk4",
+ "gtk4-layer-shell",
  "halfling-config",
  "halfling-ipc",
  "halfling-lockinfo",

@@ -28,12 +28,11 @@ halfling-services = { path = "crates/halfling-services" }
 adw = { package = "libadwaita", version = "0.8" }
 astal-battery = "0.1"
 astal-bluetooth = "0.1"
-astal-io = "0.1"
 astal-network = "0.1"
 astal-tray = "0.1"
 astal-wp = "0.1"
-astal4 = "0.1"
 gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
+gtk4-layer-shell = "0.7"
 relm4 = { version = "0.10", features = ["libadwaita"] }
 
 # Must match the running niri; bump the two together.

@@ -12,14 +12,13 @@ halfling-lockinfo.workspace = true
 halfling-niri.workspace = true
 halfling-services.workspace = true
 adw.workspace = true
-astal-io.workspace = true
 astal-tray.workspace = true
-astal4.workspace = true
 chrono.workspace = true
 env_logger.workspace = true
 gio.workspace = true
 glib.workspace = true
 gtk = { workspace = true, features = ["v4_14"] }
+gtk4-layer-shell.workspace = true
 libc.workspace = true
 log.workspace = true
 notify.workspace = true

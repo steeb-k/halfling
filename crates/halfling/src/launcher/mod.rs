@@ -12,13 +12,13 @@ pub mod rows;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use astal4::prelude::WindowExt as _;
 use gtk::accessible::Property;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use halfling_services::apps::{self, App, Usage};
 
 use crate::app::Msg;
+use crate::layer::{self, KeyboardMode, Layer, Zone};
 use icons::Icons;
 use keys::{Act, Context, Key};
 use rows::Row;
@@ -56,7 +56,7 @@ struct Content {
 
 struct View {
     shell: relm4::Sender<Msg>,
-    window: astal4::Window,
+    window: gtk::Window,
     entry: gtk::SearchEntry,
     message: gtk::Label,
     status: gtk::Label,
@@ -228,19 +228,18 @@ fn factory(view: Weak<View>) -> gtk::SignalListItemFactory {
 impl Launcher {
     /// Builds the launcher, hidden.
     pub fn new(shell: &relm4::Sender<Msg>, usage: Rc<RefCell<Usage>>) -> Self {
-        let window = astal4::Window::builder().namespace(NAMESPACE).build();
+        // Exclusive: `on-demand` would get no keyboard while another surface
+        // holds it. Over the bar too: a click there closes it.
+        let window = layer::window(
+            NAMESPACE,
+            Layer::Overlay,
+            KeyboardMode::Exclusive,
+            Zone::Ignore,
+        );
         window.add_css_class("halfling-launcher");
         window.set_title(Some("halfling launcher"));
         window.update_property(&[Property::Label("Application launcher")]);
-        window.set_layer(astal4::Layer::Overlay);
-        // `on-demand` would get no keyboard while another surface holds it.
-        window.set_keymode(astal4::Keymode::Exclusive);
-        // Over the bar too: a click there closes it.
-        window.set_exclusivity(astal4::Exclusivity::Ignore);
-        {
-            use astal4::WindowAnchor as Anchor;
-            window.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        }
+        layer::anchor(&window, &layer::ALL);
         window.set_hide_on_close(true);
 
         let card = gtk::Box::new(gtk::Orientation::Vertical, 8);

@@ -5,13 +5,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use astal4::prelude::WindowExt as _;
 use gtk::accessible::Property;
 use gtk::glib;
 use gtk::prelude::*;
 use halfling_services::{audio, brightness};
 
 use crate::bar::status::volume_icon;
+use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
 
 const NAMESPACE: &str = "halfling-osd";
 /// From the bottom of the screen, in logical pixels.
@@ -55,23 +55,20 @@ pub fn brightness(state: &brightness::State) -> Content {
 }
 
 struct Surface {
-    window: astal4::Window,
+    window: gtk::Window,
     icon: gtk::Image,
     level: gtk::ProgressBar,
 }
 
 impl Surface {
     fn new() -> Self {
-        let window = astal4::Window::builder().namespace(NAMESPACE).build();
+        // No zone of its own, and clear of other people's.
+        let window = layer::window(NAMESPACE, Layer::Overlay, KeyboardMode::None, Zone::Clear);
         window.add_css_class("halfling-osd");
         window.set_title(Some("halfling popup"));
-        window.set_layer(astal4::Layer::Overlay);
-        window.set_keymode(astal4::Keymode::None);
-        // No zone of its own, and clear of other people's.
-        window.set_exclusivity(astal4::Exclusivity::Normal);
-        window.set_anchor(astal4::WindowAnchor::BOTTOM);
+        layer::anchor(&window, &[Edge::Bottom]);
         // The layer surface's margin, not the widget's.
-        astal4::prelude::WindowExt::set_margin_bottom(&window, MARGIN);
+        layer::margin(&window, &[Edge::Bottom], MARGIN);
 
         let icon = gtk::Image::new();
         icon.set_pixel_size(24);

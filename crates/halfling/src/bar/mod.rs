@@ -8,8 +8,6 @@ pub mod tray;
 mod window_title;
 mod workspaces;
 
-// Not the whole prelude: its `BoxExt` clashes with GTK's.
-use astal4::prelude::WindowExt as _;
 use gtk::gdk;
 use gtk::prelude::*;
 use halfling_config::{Bar, Module, Position};
@@ -18,6 +16,7 @@ use halfling_services::{audio, battery, bluetooth, brightness, network, power_pr
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::app::Msg;
+use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
 
 const NAMESPACE: &str = "halfling-bar";
 
@@ -132,11 +131,11 @@ impl SimpleComponent for BarWindow {
     type Init = BarInit;
     type Input = Update;
     type Output = ();
-    type Root = astal4::Window;
+    type Root = gtk::Window;
     type Widgets = ();
 
     fn init_root() -> Self::Root {
-        let window = astal4::Window::builder().namespace(NAMESPACE).build();
+        let window = layer::window(NAMESPACE, Layer::Top, KeyboardMode::None, Zone::Reserve);
         // Added, not set, to keep the `background` class the theme styles.
         window.add_css_class("halfling-bar");
         // For screen readers: the window itself is otherwise unnamed.
@@ -192,15 +191,16 @@ impl SimpleComponent for BarWindow {
         }
         root.set_child(Some(&content));
 
-        use astal4::WindowAnchor as Anchor;
-        root.set_gdkmonitor(&init.monitor);
-        root.set_anchor(match position {
-            Position::Top => Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
-            Position::Bottom => Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            Position::Left => Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
-            Position::Right => Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
-        });
-        root.set_exclusivity(astal4::Exclusivity::Exclusive);
+        layer::place_on(&root, &init.monitor);
+        layer::anchor(
+            &root,
+            match position {
+                Position::Top => &[Edge::Top, Edge::Left, Edge::Right],
+                Position::Bottom => &[Edge::Bottom, Edge::Left, Edge::Right],
+                Position::Left => &[Edge::Left, Edge::Top, Edge::Bottom],
+                Position::Right => &[Edge::Right, Edge::Top, Edge::Bottom],
+            },
+        );
         root.set_application(Some(&relm4::main_application()));
         root.present();
 

@@ -9,7 +9,6 @@ mod widgets;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use astal4::prelude::WindowExt as _;
 use gtk::accessible::Property;
 use gtk::gdk;
 use gtk::glib;
@@ -23,6 +22,7 @@ pub use model::{StatusClick, corner};
 use crate::app::Msg;
 use crate::bar::Update;
 use crate::bar::status::{battery_indicator, volume_icon};
+use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
 use crate::session::SessionAction;
 use model::Pill;
 use power::PowerSection;
@@ -68,7 +68,7 @@ const DND: usize = 5;
 const KEEP_AWAKE: usize = 6;
 
 pub struct QuickSettings {
-    window: astal4::Window,
+    window: gtk::Window,
     battery: gtk::Box,
     battery_icon: gtk::Image,
     battery_text: gtk::Label,
@@ -100,16 +100,18 @@ fn send(shell: &relm4::Sender<Msg>, message: PanelMsg) {
 impl QuickSettings {
     /// Builds the panel, hidden.
     pub fn new(shell: &relm4::Sender<Msg>) -> Self {
-        let window = astal4::Window::builder().namespace(NAMESPACE).build();
+        // Over fullscreen windows too, as it can be opened from the keyboard.
+        // No zone of its own, and clear of the bar's.
+        let window = layer::window(
+            NAMESPACE,
+            Layer::Overlay,
+            KeyboardMode::OnDemand,
+            Zone::Clear,
+        );
         window.add_css_class("halfling-quick-settings");
         window.set_title(Some("halfling quick settings"));
         window.update_property(&[Property::Label("Quick settings")]);
-        // Over fullscreen windows too, as it can be opened from the keyboard.
-        window.set_layer(astal4::Layer::Overlay);
-        window.set_keymode(astal4::Keymode::OnDemand);
-        // No zone of its own, and clear of the bar's.
-        window.set_exclusivity(astal4::Exclusivity::Normal);
-        astal4::prelude::WindowExt::set_margin(&window, MARGIN);
+        layer::margin(&window, &layer::ALL, MARGIN);
         // So that it shrinks again when the power menu closes.
         window.set_resizable(false);
         // The compositor closes it when its monitor goes; it is used again.
@@ -269,19 +271,14 @@ impl QuickSettings {
 
     /// Takes up what the config says about placement and slider ranges.
     pub fn configure(&mut self, config: &Config) {
-        use astal4::WindowAnchor as Anchor;
         let corner = model::corner(config.bar.position);
-        let vertical = if corner.top {
-            Anchor::TOP
-        } else {
-            Anchor::BOTTOM
-        };
+        let vertical = if corner.top { Edge::Top } else { Edge::Bottom };
         let horizontal = if corner.right {
-            Anchor::RIGHT
+            Edge::Right
         } else {
-            Anchor::LEFT
+            Edge::Left
         };
-        self.window.set_anchor(vertical | horizontal);
+        layer::anchor(&self.window, &[vertical, horizontal]);
         self.volume_max = config.audio.max;
         self.brightness_min = config.brightness.min;
         self.show_volume();

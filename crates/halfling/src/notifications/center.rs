@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use astal4::prelude::WindowExt as _;
 use gtk::accessible::Property;
 use gtk::gdk;
 use gtk::glib;
@@ -16,6 +15,7 @@ use relm4::adw;
 use super::card::Card;
 use super::{NotificationMsg, send};
 use crate::app::Msg;
+use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
 use crate::quick_settings::corner;
 
 const NAMESPACE: &str = "halfling-notification-center";
@@ -64,7 +64,7 @@ fn place(parent: &gtk::Box, child: &gtk::Box, before: Option<&gtk::Box>) {
 
 pub struct NotificationCenter {
     shell: relm4::Sender<Msg>,
-    window: astal4::Window,
+    window: gtk::Window,
     dnd: gtk::Switch,
     clear: gtk::Button,
     unavailable: gtk::Label,
@@ -80,7 +80,7 @@ pub struct NotificationCenter {
 }
 
 /// The position of the card that holds the keyboard.
-fn focused(window: &astal4::Window, cards: &[Rc<Card>]) -> Option<usize> {
+fn focused(window: &gtk::Window, cards: &[Rc<Card>]) -> Option<usize> {
     let focus = gtk::prelude::GtkWindowExt::focus(window)?;
     cards.iter().position(|card| focus.is_ancestor(&card.root))
 }
@@ -88,14 +88,16 @@ fn focused(window: &astal4::Window, cards: &[Rc<Card>]) -> Option<usize> {
 impl NotificationCenter {
     /// Builds the list, hidden.
     pub fn new(shell: &relm4::Sender<Msg>) -> Self {
-        let window = astal4::Window::builder().namespace(NAMESPACE).build();
+        let window = layer::window(
+            NAMESPACE,
+            Layer::Overlay,
+            KeyboardMode::OnDemand,
+            Zone::Clear,
+        );
         window.add_css_class("halfling-notification-center");
         window.set_title(Some("halfling notification list"));
         window.update_property(&[Property::Label("Notifications")]);
-        window.set_layer(astal4::Layer::Overlay);
-        window.set_keymode(astal4::Keymode::OnDemand);
-        window.set_exclusivity(astal4::Exclusivity::Normal);
-        astal4::prelude::WindowExt::set_margin(&window, MARGIN);
+        layer::margin(&window, &layer::ALL, MARGIN);
         window.set_resizable(false);
         window.set_hide_on_close(true);
 
@@ -214,19 +216,14 @@ impl NotificationCenter {
 
     /// Beside the end of the bar, as the quick settings panel is.
     pub fn set_bar(&self, bar: Position) {
-        use astal4::WindowAnchor as Anchor;
         let corner = corner(bar);
-        let vertical = if corner.top {
-            Anchor::TOP
-        } else {
-            Anchor::BOTTOM
-        };
+        let vertical = if corner.top { Edge::Top } else { Edge::Bottom };
         let horizontal = if corner.right {
-            Anchor::RIGHT
+            Edge::Right
         } else {
-            Anchor::LEFT
+            Edge::Left
         };
-        self.window.set_anchor(vertical | horizontal);
+        layer::anchor(&self.window, &[vertical, horizontal]);
     }
 
     pub fn visible(&self) -> bool {

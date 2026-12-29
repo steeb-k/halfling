@@ -5,6 +5,7 @@ mod bar;
 mod display_change;
 mod idle;
 mod launcher;
+mod layer;
 mod notifications;
 mod osd;
 mod panels;
