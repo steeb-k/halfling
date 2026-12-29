@@ -70,12 +70,13 @@ fn describe(entry: &Entry) -> Shown {
         Kind::Link => (
             preview.text,
             count(preview.more, "line"),
-            "insert-link-symbolic",
+            "web-browser-symbolic",
         ),
         Kind::Files => (
             preview.text,
             count(preview.more, "file"),
-            "folder-documents-symbolic",
+            // That for documents looks the same as that for text.
+            "folder-symbolic",
         ),
         Kind::Image => {
             let size = entry
@@ -351,7 +352,7 @@ impl Picker {
         scrolled.set_vexpand(true);
         scrolled.set_child(Some(&list));
         // It would be a stop for Tab at which nothing can be done.
-        scrolled.set_focusable(false);
+        scrolled.set_can_focus(false);
         card.append(&scrolled);
 
         // Asked in the card itself: a dialog may not have a layer surface as
