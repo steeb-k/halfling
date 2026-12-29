@@ -160,8 +160,12 @@ impl Ui {
         corner.append(&battery);
         corner.append(&suspend);
 
+        // A lock surface larger than its display is a protocol error: the lock
+        // screen would end, each time, and leave the session locked for good.
+        let page = gtk::ScrolledWindow::new();
+        page.set_child(Some(&middle));
         let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&middle));
+        overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
         window.set_child(Some(&overlay));
 
