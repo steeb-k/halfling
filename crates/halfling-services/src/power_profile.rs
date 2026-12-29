@@ -1,7 +1,4 @@
 //! power-profiles-daemon, over D-Bus.
-//!
-//! Not through `astal-powerprofiles`: its binding frees the list of profiles
-//! as if each entry had been allocated on its own, which they are not.
 
 use std::cell::RefCell;
 use std::rc::Rc;

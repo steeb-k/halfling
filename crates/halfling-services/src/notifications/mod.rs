@@ -1,9 +1,5 @@
 //! halfling as the session's notification server.
 //!
-//! Not through `astal-notifd`: it keeps the history in GSettings, lets the
-//! timer of a replaced notification end its replacement, cannot pause one
-//! popup's time and builds pictures from unchecked data.
-//!
 //! [`model`] decides what happens, [`markup`] and [`image`] make what was sent
 //! safe, and `server` speaks `org.freedesktop.Notifications`.
 

@@ -1,10 +1,6 @@
 //! The installed applications: reading their desktop entries, searching them,
 //! remembering which are used and starting them. Plain Rust, no GTK.
 //!
-//! Not through `astal-apps`: it starts programs as children, keeps its own
-//! cache in `~/.cache`, has neither accent folding nor typo tolerance, rescans
-//! on the main loop and offers no desktop actions.
-//!
 //! [`scan`] reads the directories it is given, [`search::results`] orders what
 //! was found, [`plan`] turns an entry into a command and [`launch`] carries it
 //! out.

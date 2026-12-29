@@ -3,16 +3,13 @@
   lib,
   rustPlatform,
   pkg-config,
-  gobject-introspection,
   wrapGAppsHook4,
   gtk4,
   gtk4-layer-shell,
   libadwaita,
   linux-pam,
   gsettings-desktop-schemas,
-  networkmanager,
   niri,
-  astalPkgs,
 }:
 let
   root = ../.;
@@ -34,7 +31,6 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     pkg-config
-    gobject-introspection
     wrapGAppsHook4
   ];
   buildInputs = [
@@ -42,15 +38,6 @@ rustPlatform.buildRustPackage {
     gtk4-layer-shell
     libadwaita
     linux-pam
-    astalPkgs.io
-    astalPkgs.astal4
-    astalPkgs.battery
-    astalPkgs.bluetooth
-    astalPkgs.network
-    astalPkgs.tray
-    astalPkgs.wireplumber
-    # libnm, which the network bindings link directly.
-    networkmanager
     # org.gnome.desktop.interface, for the desktop-wide color scheme.
     gsettings-desktop-schemas
   ];

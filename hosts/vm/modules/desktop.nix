@@ -57,7 +57,7 @@ in
   # Stand-ins that the Rust shell should eventually replace.
   systemd.user.services.polkit-agent = sessionService "Polkit authentication agent" "${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1";
 
-  # D-Bus services that the Astal libraries are clients of.
+  # Services that the shell is a client of.
   services.upower.enable = true;
   services.power-profiles-daemon.enable = true;
   hardware.bluetooth.enable = true;

@@ -1,6 +1,6 @@
 //! The system services halfling shows and controls. Each topic has a plain
 //! state (from `halfling_ipc::state`) and a handle with `state`, `subscribe`
-//! and its actions. No Astal, NetworkManager or GObject type is exposed, so a
+//! and its actions. No NetworkManager, BlueZ or GObject type is exposed, so a
 //! backend can be replaced without touching the shell. No GTK.
 //!
 //! Handles are cheap to clone and belong to the thread that runs the GLib main
