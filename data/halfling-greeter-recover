@@ -20,6 +20,9 @@ window=600
 screens=3
 most=6
 
+# The next request is not looked at before then, however fast they come.
+trap 'sleep 5' EXIT
+
 # Taken first, so that the path unit does not run this again for the same one.
 rm -rf -- "$request"
 

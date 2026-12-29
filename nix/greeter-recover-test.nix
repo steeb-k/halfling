@@ -18,6 +18,7 @@ pkgs.runCommand "halfling-greeter-recover" { } ''
   fi
   echo "loginctl $*" >> "$T/did"
   END
+  printf '#!${pkgs.runtimeShell}\n' > bin/sleep
   chmod +x bin/*
   export PATH=$PWD/bin:$PATH
 

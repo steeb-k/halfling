@@ -2,14 +2,15 @@
 # of the same name; the script decides whether it may.
 [Unit]
 Description=Restart greetd for a login screen that found it hung
-# Something writing the request over and over ends in the path unit failing.
-StartLimitIntervalSec=60
-StartLimitBurst=10
+# A start limit would leave the path unit failed, and with it no recovery, after
+# requests written over and over. The script spaces them out instead.
+StartLimitIntervalSec=0
 
 [Service]
-Type=oneshot
+# Not `oneshot`: greetd may wait with its start for jobs that are not done.
+Type=exec
 # systemd or logind not answering: nothing is restarted.
-TimeoutStartSec=90
+RuntimeMaxSec=90
 ExecStart=@libexecdir@/halfling-greeter-recover
 RuntimeDirectory=halfling-greeter-recover
 RuntimeDirectoryMode=0755
