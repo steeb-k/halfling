@@ -109,17 +109,33 @@ impl Properties {
         }
     }
 
-    /// The tooltip as Pango markup, or nothing.
-    fn tooltip_markup(&self) -> String {
+    /// The tooltip as Pango markup and as plain text, for a description that
+    /// is not markup after all. Empty if there is none.
+    fn tooltip(&self) -> (String, String) {
         let Some((title, description)) = &self.tooltip else {
-            return String::new();
+            return Default::default();
         };
-        let mut markup = glib::markup_escape_text(title).to_string();
-        if !description.is_empty() {
-            markup.push('\n');
-            markup.push_str(description);
+        let with = |title: &str| {
+            if description.is_empty() {
+                title.to_owned()
+            } else {
+                format!("{title}\n{description}")
+            }
+        };
+        (with(&glib::markup_escape_text(title)), with(title))
+    }
+
+    /// The name and the images of the icon to show now. An item that wants
+    /// attention need not have an icon for it.
+    fn icon(&self) -> (Option<&str>, &[Pixmap]) {
+        let name = self.attention_icon_name.as_deref();
+        let has_own =
+            name.is_some_and(|name| !name.is_empty()) || !self.attention_pixmaps.is_empty();
+        if self.needs_attention && has_own {
+            (name, &self.attention_pixmaps)
+        } else {
+            (self.icon_name.as_deref(), &self.icon_pixmaps)
         }
-        markup
     }
 
     /// Where the item's menu is, if it has one. KDE's applications give a
@@ -194,20 +210,14 @@ impl Item {
         (properties.title.clone(), properties.id.clone())
     }
 
-    pub fn tooltip_markup(&self) -> String {
-        self.properties.borrow().tooltip_markup()
+    /// As markup, and as plain text for when that is not valid.
+    pub fn tooltip(&self) -> (String, String) {
+        self.properties.borrow().tooltip()
     }
 
     pub fn icon(&self) -> Option<gio::Icon> {
         let properties = self.properties.borrow();
-        let (name, images) = if properties.needs_attention {
-            (
-                &properties.attention_icon_name,
-                &properties.attention_pixmaps,
-            )
-        } else {
-            (&properties.icon_name, &properties.icon_pixmaps)
-        };
+        let (name, images) = properties.icon();
         let mut theme = self.theme.borrow_mut();
         match properties.icon_theme_path.as_deref() {
             Some(root) if !root.is_empty() => {
@@ -218,7 +228,7 @@ impl Item {
             }
             _ => *theme = None,
         }
-        icon::icon(name.as_deref(), theme.as_mut(), images)
+        icon::icon(name, theme.as_mut(), images)
     }
 
     /// The item's menu, once it has been read.
@@ -362,7 +372,11 @@ mod tests {
         ));
         assert_eq!(item.id.as_deref(), Some("mail"));
         assert!(item.needs_attention);
-        assert_eq!(item.tooltip_markup(), "A &lt;b&gt;\n<i>two</i> new");
+        let (markup, plain) = item.tooltip();
+        assert_eq!(markup, "A &lt;b&gt;\n<i>two</i> new");
+        assert_eq!(plain, "A <b>\n<i>two</i> new");
+        // It has no icon of its own for that.
+        assert_eq!(item.icon().0, Some("mail-unread"));
         assert_eq!(item.icon_pixmaps[0].bytes, [1, 2, 3, 4]);
         assert_eq!(item.menu_path(), Some("/menu"));
 
@@ -381,9 +395,23 @@ mod tests {
     fn an_item_may_say_little() {
         let mut item = Properties::default();
         item.update(&reply("@a{sv} {}"));
-        assert_eq!(item.tooltip_markup(), "");
+        assert_eq!(item.tooltip(), Default::default());
+        assert_eq!(item.icon(), (None, &[][..]));
         assert_eq!(item.menu_path(), None);
         item.update(&reply("{'Menu': <objectpath '/NO_DBUSMENU'>}"));
         assert_eq!(item.menu_path(), None);
+    }
+
+    #[test]
+    fn an_attention_icon_is_shown_only_when_it_is_wanted() {
+        let mut item = Properties::default();
+        item.update(&reply(
+            "{'IconName': <'mail'>, 'AttentionIconName': <'mail-new'>, 'Status': <'Active'>}",
+        ));
+        assert_eq!(item.icon().0, Some("mail"));
+        item.update(&reply("{'Status': <'NeedsAttention'>}"));
+        assert_eq!(item.icon().0, Some("mail-new"));
+        item.update(&reply("{'AttentionIconName': <''>}"));
+        assert_eq!(item.icon().0, Some("mail"));
     }
 }

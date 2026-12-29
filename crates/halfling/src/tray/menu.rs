@@ -23,6 +23,14 @@ const SETTLE: Duration = Duration::from_millis(50);
 const PATIENCE: i32 = 300;
 /// No real menu nests this deep.
 const DEPTH: u32 = 16;
+/// Nor has this many entries. GTK makes a widget of each on the main loop.
+const ENTRIES: usize = 1000;
+/// Longer labels, in characters, are cut: a menu is as wide as its widest.
+const LONGEST: usize = 100;
+/// How many readings in a row may lead to asking for submenus to be filled.
+/// Some applications number their entries anew each time they are asked, and
+/// would otherwise be asked for ever.
+const ROUNDS: u32 = DEPTH;
 /// What a radio item's action holds while it is chosen.
 const CHOSEN: &str = "+";
 const NOT_CHOSEN: &str = "-";
@@ -36,10 +44,21 @@ struct Node {
 }
 
 impl Node {
-    fn parse(value: &glib::Variant, depth: u32) -> Option<Self> {
+    /// The root of a layout.
+    fn root(value: &glib::Variant) -> Option<Self> {
+        let mut room = ENTRIES;
+        let root = Self::parse(value, 0, &mut room);
+        if room == 0 {
+            log::debug!("a tray menu has too many entries; the rest are left out");
+        }
+        root
+    }
+
+    fn parse(value: &glib::Variant, depth: u32, room: &mut usize) -> Option<Self> {
         if value.type_().as_str() != "(ia{sv}av)" || depth > DEPTH {
             return None;
         }
+        *room = room.checked_sub(1)?;
         let mut node = Self {
             id: value.child_value(0).get()?,
             ..Self::default()
@@ -48,7 +67,7 @@ impl Node {
         node.children = value
             .child_value(2)
             .iter()
-            .filter_map(|child| Node::parse(&child.as_variant()?, depth + 1))
+            .filter_map(|child| Node::parse(&child.as_variant()?, depth + 1, room))
             .collect();
         Some(node)
     }
@@ -109,6 +128,14 @@ impl Node {
     }
 }
 
+/// A label or title as it is shown.
+fn shorten(text: &str) -> String {
+    match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
 /// The first key combination of a `shortcut`, an `aas`, as GTK writes it.
 fn accelerator(shortcut: &glib::Variant) -> Option<String> {
     let keys = shortcut.get::<Vec<Vec<String>>>()?.into_iter().next()?;
@@ -152,7 +179,7 @@ impl Entry {
         };
         Self {
             id: node.id,
-            label: node.text("label").unwrap_or_default().to_owned(),
+            label: shorten(node.text("label").unwrap_or_default()),
             kind,
             accelerator: node.properties.get("shortcut").and_then(accelerator),
             enabled: node.flag("enabled"),
@@ -216,7 +243,7 @@ fn sections(nodes: &[Node]) -> Vec<Section> {
         let title = node.text("x-kde-title");
         if title.is_some() || node.text("type") == Some("separator") {
             sections.push(Section {
-                title: title.map(str::to_owned),
+                title: title.map(shorten),
                 entries: Vec::new(),
             });
         } else if let Some(section) = sections.last_mut() {
@@ -345,6 +372,19 @@ fn every<'a>(sections: &'a [Section], found: &mut Vec<&'a Entry>) {
     }
 }
 
+/// The submenus that the application has yet to be told to fill, unless that
+/// has gone on for too long. One left out is filled when it is opened.
+fn to_fill(filled: &mut HashSet<i32>, submenus: &HashSet<i32>, rounds: &Cell<u32>) -> Vec<i32> {
+    filled.retain(|id| submenus.contains(id));
+    let new: Vec<i32> = submenus.difference(filled).copied().collect();
+    if new.is_empty() || rounds.get() >= ROUNDS {
+        return Vec::new();
+    }
+    rounds.set(rounds.get() + 1);
+    filled.extend(&new);
+    new
+}
+
 /// The arguments of `Event`.
 fn event_parameters(id: i32, event: &str) -> glib::Variant {
     (id, event, 0_i32.to_variant(), 0_u32).to_variant()
@@ -383,6 +423,8 @@ pub struct Menu {
     made: RefCell<HashMap<String, (Kind, gio::SimpleAction)>>,
     /// Submenus the application has been told to fill.
     filled: RefCell<HashSet<i32>>,
+    /// Readings that led to more of that since the menu was last opened.
+    rounds: Cell<u32>,
     /// A reading is on its way.
     scheduled: Cell<bool>,
     signals: RefCell<Vec<gio::SignalSubscription>>,
@@ -410,6 +452,7 @@ impl Menu {
             actions: gio::SimpleActionGroup::new(),
             made: RefCell::default(),
             filled: RefCell::default(),
+            rounds: Cell::new(0),
             scheduled: Cell::new(false),
             signals: RefCell::default(),
             on_loaded: Box::new(on_loaded),
@@ -462,7 +505,25 @@ impl Menu {
 
     /// Lets the application bring the menu up to date, then runs `open`.
     pub fn about_to_open(self: &Rc<Self>, open: impl FnOnce() + 'static) {
+        self.rounds.set(0);
         self.about_to_show(0, PATIENCE, open);
+    }
+
+    /// The menu is off the screen. GTK leaves a submenu that was open marked
+    /// so, and the application would not hear of its next opening.
+    pub fn closed(&self) {
+        let submenus: Vec<_> = self
+            .made
+            .borrow()
+            .values()
+            .filter(|(kind, _)| *kind == Kind::Submenu)
+            .map(|(_, action)| action.clone())
+            .collect();
+        for submenu in submenus {
+            if submenu.state().and_then(|state| state.get::<bool>()) == Some(true) {
+                submenu.change_state(&false.to_variant());
+            }
+        }
     }
 
     fn about_to_show(self: &Rc<Self>, id: i32, patience: i32, then: impl FnOnce() + 'static) {
@@ -513,7 +574,7 @@ impl Menu {
                 let Some(menu) = weak.upgrade() else { return };
                 let layout = match reply {
                     // `(u(ia{sv}av))`: a revision and the root.
-                    Ok(reply) if reply.n_children() == 2 => Node::parse(&reply.child_value(1), 0),
+                    Ok(reply) if reply.n_children() == 2 => Node::root(&reply.child_value(1)),
                     Ok(_) => None,
                     Err(error) => {
                         log::debug!("cannot read a tray menu: {error}");
@@ -556,12 +617,14 @@ impl Menu {
         });
         // Some applications fill a submenu only when told it will be shown,
         // and one that fills while it opens makes the menu jump.
-        for entry in entries.iter().filter(|entry| entry.opens()) {
-            let id = entry.id;
-            if self.filled.borrow_mut().insert(id) {
-                self.address.event(id, "opened");
-                self.about_to_show(id, -1, || {});
-            }
+        let submenus: HashSet<i32> = entries
+            .iter()
+            .filter(|entry| entry.opens())
+            .map(|entry| entry.id)
+            .collect();
+        for id in to_fill(&mut self.filled.borrow_mut(), &submenus, &self.rounds) {
+            self.address.event(id, "opened");
+            self.about_to_show(id, -1, || {});
         }
     }
 
@@ -660,7 +723,7 @@ mod tests {
     /// The root of a layout whose children are these.
     fn layout(children: &[String]) -> Node {
         let text = format!("(0, @a{{sv}} {{}}, @av [{}])", children.join(", "));
-        Node::parse(&glib::Variant::parse(None, &text).unwrap(), 0).unwrap()
+        Node::root(&glib::Variant::parse(None, &text).unwrap()).unwrap()
     }
 
     fn node(id: i32, properties: &str, children: &[String]) -> String {
@@ -810,9 +873,43 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_has_an_end() {
+        let many: Vec<_> = (1..=2000)
+            .map(|id| node(id, "{'label': <'x'>}", &[]))
+            .collect();
+        // The root counts too.
+        assert_eq!(layout(&many).children.len(), ENTRIES - 1);
+
+        let long = "é".repeat(LONGEST + 1);
+        let root = layout(&[node(1, &format!("{{'label': <'{long}'>}}"), &[])]);
+        let label = &sections(&root.children)[0].entries[0].label;
+        assert_eq!(*label, format!("{}…", "é".repeat(LONGEST)));
+        assert_eq!(shorten("Quit"), "Quit");
+    }
+
+    #[test]
+    fn submenus_are_filled_once_and_not_for_ever() {
+        let (mut filled, rounds) = (HashSet::new(), Cell::new(0));
+        let mut fill = |ids: &[i32]| {
+            let mut new = to_fill(&mut filled, &ids.iter().copied().collect(), &rounds);
+            new.sort_unstable();
+            new
+        };
+        assert_eq!(fill(&[1, 2]), [1, 2]);
+        assert!(fill(&[1, 2]).is_empty());
+        assert_eq!(fill(&[2, 3]), [3]);
+        // Numbered anew after every reading.
+        let asked = (10..1000).filter(|&id| !fill(&[id]).is_empty()).count();
+        assert_eq!(asked, ROUNDS as usize - 2);
+        // Until the menu is opened again.
+        rounds.set(0);
+        assert_eq!(fill(&[2000]), [2000]);
+    }
+
+    #[test]
     fn nonsense_is_not_a_menu() {
         let wrong = glib::Variant::parse(None, "('x',)").unwrap();
-        assert!(Node::parse(&wrong, 0).is_none());
+        assert!(Node::root(&wrong).is_none());
         assert_eq!(event_parameters(3, "clicked").type_().as_str(), "(isvu)");
     }
 }

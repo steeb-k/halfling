@@ -101,7 +101,9 @@ fn parse(property: impl Fn(&str) -> Option<Variant>) -> State {
     };
     let is_battery =
         number("Type").is_some_and(|kind| kind != TYPE_UNKNOWN && kind != TYPE_LINE_POWER);
-    let percentage = property("Percentage").and_then(|value| value.get::<f64>());
+    let percentage = property("Percentage")
+        .and_then(|value| value.get::<f64>())
+        .filter(|percentage| percentage.is_finite());
     let (Some(true), true, Some(percentage)) = (flag("IsPresent"), is_battery, percentage) else {
         return State::default();
     };
@@ -167,5 +169,7 @@ mod tests {
         let line = device("{'Type': <uint32 1>, 'IsPresent': <true>, 'Percentage': <0.0>}");
         assert_eq!(line, State::default());
         assert_eq!(device("@a{sv} {}"), State::default());
+        let odd = device("{'Type': <uint32 2>, 'IsPresent': <true>, 'Percentage': <nan>}");
+        assert_eq!(odd, State::default());
     }
 }

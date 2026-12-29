@@ -48,7 +48,7 @@ struct Parts {
 
 impl Parts {
     /// Takes up the item's current icon, words and menu.
-    fn refresh(&self) {
+    fn refresh(self: &Rc<Self>) {
         let item = &self.item;
         match item.icon() {
             Some(icon) => self.image.set_from_gicon(&icon),
@@ -60,18 +60,18 @@ impl Parts {
         let name = name(title, id, item.id());
         self.button.update_property(&[Property::Label(&name)]);
 
-        let markup = item.tooltip_markup();
+        let (markup, plain) = item.tooltip();
         if markup.trim().is_empty() {
             self.button.set_tooltip_text(Some(&name));
         } else if gtk::pango::parse_markup(&markup, '\0').is_ok() {
             self.button.set_tooltip_markup(Some(&markup));
         } else {
-            self.button.set_tooltip_text(Some(&markup));
+            self.button.set_tooltip_text(Some(&plain));
         }
         self.refresh_menu();
     }
 
-    fn refresh_menu(&self) {
+    fn refresh_menu(self: &Rc<Self>) {
         let menu = self.item.menu();
         // Only on a real change: setting a model again closes an open menu.
         // What is in one menu changes in place.
@@ -87,6 +87,13 @@ impl Parts {
             let popover = gtk::PopoverMenu::from_model(None::<&gio::MenuModel>);
             popover.set_parent(&self.frame);
             popover.set_position(self.side);
+            let weak = Rc::downgrade(self);
+            popover.connect_closed(move |_| {
+                let menu = weak.upgrade().and_then(|parts| parts.menu.borrow().clone());
+                if let Some(menu) = menu {
+                    menu.closed();
+                }
+            });
             self.popover.replace(Some(popover));
         }
         if let Some(popover) = self.popover.borrow().as_ref() {

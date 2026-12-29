@@ -361,12 +361,16 @@ impl Session {
                 match query {
                     Query::Subscription => {}
                     Query::Server => self.ask_for_defaults(&mut cursor, &mut step),
-                    Query::Sink => match body(&mut cursor, self.version) {
-                        Ok(sink) => self.found.output = Some(output(sink)),
+                    Query::Sink => match device(&mut cursor, self.version) {
+                        Ok((sink, _)) => self.found.output = Some(sink),
                         Err(error) => log::warn!("cannot read the audio output: {error}"),
                     },
-                    Query::Source => match body(&mut cursor, self.version) {
-                        Ok(source) => self.found.input = input(source),
+                    Query::Source => match device(&mut cursor, self.version) {
+                        // A monitor is what the server offers as the default
+                        // source when there is no microphone.
+                        Ok((source, monitor_of)) => {
+                            self.found.input = monitor_of.is_none().then_some(source);
+                        }
                         Err(error) => log::warn!("cannot read the microphone: {error}"),
                     },
                 }
@@ -427,36 +431,32 @@ impl Session {
     }
 }
 
-fn text(description: Option<CString>, name: &CString) -> String {
-    description
-        .as_ref()
-        .unwrap_or(name)
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn volumes(volume: &protocol::ChannelVolume) -> Vec<u32> {
-    volume.channels().iter().map(|v| v.as_u32()).collect()
-}
-
-fn output(sink: protocol::SinkInfo) -> Device {
-    Device {
-        index: sink.index,
-        volumes: volumes(&sink.cvolume),
-        muted: sink.muted,
-        description: text(sink.description, &sink.name),
-    }
-}
-
-/// `None` for the monitor of an output, which the server offers as the default
-/// source when there is no microphone.
-fn input(source: protocol::SourceInfo) -> Option<Device> {
-    source.monitor_of_sink_index.is_none().then(|| Device {
-        index: source.index,
-        volumes: volumes(&source.cvolume),
-        muted: source.muted,
-        description: text(source.description, &source.name),
-    })
+/// A sink or a source, which begin alike, and the index of the monitor of that
+/// sink or of the sink that this source monitors. Reads no further than that:
+/// the crate gives up on the whole device over a sound format or a kind of port
+/// that it does not know, and none of that matters here.
+fn device(cursor: &mut Cursor<&[u8]>, version: u16) -> io::Result<(Device, Option<u32>)> {
+    let mut read = || -> Result<_, protocol::ProtocolError> {
+        let mut fields = protocol::TagStructReader::new(cursor, version);
+        let index = fields.read_index()?;
+        let name = fields.read_string_non_null()?;
+        let description = fields.read_string()?.unwrap_or(name);
+        let _: protocol::SampleSpec = fields.read()?;
+        let _: protocol::ChannelMap = fields.read()?;
+        let _owner = fields.read_index()?;
+        let volume: protocol::ChannelVolume = fields.read()?;
+        let muted = fields.read_bool()?;
+        let monitor = fields.read_index()?;
+        Ok((index, description, volume, muted, monitor))
+    };
+    let (index, description, volume, muted, monitor) = read().map_err(invalid)?;
+    let device = Device {
+        index: index.ok_or_else(|| invalid("a device without an index"))?,
+        description: description.to_string_lossy().into_owned(),
+        volumes: volume.channels().iter().map(|v| v.as_u32()).collect(),
+        muted,
+    };
+    Ok((device, monitor))
 }
 
 #[cfg(test)]
@@ -554,6 +554,25 @@ mod tests {
         let (mut session, first) = Session::new(VERSION);
         let step = answer_round(&mut session, first[1].0, Some(3));
         assert_eq!(step.snapshot.unwrap().input, None);
+    }
+
+    #[test]
+    fn an_unknown_sound_format_does_not_hide_a_device() {
+        let mut bytes = reply(5, &sink());
+        // The encoding of the last format, before its empty property list:
+        // TrueHD, which the crate does not know.
+        let encoding = bytes.len() - 3;
+        assert_eq!(bytes[encoding], protocol::FormatEncoding::Pcm as u8);
+        bytes[encoding] = 7;
+        let after_head = || {
+            let mut cursor = Cursor::new(bytes.as_slice());
+            Command::read_tag_prefixed(&mut cursor, VERSION).unwrap();
+            cursor
+        };
+        assert!(body::<protocol::SinkInfo>(&mut after_head(), VERSION).is_err());
+        let (found, _) = device(&mut after_head(), VERSION).unwrap();
+        assert_eq!((found.index, found.muted), (3, true));
+        assert_eq!(found.description, "Speakers");
     }
 
     #[test]

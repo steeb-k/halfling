@@ -1,6 +1,6 @@
 //! Turning what an item says about its icon into something to draw.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,11 @@ fn pixbuf(pixmaps: &[Pixmap]) -> Option<Pixbuf> {
     ))
 }
 
+/// How many files and directories are looked at below an item's icon
+/// directory. Applications bring a few icons; whole themes are GTK's to search,
+/// and looking through one here would hold up the main loop.
+const LOOKED_AT: usize = 5000;
+
 /// The files under an item's own icon directory, which is not necessarily laid
 /// out as a theme: any file there with the right name will do.
 pub(super) struct Index {
@@ -93,8 +98,11 @@ impl Index {
         self.directories.clear();
         // By identity, so that a link back up is followed only once.
         let mut visited = HashSet::new();
-        let mut waiting = vec![self.root.clone()];
-        while let Some(directory) = waiting.pop() {
+        // The nearest first, so that a tree too large to search still gives
+        // what is at the top of it.
+        let mut waiting = VecDeque::from([self.root.clone()]);
+        let mut left = LOOKED_AT;
+        while let Some(directory) = waiting.pop_front() {
             let Ok(metadata) = fs::metadata(&directory) else {
                 continue;
             };
@@ -107,9 +115,17 @@ impl Index {
                 continue;
             };
             for entry in entries.flatten() {
+                if left == 0 {
+                    log::debug!("{} holds too much to search", self.root.display());
+                    return;
+                }
+                left -= 1;
                 let path = entry.path();
-                if path.is_dir() {
-                    waiting.push(path);
+                let is_directory = entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && path.is_dir()));
+                if is_directory {
+                    waiting.push_back(path);
                 } else if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
                     self.files.entry(stem.to_owned()).or_insert(path);
                 }
@@ -208,6 +224,22 @@ mod tests {
         // In case the clock is too coarse to show the change.
         index.directories[0].1 = None;
         assert_eq!(index.find("chat"), Some(root.join("chat.svg")));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_large_tree_is_searched_only_so_far() {
+        let root = std::env::temp_dir().join(format!("halfling-many-icons-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let deep = root.join("deep");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(root.join("near.png"), "").unwrap();
+        for n in 0..LOOKED_AT + 10 {
+            fs::write(deep.join(format!("{n}.png")), "").unwrap();
+        }
+        let mut index = Index::new(&root);
+        assert_eq!(index.files.len(), LOOKED_AT - 1);
+        assert_eq!(index.find("near"), Some(root.join("near.png")));
         fs::remove_dir_all(&root).unwrap();
     }
 }
