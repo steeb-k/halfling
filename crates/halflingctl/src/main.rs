@@ -15,7 +15,9 @@ use halfling_ipc::{
     BarAction, BrightnessAction, ClientError, IdleAction, Page, ProfileAction, QuickSettingsAction,
     Request, Response, SettingsPage, VolumeAction,
     apps::{AppEntry, LauncherAction},
-    capture::{CaptureAction, CaptureMode, MOST_DELAY, Take},
+    capture::{
+        CaptureAction, CaptureMode, MOST_DELAY, Record, RecordAction, RecordMode, Sound, Take,
+    },
     clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry},
     notification::{DndAction, Entry, NotificationAction, Urgency},
 };
@@ -81,7 +83,7 @@ enum Command {
     /// The applications the launcher lists.
     #[command(subcommand)]
     Apps(AppsCommand),
-    /// Take a screenshot, to the clipboard and a file; without a mode, open the toolbar.
+    /// Take a screenshot or record the screen; without a mode, open the toolbar.
     Capture {
         #[command(subcommand)]
         mode: Option<CaptureCommand>,
@@ -157,6 +159,88 @@ enum CaptureCommand {
     Window(CaptureOptions),
     /// The focused output.
     Screen(CaptureOptions),
+    /// Record the screen to a video file.
+    #[command(subcommand)]
+    Record(RecordCommand),
+}
+
+#[derive(Subcommand)]
+enum RecordCommand {
+    /// Start recording.
+    Start {
+        /// The focused output, or a region chosen in the selector.
+        target: RecordTarget,
+        /// Sound to record with it.
+        #[arg(long, default_value = "none")]
+        audio: SoundName,
+        /// Seconds to wait first.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=i64::from(MOST_DELAY)))]
+        delay: u32,
+        /// Include the pointer.
+        #[arg(long)]
+        pointer: bool,
+        /// Frames per second, 30 or 60; `capture.frame_rate` if not given.
+        #[arg(long, value_parser = frame_rate)]
+        fps: Option<u32>,
+    },
+    /// Stop and finish the file, printing its path.
+    Stop,
+    /// Start a screen recording, or stop the running one.
+    Toggle,
+    /// Say whether something is being recorded.
+    Status,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RecordTarget {
+    Screen,
+    Region,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SoundName {
+    None,
+    Output,
+    Mic,
+    Both,
+}
+
+fn frame_rate(text: &str) -> Result<u32, String> {
+    match text.parse() {
+        Ok(rate @ (30 | 60)) => Ok(rate),
+        _ => Err("30 or 60".into()),
+    }
+}
+
+impl RecordCommand {
+    fn action(self) -> RecordAction {
+        match self {
+            Self::Start {
+                target,
+                audio,
+                delay,
+                pointer,
+                fps,
+            } => RecordAction::Start(Record {
+                mode: match target {
+                    RecordTarget::Screen => RecordMode::Screen,
+                    RecordTarget::Region => RecordMode::Region,
+                },
+                audio: match audio {
+                    SoundName::None => Sound::None,
+                    SoundName::Output => Sound::Output,
+                    SoundName::Mic => Sound::Mic,
+                    SoundName::Both => Sound::Both,
+                },
+                delay,
+                pointer,
+                fps,
+            }),
+            Self::Stop => RecordAction::Stop,
+            Self::Toggle => RecordAction::Toggle,
+            Self::Status => RecordAction::Status,
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -173,11 +257,20 @@ struct CaptureOptions {
 }
 
 impl CaptureCommand {
+    fn action(self) -> CaptureAction {
+        match self {
+            Self::Record(command) => CaptureAction::Record(command.action()),
+            screenshot => CaptureAction::Take(screenshot.take()),
+        }
+    }
+
+    /// Not for [`Self::Record`].
     fn take(self) -> Take {
         let (mode, options) = match self {
             Self::Region(options) => (CaptureMode::Region, options),
             Self::Window(options) => (CaptureMode::Window, options),
             Self::Screen(options) => (CaptureMode::Screen, options),
+            Self::Record(_) => unreachable!("handled by `action`"),
         };
         Take {
             mode,
@@ -385,7 +478,7 @@ fn main() -> ExitCode {
         },
         Command::Capture { mode } => Request::Capture {
             action: match mode {
-                Some(mode) => CaptureAction::Take(mode.take()),
+                Some(mode) => mode.action(),
                 None => CaptureAction::Toolbar,
             },
         },
@@ -546,6 +639,7 @@ fn send(request: &Request, json: bool) -> ExitCode {
                 println!("{}", if inhibited { "inhibited" } else { "allowed" });
             }
             Response::Apps { apps } => print!("{}", applications(&apps)),
+            Response::Recording(recording) => println!("{}", recording_line(&recording)),
             // Nothing to say when no file was kept.
             Response::Captured { path } => {
                 if let Some(path) = path {
@@ -575,6 +669,15 @@ fn exit_code(response: &Response) -> u8 {
         Response::Unavailable { .. } => UNAVAILABLE,
         _ => 0,
     }
+}
+
+/// `capture record status` for people.
+fn recording_line(recording: &halfling_ipc::capture::Recording) -> String {
+    let Some(what) = &recording.what else {
+        return "not recording".into();
+    };
+    let (minutes, seconds) = (recording.seconds / 60, recording.seconds % 60);
+    format!("{} {what} {minutes}:{seconds:02}", recording.state)
 }
 
 /// `notifications list` for people.
@@ -926,6 +1029,51 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["x", "capture"]).is_ok());
         assert!(take(&["x", "capture", "window", "--delay", "61"]).is_none());
+
+        let action = |args: &[&str]| match Cli::try_parse_from(args).ok()?.command {
+            Command::Capture { mode: Some(mode) } => Some(mode.action()),
+            _ => None,
+        };
+        assert_eq!(
+            action(&[
+                "x",
+                "capture",
+                "record",
+                "start",
+                "region",
+                "--audio",
+                "both",
+                "--fps",
+                "60",
+                "--delay",
+                "3",
+                "--pointer"
+            ]),
+            Some(CaptureAction::Record(RecordAction::Start(Record {
+                mode: RecordMode::Region,
+                audio: Sound::Both,
+                delay: 3,
+                pointer: true,
+                fps: Some(60),
+            })))
+        );
+        assert_eq!(
+            action(&["x", "capture", "record", "start", "screen"]),
+            Some(CaptureAction::Record(
+                RecordAction::Start(Record::default())
+            ))
+        );
+        assert_eq!(
+            action(&["x", "capture", "record", "stop"]),
+            Some(CaptureAction::Record(RecordAction::Stop))
+        );
+        for bad in [
+            &["x", "capture", "record", "start", "window"][..],
+            &["x", "capture", "record", "start", "screen", "--fps", "45"],
+            &["x", "capture", "record", "start"],
+        ] {
+            assert!(action(bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]

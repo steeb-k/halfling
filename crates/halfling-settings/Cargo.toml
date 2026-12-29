@@ -14,3 +14,4 @@ adw = { workspace = true, features = ["v1_5"] }
 gtk = { workspace = true, features = ["v4_18"] }
 relm4.workspace = true
 chrono.workspace = true
+serde_json.workspace = true

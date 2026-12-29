@@ -168,6 +168,15 @@ impl SessionLock {
         todo
     }
 
+    /// Holds the waits off while halfling needs the machine awake.
+    pub fn set_held_awake(&mut self, on: bool) -> Vec<idle::Do> {
+        if on == self.policy.held() {
+            return Vec::new();
+        }
+        self.policy.set_held(on);
+        self.restart_waits()
+    }
+
     pub fn notice(&mut self, notice: wayland::Notice) -> Vec<idle::Do> {
         if notice.generation != self.generation {
             return Vec::new();

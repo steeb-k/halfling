@@ -1,12 +1,14 @@
 //! Volume and mute of the default output and input, over the PulseAudio
 //! protocol, which PipeWire serves through `pipewire-pulse`.
 
+mod mix;
 mod pulse;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
+pub use self::mix::{Mix, unload_leftovers};
 use futures_util::StreamExt;
 pub use halfling_ipc::state::Audio as State;
 
@@ -69,6 +71,11 @@ impl Audio {
 
     pub fn subscribe(&self, callback: impl Fn(&State) + 'static) -> Subscription {
         self.0.store.subscribe(callback)
+    }
+
+    /// What a recorder is to listen to.
+    pub fn record_sources(&self) -> Sources {
+        sources_of(&self.0.snapshot.borrow())
     }
 
     /// 1.0 is 100%.
@@ -137,6 +144,27 @@ impl Audio {
     }
 }
 
+/// The server's names for the two things that can be recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sources {
+    /// What the default output plays.
+    pub output: Option<String>,
+    /// The default microphone.
+    pub mic: Option<String>,
+}
+
+fn sources_of(snapshot: &Snapshot) -> Sources {
+    Sources {
+        output: snapshot.output.as_ref().map(|output| {
+            output
+                .monitor
+                .clone()
+                .unwrap_or_else(|| format!("{}.monitor", output.name))
+        }),
+        mic: snapshot.input.as_ref().map(|input| input.name.clone()),
+    }
+}
+
 fn read(inner: &Inner) -> State {
     state_of(
         &inner.snapshot.borrow(),
@@ -181,6 +209,8 @@ mod tests {
     fn device(volumes: &[u32], muted: bool) -> Device {
         Device {
             index: 1,
+            name: "alsa_output.x".into(),
+            monitor: None,
             description: "Speakers".into(),
             volumes: volumes.to_vec(),
             muted,
@@ -217,5 +247,11 @@ mod tests {
         assert_eq!(state.volume, 0.5);
         assert_eq!(state.output_name.as_deref(), Some("Speakers"));
         assert!(state.available && !state.muted && !state.input_present);
+        let sources = sources_of(&Snapshot {
+            output: Some(device(&[1], false)),
+            input: None,
+        });
+        assert_eq!(sources.output.as_deref(), Some("alsa_output.x.monitor"));
+        assert_eq!(sources.mic, None);
     }
 }

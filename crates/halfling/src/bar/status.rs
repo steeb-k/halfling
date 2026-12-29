@@ -286,7 +286,8 @@ impl BarModule for Status {
             Update::Niri(_)
             | Update::PowerProfile(_)
             | Update::Brightness(_)
-            | Update::Notifications(_) => {}
+            | Update::Notifications(_)
+            | Update::Recording(_) => {}
         }
     }
 }

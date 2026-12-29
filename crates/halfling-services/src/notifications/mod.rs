@@ -22,7 +22,7 @@ pub use halfling_ipc::notification::{Action, Entry, Urgency};
 pub use image::Image;
 pub use markup::Body;
 pub use model::{DEFAULT, Limits, Notification, Shown, grouped};
-pub use own::Post;
+pub use own::{Post, Slot};
 
 use crate::Subscription;
 use crate::store::Store;
@@ -179,6 +179,12 @@ impl Notifications {
         self.act(|center, now| ((), center.set_limits(limits, now)));
     }
 
+    /// Holds popups back as Do Not Disturb does, without being it: nothing is
+    /// remembered, so it cannot outlive the shell.
+    pub fn set_silenced(&self, on: bool) {
+        self.act(|center, now| ((), center.set_silenced(on, now)));
+    }
+
     pub fn do_not_disturb(&self) -> bool {
         self.0.center.borrow().do_not_disturb()
     }
@@ -201,8 +207,8 @@ impl Inner {
         self.schedule();
         self.store.invalidate();
         // Last: what hears it may ask for more.
-        for key in invoked {
-            self.own.heard(&key);
+        for (slot, key) in invoked {
+            self.own.heard(slot, &key);
         }
     }
 

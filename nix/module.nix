@@ -281,6 +281,10 @@ in
         pkgs.adwaita-icon-theme
         # Opens the links in notifications.
         pkgs.xdg-utils
+        # The default terminal, and the file manager the Mod+E bind starts and
+        # "Show in Files" asks for.
+        pkgs.kitty
+        pkgs.nautilus
       ];
       environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 

@@ -13,9 +13,37 @@
   niri,
   greetd,
   runtimeShell,
+  wf-recorder,
+  ffmpeg_8,
 }:
 let
   root = ../.;
+
+  # The screen recorder. It records the pointer whatever one says, so it is
+  # given an option to leave it out; the shell looks for it in `--help`.
+  recorder = wf-recorder.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace src/main.cpp \
+        --replace-fail 'static void help()' 'static int record_cursor = 1;
+
+      static void help()' \
+        --replace-fail 'screencopy_manager, 1, chosen_output->output);' \
+          'screencopy_manager, record_cursor, chosen_output->output);' \
+        --replace-fail 'screencopy_manager, 1, chosen_output->output,' \
+          'screencopy_manager, record_cursor, chosen_output->output,' \
+        --replace-fail '{ "overwrite",' \
+          '{ "no-cursor", no_argument, NULL, 1000 },
+              { "overwrite",' \
+        --replace-fail "case 'y':" "case 1000:
+                      record_cursor = 0;
+                      break;
+
+                  case 'y':" \
+        --replace-fail '  -y, --overwrite           Force' \
+          '      --no-cursor           Leave the pointer out.
+        -y, --overwrite           Force'
+    '';
+  });
 in
 rustPlatform.buildRustPackage {
   pname = "halfling";
@@ -52,7 +80,13 @@ rustPlatform.buildRustPackage {
   # GTK programs. halflingctl stays an unwrapped binary so that it starts instantly from a keybind.
   dontWrapGApps = true;
   postFixup = ''
-    wrapGApp $out/bin/halfling
+    # The recorder, and ffmpeg and ffprobe to finish and check what it writes.
+    wrapGApp $out/bin/halfling --prefix PATH : ${
+      lib.makeBinPath [
+        recorder
+        ffmpeg_8
+      ]
+    }
     wrapGApp $out/bin/halfling-settings
     wrapGApp $out/bin/halfling-lock
     wrapGApp $out/bin/halfling-greeter

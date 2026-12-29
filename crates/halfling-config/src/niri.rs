@@ -711,6 +711,16 @@ fn default_binds() -> BTreeMap<String, Bind> {
         }
     }
 
+    add(
+        "Mod+Shift+R",
+        "spawn",
+        &spawn("halflingctl capture record toggle"),
+        |bind| {
+            bind.title = Some("Start or Stop Screen Recording".into());
+            bind.repeat = false;
+        },
+    );
+
     for n in 1..=9 {
         add(
             &format!("Mod+{n}"),
@@ -784,7 +794,7 @@ fn default_binds() -> BTreeMap<String, Bind> {
         ("Mod+Shift+K", "move-window-up"),
         ("Mod+Shift+L", "move-column-right"),
         ("Mod+Shift+Left", "move-column-left"),
-        ("Mod+Shift+R", "switch-preset-window-height"),
+        ("Mod+Alt+R", "switch-preset-window-height"),
         ("Mod+Shift+Right", "move-column-right"),
         ("Mod+Shift+T", "toggle-window-floating"),
         ("Mod+Shift+Up", "move-window-up"),

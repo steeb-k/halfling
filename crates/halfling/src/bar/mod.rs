@@ -3,6 +3,7 @@
 mod clock;
 mod launcher;
 pub mod notifications;
+pub mod recording;
 pub mod status;
 pub mod tray;
 mod window_title;
@@ -31,6 +32,7 @@ pub enum Topic {
     PowerProfile,
     Brightness,
     Notifications,
+    Recording,
 }
 
 /// New state of one topic.
@@ -45,6 +47,8 @@ pub enum Update {
     PowerProfile(power_profile::State),
     Brightness(brightness::State),
     Notifications(notifications::Indicator),
+    /// `None` while nothing is recorded.
+    Recording(Option<recording::Indicator>),
 }
 
 impl Update {
@@ -58,6 +62,7 @@ impl Update {
             Self::PowerProfile(_) => Topic::PowerProfile,
             Self::Brightness(_) => Topic::Brightness,
             Self::Notifications(_) => Topic::Notifications,
+            Self::Recording(_) => Topic::Recording,
         }
     }
 }
@@ -158,9 +163,18 @@ impl SimpleComponent for BarWindow {
         let orientation = context.orientation();
 
         let mut modules = Vec::new();
-        let mut section = |list: &[Module]| {
+        let mut section = |list: &[Module], end: bool| {
             let spacing = 12;
             let section = gtk::Box::new(orientation, spacing);
+            // Not a module of the config's, so that no config leaves it out.
+            if end {
+                let mut recording = recording::Recording::new(&context);
+                for update in &init.current {
+                    deliver(&mut recording, update);
+                }
+                section.append(&recording.widget());
+                modules.push(Box::new(recording) as Box<dyn BarModule>);
+            }
             for &module in list {
                 if let Some(mut module) = create(module, &context) {
                     for update in &init.current {
@@ -174,11 +188,11 @@ impl SimpleComponent for BarWindow {
         };
         let content = gtk::CenterBox::new();
         content.set_orientation(orientation);
-        content.set_start_widget(Some(&section(&init.config.start)));
-        let center = section(&init.config.center);
+        content.set_start_widget(Some(&section(&init.config.start, false)));
+        let center = section(&init.config.center, false);
         center.add_css_class("center");
         content.set_center_widget(Some(&center));
-        content.set_end_widget(Some(&section(&init.config.end)));
+        content.set_end_widget(Some(&section(&init.config.end, true)));
         content.add_css_class("content");
 
         let size = i32::try_from(init.config.size).unwrap_or(i32::MAX);

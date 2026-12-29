@@ -960,6 +960,7 @@ dependencies = [
  "halfling-niri",
  "libadwaita",
  "relm4",
+ "serde_json",
 ]
 
 [[package]]

@@ -45,6 +45,8 @@ pub fn plan(idle: &Idle) -> Vec<(Kind, u32)> {
 #[derive(Debug, Default)]
 pub struct Policy {
     keep_awake: bool,
+    /// Something halfling does holds it off too, apart from what was chosen.
+    held: bool,
     /// The locked wait is over, whether or not the screen is locked yet.
     locked_wait_over: bool,
     displays_off: bool,
@@ -53,6 +55,19 @@ pub struct Policy {
 impl Policy {
     pub fn keep_awake(&self) -> bool {
         self.keep_awake
+    }
+
+    fn awake(&self) -> bool {
+        self.keep_awake || self.held
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// The waits are to be started over after this.
+    pub fn set_held(&mut self, on: bool) {
+        self.held = on;
     }
 
     fn off(&mut self) -> Vec<Do> {
@@ -65,7 +80,7 @@ impl Policy {
 
     /// No input for the time of `kind`.
     pub fn idled(&mut self, kind: Kind, locked: bool) -> Vec<Do> {
-        if self.keep_awake {
+        if self.awake() {
             return Vec::new();
         }
         match kind {
@@ -92,7 +107,7 @@ impl Policy {
 
     /// The screen was locked, by hand or otherwise.
     pub fn locked(&mut self) -> Vec<Do> {
-        if self.locked_wait_over && !self.keep_awake {
+        if self.locked_wait_over && !self.awake() {
             self.off()
         } else {
             Vec::new()
@@ -174,6 +189,16 @@ mod tests {
         assert_eq!(policy.idled(Kind::Lock, false), [Do::Lock]);
         assert!(policy.idled(Kind::Lock, true).is_empty());
         assert_eq!(policy.idled(Kind::Suspend, true), [Do::Suspend]);
+    }
+
+    #[test]
+    fn a_hold_leaves_keep_awake_as_it_was() {
+        let mut policy = Policy::default();
+        policy.set_held(true);
+        assert!(!policy.keep_awake());
+        assert!(policy.idled(Kind::Lock, false).is_empty());
+        policy.set_held(false);
+        assert_eq!(policy.idled(Kind::Lock, false), [Do::Lock]);
     }
 
     #[test]

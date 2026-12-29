@@ -88,6 +88,8 @@ in
     adwaita-icon-theme
     # `dconf read`, to see the color scheme halfling sets.
     dconf
+    # ffprobe, to look at recordings.
+    ffmpeg_8
     kitty
     libnotify
     nautilus

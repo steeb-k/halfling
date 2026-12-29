@@ -18,7 +18,7 @@ use pulseaudio::protocol::{self, Command};
 /// Between attempts to connect.
 const RETRY: Duration = Duration::from_secs(1);
 /// For the server's answers while connecting.
-const HANDSHAKE: Duration = Duration::from_secs(5);
+pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 /// No message about one device comes near this.
 const LARGEST: u32 = 16 << 20;
 /// Requests made from the main loop are numbered from here, to tell them from
@@ -31,6 +31,10 @@ const NORM: u32 = 0x10000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Device {
     pub index: u32,
+    /// The server's name for it.
+    pub name: String,
+    /// For a sink, the source that hears what it plays.
+    pub monitor: Option<String>,
     pub description: String,
     /// Per channel.
     pub volumes: Vec<u32>,
@@ -206,13 +210,13 @@ fn mute_parameters(device: &Device, mute: bool) -> protocol::SetDeviceMuteParams
     }
 }
 
-fn invalid(error: impl std::fmt::Display) -> io::Error {
+pub(super) fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
 
 /// The next command message; `None` for anything else, which is audio data
 /// that was never asked for.
-fn read_message(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn read_message(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut header = [0; protocol::DESCRIPTOR_SIZE];
     stream.read_exact(&mut header)?;
     let descriptor = protocol::read_descriptor(&mut Cursor::new(header)).map_err(invalid)?;
@@ -225,7 +229,7 @@ fn read_message(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// Says who we are, and returns the protocol version both sides speak.
-fn handshake(stream: &mut UnixStream) -> io::Result<u16> {
+pub(super) fn handshake(stream: &mut UnixStream) -> io::Result<u16> {
     let cookie = pulseaudio::cookie_path_from_env()
         .and_then(|path| std::fs::read(path).ok())
         .unwrap_or_default();
@@ -253,7 +257,10 @@ fn handshake(stream: &mut UnixStream) -> io::Result<u16> {
     Ok(version)
 }
 
-fn answer<T: protocol::CommandReply>(stream: &mut UnixStream, version: u16) -> io::Result<T> {
+pub(super) fn answer<T: protocol::CommandReply>(
+    stream: &mut UnixStream,
+    version: u16,
+) -> io::Result<T> {
     let message = loop {
         if let Some(message) = read_message(stream)? {
             break message;
@@ -267,7 +274,10 @@ fn answer<T: protocol::CommandReply>(stream: &mut UnixStream, version: u16) -> i
 }
 
 /// What follows the head of a reply.
-fn body<T: protocol::CommandReply>(cursor: &mut Cursor<&[u8]>, version: u16) -> io::Result<T> {
+pub(super) fn body<T: protocol::CommandReply>(
+    cursor: &mut Cursor<&[u8]>,
+    version: u16,
+) -> io::Result<T> {
     protocol::TagStructReader::new(cursor, version)
         .read()
         .map_err(invalid)
@@ -440,18 +450,31 @@ fn device(cursor: &mut Cursor<&[u8]>, version: u16) -> io::Result<(Device, Optio
         let mut fields = protocol::TagStructReader::new(cursor, version);
         let index = fields.read_index()?;
         let name = fields.read_string_non_null()?;
-        let description = fields.read_string()?.unwrap_or(name);
+        let description = fields.read_string()?.unwrap_or_else(|| name.clone());
         let _: protocol::SampleSpec = fields.read()?;
         let _: protocol::ChannelMap = fields.read()?;
         let _owner = fields.read_index()?;
         let volume: protocol::ChannelVolume = fields.read()?;
         let muted = fields.read_bool()?;
         let monitor = fields.read_index()?;
-        Ok((index, description, volume, muted, monitor))
+        // A sink's monitor, or the sink that a source monitors.
+        let monitor_name = fields.read_string()?;
+        Ok((
+            index,
+            name,
+            description,
+            volume,
+            muted,
+            monitor,
+            monitor_name,
+        ))
     };
-    let (index, description, volume, muted, monitor) = read().map_err(invalid)?;
+    let (index, name, description, volume, muted, monitor, monitor_name) =
+        read().map_err(invalid)?;
     let device = Device {
         index: index.ok_or_else(|| invalid("a device without an index"))?,
+        name: name.to_string_lossy().into_owned(),
+        monitor: monitor_name.map(|name| name.to_string_lossy().into_owned()),
         description: description.to_string_lossy().into_owned(),
         volumes: volume.channels().iter().map(|v| v.as_u32()).collect(),
         muted,
@@ -611,6 +634,8 @@ mod tests {
     fn the_balance_is_kept() {
         let mut device = Device {
             index: 0,
+            name: String::new(),
+            monitor: None,
             description: String::new(),
             volumes: vec![NORM / 4, NORM / 2],
             muted: false,

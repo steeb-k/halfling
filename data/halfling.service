@@ -7,6 +7,8 @@ After=graphical-session.target
 ExecStart=@bindir@/halfling
 Restart=on-failure
 RestartSec=2
+# A recorder that did not end with the shell does not hold up a restart.
+TimeoutStopSec=10
 
 [Install]
 WantedBy=graphical-session.target

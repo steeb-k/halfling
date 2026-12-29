@@ -395,7 +395,25 @@ impl Default for Clipboard {
     }
 }
 
-/// Screenshots.
+/// The file a recording ends up in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoFormat {
+    #[default]
+    Mp4,
+    Webm,
+}
+
+impl VideoFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Webm => "webm",
+        }
+    }
+}
+
+/// Screenshots and screen recordings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Capture {
@@ -406,6 +424,22 @@ pub struct Capture {
     /// A strftime pattern for the file name; `.png` is added.
     #[serde(deserialize_with = "file_pattern")]
     pub filename: String,
+    /// Where recordings are saved; as `directory`. Empty is `Screencasts`
+    /// under the Videos directory.
+    #[serde(deserialize_with = "capture_directory")]
+    pub video_directory: String,
+    /// As `filename`; the format's extension is added.
+    #[serde(deserialize_with = "file_pattern")]
+    pub video_filename: String,
+    pub video_format: VideoFormat,
+    /// Frames per second, 30 or 60.
+    #[serde(deserialize_with = "frame_rate")]
+    pub frame_rate: u32,
+    /// A recording is stopped after this many minutes; 0 is never.
+    #[serde(deserialize_with = "max_minutes")]
+    pub max_minutes: u32,
+    /// Popups are held back while recording.
+    pub hide_notifications: bool,
 }
 
 impl Default for Capture {
@@ -413,6 +447,12 @@ impl Default for Capture {
         Self {
             directory: String::new(),
             filename: crate::capture::DEFAULT_FILENAME.into(),
+            video_directory: String::new(),
+            video_filename: crate::capture::DEFAULT_VIDEO_FILENAME.into(),
+            video_format: VideoFormat::Mp4,
+            frame_rate: 30,
+            max_minutes: 0,
+            hide_notifications: true,
         }
     }
 }
@@ -439,6 +479,20 @@ fn file_pattern<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D:
         )));
     }
     Ok(pattern)
+}
+
+fn frame_rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let rate = u32::deserialize(deserializer)?;
+    if !matches!(rate, 30 | 60) {
+        return Err(D::Error::custom(format!(
+            "frame rate {rate} is not 30 or 60"
+        )));
+    }
+    Ok(rate)
+}
+
+fn max_minutes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "number of minutes", 0..=1440)
 }
 
 fn max_entries<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

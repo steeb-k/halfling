@@ -150,6 +150,8 @@ pub struct Center {
     /// A panel is open: popups that are not critical are out of the way, and
     /// their time stands still.
     held: bool,
+    /// Held back for a recording; see [`Center::set_silenced`].
+    silenced: bool,
     list_open: bool,
 }
 
@@ -204,7 +206,7 @@ impl Center {
         notification.id = id;
         self.count += 1;
         let count = self.count;
-        let quiet = self.do_not_disturb && notification.urgency != Urgency::Critical;
+        let quiet = self.quiet() && notification.urgency != Urgency::Critical;
         let listed = !notification.transient;
         let notification = Rc::new(notification);
         let mut entry = Entry {
@@ -376,7 +378,21 @@ impl Center {
 
     pub fn set_do_not_disturb(&mut self, on: bool, now: Instant) -> Vec<Signal> {
         self.do_not_disturb = on;
-        if on {
+        self.hush(now)
+    }
+
+    /// As Do Not Disturb, but beside it: turning it off leaves that as it was.
+    pub fn set_silenced(&mut self, on: bool, now: Instant) -> Vec<Signal> {
+        self.silenced = on;
+        self.hush(now)
+    }
+
+    fn quiet(&self) -> bool {
+        self.do_not_disturb || self.silenced
+    }
+
+    fn hush(&mut self, now: Instant) -> Vec<Signal> {
+        if self.quiet() {
             for entry in &mut self.entries {
                 if !entry.critical() {
                     entry.popup = Popup::None;

@@ -240,13 +240,47 @@ window.halfling-capture {
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
-.halfling-capture .capture-bar button {
+.halfling-capture .capture-bar button,
+.halfling-selector .capture-bar button {
     min-height: 44px;
     min-width: 44px;
 }
 
+/* Everything has to fit across a screen 640 wide. */
+.halfling-capture .capture-bar button {
+    padding-left: 8px;
+    padding-right: 8px;
+}
+
 .halfling-capture .capture-countdown {
     padding: 8px 8px 8px 20px;
+}
+
+.halfling-selector .capture-bar {
+    padding: 8px 8px 8px 16px;
+    border-radius: 24px;
+    background-color: var(--popover-bg-color);
+    color: var(--popover-fg-color);
+    box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
+}
+
+/* What is recorded. */
+window.halfling-selector {
+    background: none;
+}
+
+.halfling-bar button.recording {
+    color: var(--error-color);
+    font-weight: 600;
+}
+
+/* One pixel that changes, so that there are frames to record. */
+window.halfling-heartbeat {
+    background: rgb(0 0 0 / 1%);
+}
+
+window.halfling-heartbeat.beat {
+    background: rgb(0 0 0 / 2%);
 }
 
 .halfling-capture .capture-options checkbutton {

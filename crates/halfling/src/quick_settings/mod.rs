@@ -363,7 +363,7 @@ impl QuickSettings {
             Update::Notifications(indicator) => {
                 self.set_pill(DND, Some(model::do_not_disturb(indicator.do_not_disturb)));
             }
-            Update::Niri(_) => {}
+            Update::Niri(_) | Update::Recording(_) => {}
         }
     }
 

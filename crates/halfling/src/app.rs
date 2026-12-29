@@ -5,6 +5,9 @@ mod capture;
 mod clipboard;
 mod displays;
 mod launcher;
+mod record;
+
+pub use record::RecordMsg;
 
 use std::cell::RefCell;
 use std::os::fd::OwnedFd;
@@ -35,6 +38,7 @@ use relm4::{SimpleComponent, adw};
 
 use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator};
 use crate::capture::CaptureMsg;
+use crate::capture::record::machine::Reason;
 use crate::clipboard::{Picker, PickerMsg};
 use crate::display_change::Pending;
 use crate::idle;
@@ -104,6 +108,8 @@ pub enum Msg {
     Picker(PickerMsg),
     /// Something happened around a screen capture.
     Capture(CaptureMsg),
+    /// Something happened around a screen recording.
+    Record(Box<RecordMsg>),
     /// niri has taken a screenshot.
     Captured(Option<String>),
     /// The clipboard history changed.
@@ -185,6 +191,7 @@ pub struct Shell {
     launcher: Launcher,
     picker: Picker,
     capture: capture::Capture,
+    record: record::Recorder,
     /// `None` until first read.
     apps: Option<Rc<Vec<App>>>,
     usage: Rc<RefCell<Usage>>,
@@ -278,6 +285,7 @@ impl SimpleComponent for Shell {
             launcher: Launcher::new(&input, usage.clone()),
             picker: Picker::new(&input),
             capture: capture::Capture::new(&input),
+            record: record::Recorder::new(&input),
             apps: None,
             usage,
             environment,
@@ -303,6 +311,7 @@ impl SimpleComponent for Shell {
         model.sync_tray();
         model.sync_panels();
         model.sync_bars();
+        record::recover(&input, model.paths.state.clone());
 
         let niri_input = input.clone();
         niri.watch(move |seen| {
@@ -353,6 +362,7 @@ impl SimpleComponent for Shell {
                 self.update_bars();
             }
             Msg::Capture(message) => self.capture_asked(message),
+            Msg::Record(message) => self.record_asked(*message),
             Msg::Captured(path) => self.captured(path.as_deref()),
             Msg::Service(update) => {
                 self.panel.update(&update);
@@ -397,7 +407,10 @@ impl SimpleComponent for Shell {
                 self.retry_revert();
                 let _ = self.reload(false);
             }
-            Msg::MonitorsChanged => self.sync_bars(),
+            Msg::MonitorsChanged => {
+                self.sync_bars();
+                self.record_outputs_changed();
+            }
             Msg::MonitorNamed => self.update_bars(),
             Msg::Ipc(request, connection, reply)
                 if awaits_audio(
@@ -443,6 +456,9 @@ impl SimpleComponent for Shell {
                 self.idle_asked(todo);
             }
             Msg::Quit => {
+                if !self.record_quit() {
+                    return;
+                }
                 self.revert_before_quitting();
                 self.server = None;
                 relm4::main_application().quit();
@@ -558,6 +574,7 @@ impl Shell {
                 self.launcher.hide();
                 self.picker.hide();
                 self.capture.toolbar.hide();
+                self.record_cancel();
                 self.open_settings(page)
             }
             // Answered when the change is on screen, in `update`.
@@ -611,6 +628,10 @@ impl Shell {
         self.launcher.hide();
         self.picker.hide();
         self.capture.toolbar.hide();
+        // Before the lock is up: nothing of it, or behind it, is recorded.
+        if action == SessionAction::Lock {
+            self.record_stop(Reason::Locked);
+        }
         session::perform(&self.system, action, &self.config.session.lock_command);
     }
 
@@ -633,6 +654,7 @@ impl Shell {
                 self.launcher.hide();
                 self.picker.hide();
                 self.capture_stop();
+                self.record_stop(Reason::Locked);
                 let todo = self.session_lock.policy.locked();
                 self.idle_asked(todo);
             }
@@ -806,7 +828,12 @@ impl Shell {
                 Panel::Notifications => self.center.hide(),
                 Panel::Launcher => self.launcher.hide(),
                 Panel::Clipboard => self.picker.hide(),
-                Panel::Capture => self.capture.toolbar.hide(),
+                Panel::Capture => {
+                    self.capture.toolbar.hide();
+                    if self.record.selecting() {
+                        self.record_cancel();
+                    }
+                }
             }
         }
     }
@@ -817,7 +844,10 @@ impl Shell {
             (self.center.visible(), Panel::Notifications),
             (self.launcher.visible(), Panel::Launcher),
             (self.picker.visible(), Panel::Clipboard),
-            (self.capture.toolbar.visible(), Panel::Capture),
+            (
+                self.capture.toolbar.visible() || self.record.selecting(),
+                Panel::Capture,
+            ),
         ]
         .into_iter()
         .find_map(|(visible, panel)| visible.then_some(panel))
@@ -1227,7 +1257,8 @@ impl Shell {
     }
 
     fn bar_visible(&self) -> bool {
-        self.bar_override.unwrap_or(self.config.bar.enabled)
+        // The way to stop a recording is on it.
+        self.record.indicator.is_some() || self.bar_override.unwrap_or(self.config.bar.enabled)
     }
 
     fn remove_bars(&mut self, gone: impl Fn(&gdk::Monitor) -> bool) {
@@ -1251,6 +1282,7 @@ impl Shell {
     fn current(&self, monitor: &gdk::Monitor) -> Vec<Update> {
         let mut current = self.service_updates();
         current.push(Update::Niri(output_state(&self.snapshot, monitor)));
+        current.push(Update::Recording(self.record.indicator.clone()));
         current
     }
 

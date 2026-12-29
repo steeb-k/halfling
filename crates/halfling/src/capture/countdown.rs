@@ -1,4 +1,4 @@
-//! The seconds left before a delayed capture. A small surface that takes the
+//! The seconds left before a delayed capture or recording. A small surface that takes the
 //! keyboard only until something else is clicked, so that the person can set
 //! the picture up, with Cancel as a button as well as Escape.
 
@@ -6,8 +6,6 @@ use gtk::accessible::Property;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-use super::CaptureMsg;
-use super::toolbar::send;
 use crate::app::Msg;
 use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
 
@@ -15,13 +13,16 @@ const NAMESPACE: &str = "halfling-capture-countdown";
 const MARGIN: i32 = 24;
 
 pub struct Countdown {
+    /// What is coming, as `Capture`.
+    what: &'static str,
     window: gtk::Window,
     label: gtk::Label,
     cancel: gtk::Button,
 }
 
 impl Countdown {
-    pub fn new(shell: &relm4::Sender<Msg>) -> Self {
+    /// `canceled` is what Cancel and Escape send.
+    pub fn new(shell: &relm4::Sender<Msg>, what: &'static str, canceled: fn() -> Msg) -> Self {
         let window = layer::window(
             NAMESPACE,
             Layer::Overlay,
@@ -29,8 +30,9 @@ impl Countdown {
             Zone::Clear,
         );
         window.add_css_class("halfling-capture");
-        window.set_title(Some("halfling capture countdown"));
-        window.update_property(&[Property::Label("Capture countdown")]);
+        let title = format!("{what} countdown");
+        window.set_title(Some(&format!("halfling {}", title.to_lowercase())));
+        window.update_property(&[Property::Label(&title)]);
         layer::anchor(&window, &[Edge::Bottom]);
         layer::margin(&window, &[Edge::Bottom], MARGIN);
         window.set_hide_on_close(true);
@@ -51,12 +53,15 @@ impl Countdown {
         window.set_application(Some(&relm4::main_application()));
 
         let to_shell = shell.clone();
-        cancel.connect_clicked(move |_| send(&to_shell, CaptureMsg::CancelCountdown));
+        cancel.connect_clicked(move |_| {
+            // Fails only during shutdown.
+            let _ = to_shell.send(canceled());
+        });
         let keys = gtk::EventControllerKey::new();
         let to_shell = shell.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
-                send(&to_shell, CaptureMsg::CancelCountdown);
+                let _ = to_shell.send(canceled());
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -64,6 +69,7 @@ impl Countdown {
         window.add_controller(keys);
 
         Self {
+            what,
             window,
             label,
             cancel,
@@ -72,8 +78,10 @@ impl Countdown {
 
     pub fn show(&self, seconds: u32, monitor: Option<&gdk::Monitor>) {
         self.label.set_label(&seconds.to_string());
-        self.label
-            .update_property(&[Property::Label(&format!("Capture in {seconds} seconds"))]);
+        self.label.update_property(&[Property::Label(&format!(
+            "{} in {seconds} seconds",
+            self.what
+        ))]);
         if !self.window.is_visible() {
             layer::place(&self.window, monitor);
             self.window.present();

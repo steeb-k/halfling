@@ -1,5 +1,5 @@
-//! Where screenshots go and what they are called, from the `[capture]`
-//! section. halfling's own captures and niri's `screenshot-path` both come from
+//! Where screenshots and recordings go and what they are called, from the
+//! `[capture]` section. halfling's own captures and niri's `screenshot-path` both come from
 //! here, so that the two agree.
 
 use std::fs;
@@ -18,6 +18,12 @@ const SUBDIRECTORY: &str = "Screenshots";
 
 const EXTENSION: &str = ".png";
 
+/// The default `video_filename`.
+pub const DEFAULT_VIDEO_FILENAME: &str = "Screencast from %Y-%m-%d %H-%M-%S";
+
+/// Where recordings go under the Videos directory, by default.
+const VIDEO_SUBDIRECTORY: &str = "Screencasts";
+
 /// Longest file name before the extension, in bytes; file systems allow 255.
 const NAME_BYTES: usize = 200;
 
@@ -27,6 +33,8 @@ pub struct Dirs {
     pub home: Option<PathBuf>,
     /// The XDG Pictures directory.
     pub pictures: Option<PathBuf>,
+    /// The XDG Videos directory.
+    pub videos: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -48,19 +56,27 @@ impl Dirs {
 
     /// `listed` is the text of `user-dirs.dirs`.
     pub fn new(home: Option<PathBuf>, listed: &str) -> Self {
-        let pictures = listed
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("XDG_PICTURES_DIR="))
-            .filter_map(|value| {
-                let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
-                match value.strip_prefix("$HOME") {
-                    Some(rest) => Some(home.as_ref()?.join(rest.trim_start_matches('/'))),
-                    None => Some(PathBuf::from(value)).filter(|path| path.is_absolute()),
-                }
-            })
-            .next_back()
-            .or_else(|| home.as_ref().map(|home| home.join("Pictures")));
-        Self { home, pictures }
+        let directory = |key: &str, fallback: &str| {
+            listed
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))
+                .filter_map(|value| {
+                    let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+                    match value.strip_prefix("$HOME") {
+                        Some(rest) => Some(home.as_ref()?.join(rest.trim_start_matches('/'))),
+                        None => Some(PathBuf::from(value)).filter(|path| path.is_absolute()),
+                    }
+                })
+                .next_back()
+                .or_else(|| home.as_ref().map(|home| home.join(fallback)))
+        };
+        let pictures = directory("XDG_PICTURES_DIR", "Pictures");
+        let videos = directory("XDG_VIDEOS_DIR", "Videos");
+        Self {
+            home,
+            pictures,
+            videos,
+        }
     }
 
     /// `~` and what is under it, in the home directory.
@@ -86,6 +102,16 @@ impl Capture {
         }
     }
 
+    /// Where recordings are saved. `None` without a home directory to start
+    /// from.
+    pub fn video_directory(&self, dirs: &Dirs) -> Option<PathBuf> {
+        if self.video_directory.is_empty() {
+            Some(dirs.videos.as_ref()?.join(VIDEO_SUBDIRECTORY))
+        } else {
+            dirs.expand(&self.video_directory)
+        }
+    }
+
     /// The file name for a picture taken at `time`: never with a path
     /// separator, and never hidden.
     pub fn file_name<Tz>(&self, time: &DateTime<Tz>) -> String
@@ -93,23 +119,30 @@ impl Capture {
         Tz: TimeZone,
         Tz::Offset: std::fmt::Display,
     {
-        let name = format_time(time, &safe_pattern(&self.filename))
-            .or_else(|| format_time(time, DEFAULT_FILENAME))
-            .unwrap_or_default();
-        // What a specifier expands to is not the pattern's to say.
-        let name: String = name
-            .chars()
-            .map(|c| if c == '/' || c.is_control() { '-' } else { c })
-            .collect();
-        let name = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
-        let mut stem = without_extension(name).to_owned();
-        while stem.len() > NAME_BYTES {
-            stem.pop();
-        }
-        if stem.is_empty() {
-            stem.push_str("Screenshot");
-        }
-        stem + EXTENSION
+        stem(
+            &self.filename,
+            DEFAULT_FILENAME,
+            EXTENSION,
+            "Screenshot",
+            time,
+        ) + EXTENSION
+    }
+
+    /// The file name, without extension, for a recording begun at `time`, by
+    /// the same rules.
+    pub fn video_stem<Tz>(&self, time: &DateTime<Tz>) -> String
+    where
+        Tz: TimeZone,
+        Tz::Offset: std::fmt::Display,
+    {
+        let extension = format!(".{}", self.video_format.extension());
+        stem(
+            &self.video_filename,
+            DEFAULT_VIDEO_FILENAME,
+            &extension,
+            "Screencast",
+            time,
+        )
     }
 
     /// The value of niri's `screenshot-path`, which niri runs through
@@ -119,7 +152,7 @@ impl Capture {
         let directory = directory.to_str()?.replace('%', "%%");
         let pattern = safe_pattern(&self.filename);
         let pattern = pattern.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
-        let pattern = match without_extension(pattern) {
+        let pattern = match without_extension(pattern, EXTENSION) {
             "" => DEFAULT_FILENAME,
             stem => stem,
         };
@@ -128,10 +161,41 @@ impl Capture {
     }
 }
 
-fn without_extension(name: &str) -> &str {
-    let cut = name.len().saturating_sub(EXTENSION.len());
+/// What the pattern names a file made at `time`, without `extension`.
+fn stem<Tz>(
+    pattern: &str,
+    default: &str,
+    extension: &str,
+    empty: &str,
+    time: &DateTime<Tz>,
+) -> String
+where
+    Tz: TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    let name = format_time(time, &safe_pattern(pattern))
+        .or_else(|| format_time(time, default))
+        .unwrap_or_default();
+    // What a specifier expands to is not the pattern's to say.
+    let name: String = name
+        .chars()
+        .map(|c| if c == '/' || c.is_control() { '-' } else { c })
+        .collect();
+    let name = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    let mut stem = without_extension(name, extension).to_owned();
+    while stem.len() > NAME_BYTES {
+        stem.pop();
+    }
+    if stem.is_empty() {
+        stem.push_str(empty);
+    }
+    stem
+}
+
+fn without_extension<'a>(name: &'a str, extension: &str) -> &'a str {
+    let cut = name.len().saturating_sub(extension.len());
     match name.get(cut..) {
-        Some(end) if end.eq_ignore_ascii_case(EXTENSION) => &name[..cut],
+        Some(end) if end.eq_ignore_ascii_case(extension) => &name[..cut],
         _ => name,
     }
 }
@@ -175,6 +239,7 @@ mod tests {
         Capture {
             directory: directory.into(),
             filename: filename.into(),
+            ..Capture::default()
         }
     }
 
@@ -250,6 +315,36 @@ mod tests {
         assert_eq!(directory("~/shots"), Some("/home/u/shots".into()));
         assert_eq!(directory("/srv/s"), Some("/srv/s".into()));
         assert_eq!(directory("rel"), None);
+    }
+
+    #[test]
+    fn recordings_go_under_videos_and_are_named_by_the_same_rules() {
+        let dirs = Dirs::new(Some("/home/u".into()), "XDG_VIDEOS_DIR=\"$HOME/Filme\"\n");
+        assert_eq!(dirs.videos, Some("/home/u/Filme".into()));
+        let mut capture = Capture::default();
+        assert_eq!(
+            capture.video_directory(&dirs),
+            Some("/home/u/Filme/Screencasts".into())
+        );
+        capture.video_directory = "~/v".into();
+        assert_eq!(capture.video_directory(&dirs), Some("/home/u/v".into()));
+        assert_eq!(
+            Dirs::new(Some("/home/u".into()), "").videos,
+            Some("/home/u/Videos".into())
+        );
+        let time = DateTime::parse_from_rfc3339("2026-03-05T07:08:09-07:00").unwrap();
+        for (pattern, stem) in [
+            (
+                DEFAULT_VIDEO_FILENAME,
+                "Screencast from 2026-03-05 07-08-09",
+            ),
+            ("../%D.mp4", "-03-05-26"),
+            ("..", "Screencast"),
+            ("clip.MP4", "clip"),
+        ] {
+            capture.video_filename = pattern.into();
+            assert_eq!(capture.video_stem(&time), stem, "{pattern}");
+        }
     }
 
     #[test]

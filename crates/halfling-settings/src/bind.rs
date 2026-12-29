@@ -414,7 +414,10 @@ mod tests {
                     .collect(),
                 Kind::Choice { .. } => vec![Scalar::Text("Some Family".into())],
                 // Only a place will do for a directory.
-                Kind::Text { .. } if setting.key == ["capture", "directory"] => {
+                Kind::Text { .. }
+                    if setting.key == ["capture", "directory"]
+                        || setting.key == ["capture", "video_directory"] =>
+                {
                     vec![Scalar::Text("/srv/shots".into())]
                 }
                 Kind::Text { .. } => vec![Scalar::Text("%H".into())],

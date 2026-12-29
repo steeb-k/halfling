@@ -13,19 +13,20 @@ use gtk::{gdk, gio, glib};
 use halfling_config::capture::Dirs;
 use halfling_ipc::Response;
 use halfling_ipc::capture::{CaptureAction, CaptureMode, Take};
-use halfling_services::notifications::{DEFAULT, Image, Post};
+use halfling_services::notifications::{DEFAULT, Image, Post, Slot};
 
 use super::{LOCKED, Msg, Shell};
 use crate::capture::files::{self, Picture, Places};
 use crate::capture::machine::{Effect, Job, Machine, Outcome, Target};
 use crate::capture::options::Options;
+use crate::capture::record::machine::Reason;
 use crate::capture::{CaptureMsg, Countdown, Sentinel, Toolbar};
 use crate::panels::Panel;
 use crate::session;
 
 /// Between putting halfling's surfaces away and asking niri, on top of the
 /// round trip that says niri has seen them go.
-const CLEAR: Duration = Duration::from_millis(80);
+pub(super) const CLEAR: Duration = Duration::from_millis(80);
 
 /// What the last notification's actions act on.
 struct Last {
@@ -59,7 +60,9 @@ impl Capture {
         Self {
             machine: Machine::default(),
             toolbar: Toolbar::new(shell),
-            countdown: Countdown::new(shell),
+            countdown: Countdown::new(shell, "Capture", || {
+                Msg::Capture(CaptureMsg::CancelCountdown)
+            }),
             sentinel: Sentinel::new(shell),
             window: None,
             output: None,
@@ -73,11 +76,11 @@ impl Capture {
     }
 }
 
-fn runtime() -> Option<PathBuf> {
+pub(super) fn runtime() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
 }
 
-fn monitor(connector: Option<&str>) -> Option<gdk::Monitor> {
+pub(super) fn monitor(connector: Option<&str>) -> Option<gdk::Monitor> {
     let connector = connector?;
     gdk::Display::default()?
         .monitors()
@@ -86,13 +89,13 @@ fn monitor(connector: Option<&str>) -> Option<gdk::Monitor> {
         .find(|monitor| monitor.connector().as_deref() == Some(connector))
 }
 
-fn refusal(message: impl Into<String>) -> Response {
+pub(super) fn refusal(message: impl Into<String>) -> Response {
     Response::Error {
         message: message.into(),
     }
 }
 
-fn answer(reply: Option<mpsc::Sender<Response>>, response: Response) {
+pub(super) fn answer(reply: Option<mpsc::Sender<Response>>, response: Response) {
     // The client may have given up.
     if let Some(reply) = reply {
         let _ = reply.send(response);
@@ -100,7 +103,7 @@ fn answer(reply: Option<mpsc::Sender<Response>>, response: Response) {
 }
 
 impl Shell {
-    fn focused(&self) -> (Option<String>, Option<u64>) {
+    pub(super) fn focused(&self) -> (Option<String>, Option<u64>) {
         match self.snapshot.focused() {
             Some((output, window)) => (Some(output.to_owned()), window),
             None => (None, None),
@@ -118,6 +121,7 @@ impl Shell {
         }
         let effects = self.capture.machine.cancel_countdown();
         self.capture_effects(effects);
+        self.record_cancel();
         // Before it takes the keyboard.
         (self.capture.output, self.capture.window) = self.focused();
         self.close_others(Panel::Capture);
@@ -126,6 +130,8 @@ impl Shell {
             Options::load(self.paths.state.as_deref()),
             monitor.as_ref(),
             self.config.niri.input.touchpad.natural_scroll,
+            self.config.capture.frame_rate,
+            self.record.indicator.is_some(),
         );
         Response::Ok
     }
@@ -142,6 +148,7 @@ impl Shell {
                 answer(Some(reply), refusal(LOCKED));
             }
             CaptureAction::Take(take) => self.capture_start(take, None, None, Some(reply)),
+            CaptureAction::Record(action) => self.record_requested(action, reply),
         }
     }
 
@@ -191,6 +198,16 @@ impl Shell {
                     let (window, output) = (self.capture.window, self.capture.output.clone());
                     self.capture_start(take, window, output, None);
                 }
+            }
+            CaptureMsg::Record(mode) => {
+                let record = Options::load(self.paths.state.as_deref()).record(mode);
+                self.capture.toolbar.hide();
+                let output = self.capture.output.clone();
+                self.record_start(record, output, None);
+            }
+            CaptureMsg::StopRecording => {
+                self.capture.toolbar.hide();
+                self.record_stop(Reason::User);
             }
             CaptureMsg::Options(options) => {
                 if let Err(error) = options.save_to(self.paths.state.as_deref()) {
@@ -496,10 +513,12 @@ impl Shell {
             png: Rc::new(png),
         });
         let input = self.input.clone();
-        self.services.notifications.post(post, move |key| {
-            let message = CaptureMsg::Action(number, key.to_owned());
-            let _ = input.send(Msg::Capture(message));
-        });
+        self.services
+            .notifications
+            .post(Slot::Screenshot, post, move |key| {
+                let message = CaptureMsg::Action(number, key.to_owned());
+                let _ = input.send(Msg::Capture(message));
+            });
     }
 
     fn capture_action(&mut self, number: u64, key: &str) {
@@ -529,16 +548,16 @@ impl Shell {
             (DEFAULT | "open", Some(path)) => {
                 let uri = gio::File::for_path(path).uri();
                 session::open_link(&self.niri, &uri);
-                notifications.dismiss_own();
+                notifications.dismiss_own(Slot::Screenshot);
             }
             ("show", Some(path)) => {
                 self.show_in_files(Path::new(&path));
-                notifications.dismiss_own();
+                notifications.dismiss_own(Slot::Screenshot);
             }
             ("delete", Some(path)) => match std::fs::remove_file(&path) {
-                Ok(()) => notifications.dismiss_own(),
+                Ok(()) => notifications.dismiss_own(Slot::Screenshot),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    notifications.dismiss_own();
+                    notifications.dismiss_own(Slot::Screenshot);
                 }
                 Err(error) => {
                     self.capture_post(
@@ -559,7 +578,7 @@ impl Shell {
 
     /// Asks the file manager to show the file; without one that answers, opens
     /// its directory.
-    fn show_in_files(&self, path: &Path) {
+    pub(super) fn show_in_files(&self, path: &Path) {
         let uri = gio::File::for_path(path).uri().to_string();
         let parent = path
             .parent()

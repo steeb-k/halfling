@@ -1,6 +1,7 @@
-//! A notification of halfling's own: it goes through the same list and popups
-//! as anyone's, and its actions come back to the shell instead of going out on
-//! the bus. There is one at a time, and each replaces the one before.
+//! Notifications of halfling's own: they go through the same list and popups
+//! as anyone's, and their actions come back to the shell instead of going out
+//! on the bus. There is one of each [`Slot`] at a time, and each replaces the
+//! one before.
 //!
 //! Also here: niri's own notification about a screenshot, which is left out
 //! while halfling is taking that screenshot and will say so itself.
@@ -36,10 +37,24 @@ pub struct Post {
 
 type Listener = Rc<dyn Fn(&str)>;
 
+/// What a notification of halfling's is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Screenshot,
+    Recording,
+}
+
+const SLOTS: [Slot; 2] = [Slot::Screenshot, Slot::Recording];
+
 #[derive(Default)]
-pub(super) struct Own {
+struct Held {
     id: Cell<Option<u32>>,
     listener: RefCell<Option<Listener>>,
+}
+
+#[derive(Default)]
+pub(super) struct Own {
+    held: [Held; 2],
     /// The screenshot files halfling has asked niri for.
     niris: RefCell<Vec<PathBuf>>,
 }
@@ -58,34 +73,44 @@ impl Own {
                 .is_some_and(|file| self.niris.borrow().iter().any(|known| known == file))
     }
 
+    fn slot(&self, slot: Slot) -> &Held {
+        &self.held[slot as usize]
+    }
+
+    fn slot_of(&self, id: u32) -> Option<Slot> {
+        SLOTS
+            .into_iter()
+            .find(|&slot| self.slot(slot).id.get() == Some(id))
+    }
+
     /// Someone on the bus has replaced `id`, which is theirs from now on.
     pub(super) fn taken(&self, id: u32) {
-        if self.id.get() == Some(id) {
-            self.id.set(None);
+        if let Some(slot) = self.slot_of(id) {
+            self.slot(slot).id.set(None);
         }
     }
 
     /// The actions invoked on our own, and the signals for everyone else.
-    pub(super) fn split(&self, signals: &[Signal]) -> (Vec<String>, Vec<Signal>) {
+    pub(super) fn split(&self, signals: &[Signal]) -> (Vec<(Slot, String)>, Vec<Signal>) {
         let (mut invoked, mut others) = (Vec::new(), Vec::new());
         for signal in signals {
             let id = match signal {
                 Signal::Closed(id, _) | Signal::Action(id, _) => *id,
             };
-            if self.id.get() != Some(id) {
+            let Some(slot) = self.slot_of(id) else {
                 others.push(signal.clone());
                 continue;
-            }
+            };
             // An expired popup is reported closed and stays in the list.
             if let Signal::Action(_, key) = signal {
-                invoked.push(key.clone());
+                invoked.push((slot, key.clone()));
             }
         }
         (invoked, others)
     }
 
-    pub(super) fn heard(&self, key: &str) {
-        let listener = self.listener.borrow().clone();
+    pub(super) fn heard(&self, slot: Slot, key: &str) {
+        let listener = self.slot(slot).listener.borrow().clone();
         if let Some(listener) = listener {
             listener(key);
         }
@@ -128,13 +153,14 @@ fn notification(post: Post) -> Notification {
 }
 
 impl Notifications {
-    /// Shows `post` in place of the one before; `listener` hears its actions.
-    pub fn post(&self, post: Post, listener: impl Fn(&str) + 'static) {
-        let own = &self.0.own;
-        own.listener.replace(Some(Rc::new(listener)));
+    /// Shows `post` in place of the one before in `slot`; `listener` hears its
+    /// actions.
+    pub fn post(&self, slot: Slot, post: Post, listener: impl Fn(&str) + 'static) {
+        let held = self.0.own.slot(slot);
+        held.listener.replace(Some(Rc::new(listener)));
         let (id, signals) = {
             let mut center = self.0.center.borrow_mut();
-            let replaces = own.id.get().filter(|&id| center.from(id, SENDER));
+            let replaces = held.id.get().filter(|&id| center.from(id, SENDER));
             center.notify(
                 notification(post),
                 replaces.unwrap_or(0),
@@ -143,32 +169,34 @@ impl Notifications {
                 Instant::now(),
             )
         };
-        own.id.set(Some(id));
+        held.id.set(Some(id));
         self.0.after(&signals);
     }
 
-    /// Dismisses halfling's own, if it is still there.
-    pub fn dismiss_own(&self) {
-        let own = self.0.own.id.get();
+    /// Dismisses the one in `slot`, if it is still there.
+    pub fn dismiss_own(&self, slot: Slot) {
+        let own = self.0.own.slot(slot).id.get();
         if let Some(id) = own.filter(|&id| self.0.center.borrow().from(id, SENDER)) {
             self.dismiss(id);
         }
     }
 
-    /// Takes halfling's own popup off the screen, so that it is not in the
-    /// next picture of it. It stays in the list.
+    /// Takes halfling's own popups off the screen, so that they are not in the
+    /// next picture of it. They stay in the list.
     pub fn retire_own(&self) {
-        let Some(id) = self.0.own.id.get() else {
-            return;
-        };
-        self.act(|center, now| {
-            let signals = if center.from(id, SENDER) {
-                center.retire(id, now)
-            } else {
-                Vec::new()
+        for slot in SLOTS {
+            let Some(id) = self.0.own.slot(slot).id.get() else {
+                continue;
             };
-            ((), signals)
-        });
+            self.act(|center, now| {
+                let signals = if center.from(id, SENDER) {
+                    center.retire(id, now)
+                } else {
+                    Vec::new()
+                };
+                ((), signals)
+            });
+        }
     }
 
     /// The files, by their canonical paths, that niri's notification is to be
@@ -208,14 +236,14 @@ mod tests {
     #[test]
     fn its_signals_stay_off_the_bus() {
         let own = Own::default();
-        own.id.set(Some(4));
+        own.slot(Slot::Recording).id.set(Some(4));
         let signals = [
             Signal::Action(4, "open".into()),
             Signal::Closed(4, Reason::Expired),
             Signal::Closed(5, Reason::Dismissed),
         ];
         let (invoked, others) = own.split(&signals);
-        assert_eq!(invoked, ["open"]);
+        assert_eq!(invoked, [(Slot::Recording, "open".to_owned())]);
         assert_eq!(others, [signals[2].clone()]);
         own.taken(4);
         assert_eq!(own.split(&signals).1.len(), 3);

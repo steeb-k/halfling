@@ -120,7 +120,7 @@ impl SimpleComponent for Window {
         let (clipboard, clipboard_groups) = clipboard::build(&store, written.clone());
         groups.extend(clipboard_groups);
         let capture = capture::build(&store, written.clone());
-        groups.push(capture.group());
+        groups.extend(capture.groups());
         let (idle, idle_groups, factors) = idle::build(&store, written);
         groups.extend(idle_groups);
         let displays = displays::Displays::new(&store);

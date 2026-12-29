@@ -18,6 +18,7 @@ pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
 pub use schema::{
     Appearance, Audio, Bar, Brightness, Capture, Clipboard, Clock, ColorScheme, Config, Greeter,
     Idle, Launcher, Lock, Module, Notifications, Osd, PopupPosition, Position, Session,
+    VideoFormat,
 };
 
 impl Config {

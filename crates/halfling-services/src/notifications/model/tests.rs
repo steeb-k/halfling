@@ -481,3 +481,27 @@ fn the_list_is_grouped_by_application() {
         [("a".to_owned(), vec![c, a]), ("b".to_owned(), vec![b])]
     );
 }
+
+#[test]
+fn a_recordings_hold_is_not_do_not_disturb_and_does_not_outlive_it() {
+    let mut scene = Scene::new();
+    scene.send(note());
+    scene.center.set_silenced(true, scene.now);
+    assert!(scene.popups().is_empty());
+    assert!(!scene.center.do_not_disturb());
+    let held = scene.send(note());
+    assert!(scene.popups().is_empty() && scene.history().contains(&held));
+    scene.center.set_silenced(false, scene.now);
+    let after = scene.send(note());
+    assert_eq!(scene.popups(), [after]);
+
+    // The person's own stays as they set it.
+    scene.center.set_do_not_disturb(true, scene.now);
+    scene.center.set_silenced(true, scene.now);
+    scene.center.set_silenced(false, scene.now);
+    assert!(scene.center.do_not_disturb() && scene.popups().is_empty());
+    // A new shell starts with nothing held.
+    let mut fresh = Center::new(false);
+    fresh.notify(note(), 0, -1, ":1.5", scene.now);
+    assert_eq!(fresh.popups().len(), 1);
+}

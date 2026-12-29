@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use halfling_ipc::capture::{CaptureMode, Take};
+use halfling_ipc::capture::{CaptureMode, Record, RecordMode, Sound, Take};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "capture.json";
@@ -19,6 +19,11 @@ pub struct Options {
     pub delay: u32,
     pub pointer: bool,
     pub save: bool,
+    /// What is recorded was last a region.
+    pub record_region: bool,
+    pub sound: Sound,
+    /// `None` is the config's.
+    pub fps: Option<u32>,
 }
 
 impl Default for Options {
@@ -28,6 +33,9 @@ impl Default for Options {
             delay: 0,
             pointer: false,
             save: true,
+            record_region: false,
+            sound: Sound::None,
+            fps: None,
         }
     }
 }
@@ -38,6 +46,9 @@ impl Options {
         if !DELAYS.contains(&self.delay) {
             self.delay = 0;
         }
+        if !matches!(self.fps, Some(30 | 60)) {
+            self.fps = None;
+        }
         self
     }
 
@@ -47,6 +58,24 @@ impl Options {
             delay: self.delay,
             pointer: self.pointer,
             save: self.save,
+        }
+    }
+
+    pub fn record(&self, mode: RecordMode) -> Record {
+        Record {
+            mode,
+            audio: self.sound,
+            delay: self.delay,
+            pointer: self.pointer,
+            fps: self.fps,
+        }
+    }
+
+    pub fn record_mode(&self) -> RecordMode {
+        if self.record_region {
+            RecordMode::Region
+        } else {
+            RecordMode::Screen
         }
     }
 
@@ -98,6 +127,14 @@ mod tests {
         assert_eq!(options.delay, 0);
         let take = options.take(CaptureMode::Screen);
         assert_eq!((take.mode, take.save), (CaptureMode::Screen, false));
+        let odd = Options {
+            fps: Some(45),
+            record_region: true,
+            ..Options::default()
+        }
+        .checked();
+        assert_eq!(odd.record(odd.record_mode()).fps, None);
+        assert_eq!(odd.record_mode(), RecordMode::Region);
     }
 
     #[test]
@@ -110,6 +147,9 @@ mod tests {
             delay: 5,
             pointer: true,
             save: false,
+            record_region: true,
+            sound: Sound::Both,
+            fps: Some(60),
         };
         chosen.save_to(Some(&dir)).unwrap();
         assert_eq!(Options::load(Some(&dir)), chosen);

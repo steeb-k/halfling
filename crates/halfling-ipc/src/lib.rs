@@ -18,7 +18,7 @@ pub mod notification;
 pub mod state;
 
 use apps::{AppEntry, LauncherAction};
-use capture::{CaptureAction, CaptureMode};
+use capture::{CaptureAction, CaptureMode, RecordAction, RecordMode};
 use clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry};
 use display::{ChangeEnd, OutputChange};
 use notification::{DndAction, Entry, NotificationAction};
@@ -56,6 +56,18 @@ pub fn server_patience(request: &Request) -> Duration {
                 CAPTURE_PATIENCE + Duration::from_secs(10 + u64::from(take.delay))
             }
             _ => Duration::from_secs(20 + u64::from(take.delay)),
+        },
+        Request::Capture {
+            action: CaptureAction::Record(action),
+        } => match action {
+            // Somebody may take their time over the selector.
+            RecordAction::Start(record) if record.mode == RecordMode::Region => {
+                CAPTURE_PATIENCE + Duration::from_secs(30 + u64::from(record.delay))
+            }
+            RecordAction::Start(record) => Duration::from_secs(30 + u64::from(record.delay)),
+            // A long recording takes a while to finish.
+            RecordAction::Stop | RecordAction::Toggle => Duration::from_secs(90),
+            RecordAction::Status => Duration::from_secs(4),
         },
         _ => Duration::from_secs(4),
     }
@@ -305,6 +317,8 @@ pub enum Response {
         entries: Vec<ClipboardEntry>,
     },
     ClipboardEntry(ClipboardContent),
+    /// The screen recorder's state.
+    Recording(capture::Recording),
     /// A capture was taken; the file, unless it was not kept.
     Captured {
         path: Option<String>,

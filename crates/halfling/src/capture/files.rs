@@ -156,9 +156,11 @@ fn unused(wanted: &Path, taken: &[&str]) -> PathBuf {
 #[derive(Clone)]
 pub struct Picture {
     pub png: Vec<u8>,
-    /// Width, height and RGBA.
-    pub thumbnail: Option<(u32, u32, Vec<u8>)>,
+    pub thumbnail: Option<Thumbnail>,
 }
+
+/// Width, height and RGBA.
+pub type Thumbnail = (u32, u32, Vec<u8>);
 
 // What is on the screen stays out of anything that might be logged.
 impl std::fmt::Debug for Picture {
@@ -192,7 +194,7 @@ fn read_png(path: &Path) -> io::Result<Vec<u8>> {
     Ok(png)
 }
 
-fn thumbnail(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+pub fn thumbnail(png: &[u8]) -> Option<Thumbnail> {
     use gtk::gdk::gdk_pixbuf::Pixbuf;
     use gtk::{gio, glib};
 
@@ -241,6 +243,7 @@ mod tests {
         let capture = Capture {
             directory: text(root.join("a/b")).unwrap(),
             filename: "shot".into(),
+            ..Capture::default()
         };
         let dirs = Dirs::default();
         let places = places(&capture, &dirs, &root);
