@@ -10,6 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use halfling_auth::secret::{self, Secret};
 use serde::{Deserialize, Serialize};
@@ -223,6 +224,18 @@ fn exchange(stream: &mut UnixStream, request: &Request) -> io::Result<Reply> {
     read_reply(stream)
 }
 
+/// Has greetd forget the session a login screen that died was setting up. It
+/// would refuse the next one's first login otherwise.
+pub fn cancel(socket: &Path) -> io::Result<()> {
+    // greetd does not answer while a PAM module blocks.
+    let patience = Some(Duration::from_secs(5));
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(patience)?;
+    stream.set_write_timeout(patience)?;
+    // An error only says that there was nothing to cancel.
+    exchange(&mut stream, &Request::CancelSession).map(|_| ())
+}
+
 fn serve(socket: Option<&Path>, inbox: &mpsc::Receiver<Command>, report: &dyn Fn(Heard)) {
     let mut stream = None;
     while let Ok(command) = inbox.recv() {
@@ -375,6 +388,28 @@ mod tests {
                 text
             }
         );
+    }
+
+    #[test]
+    fn a_left_over_session_is_cancelled() {
+        let dir = std::env::temp_dir().join(format!("halfling-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sock");
+        assert!(cancel(&path).is_err());
+        let listener = UnixListener::bind(&path).unwrap();
+        let greetd = thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut length = [0; 4];
+            peer.read_exact(&mut length).unwrap();
+            let mut body = vec![0; u32::from_ne_bytes(length) as usize];
+            peer.read_exact(&mut body).unwrap();
+            peer.write_all(&framed(r#"{"type":"success"}"#)).unwrap();
+            String::from_utf8(body).unwrap()
+        });
+        cancel(&path).unwrap();
+        assert_eq!(greetd.join().unwrap(), r#"{"type":"cancel_session"}"#);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The thread against a socket of the test's own, which hangs up.

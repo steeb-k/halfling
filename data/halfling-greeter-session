@@ -21,7 +21,9 @@ export ADW_DISABLE_PORTAL=1 GTK_USE_PORTAL=0 GDK_DEBUG=no-portals
 plain_config() {
     {
         cat @datadir@/halfling/greeter.kdl
-        printf '\nspawn-sh-at-startup "%s ; niri msg action quit --skip-confirmation"\n' "$greeter"
+        # niri gives what it starts no output of its own.
+        printf '\nspawn-sh-at-startup "%s ; niri msg action quit --skip-confirmation"\n' \
+            "if command -v systemd-cat > /dev/null; then systemd-cat -t halfling-greeter $greeter; else $greeter; fi"
     } > "$config"
 }
 
@@ -53,5 +55,8 @@ while ((failures < 3)); do
     sleep 1
 done
 
+# greetd still holds the session the last one was setting up, and would refuse
+# the first login of the next.
+logged "$greeter" --cancel-session
 echo "halfling's login screen does not start; this is greetd's own prompt."
 exec @agreety@ --cmd @bindir@/halfling-session

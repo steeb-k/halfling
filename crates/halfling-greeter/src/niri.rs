@@ -28,8 +28,12 @@ pub fn config(system: &Config, origins: &Origins, program: &str) -> String {
     }
     text.push_str(&format!(
         "\nspawn-sh-at-startup {}\n",
+        // niri gives what it starts no output, so the messages need a way of
+        // their own to the journal, where there is one.
         kdl_string(&format!(
-            "{} ; niri msg action quit --skip-confirmation",
+            "if command -v systemd-cat > /dev/null; \
+             then systemd-cat -t halfling-greeter {0}; else {0}; fi ; \
+             niri msg action quit --skip-confirmation",
             shell_word(program)
         ))
     ));
@@ -73,6 +77,7 @@ mod tests {
         let text = config(&Config::default(), &Origins::default(), "/x/bin/it's");
         assert!(!text.contains("layout \"us\""), "{text}");
         assert!(text.contains("numlock"));
+        assert!(text.contains(r"then systemd-cat -t halfling-greeter '/x/bin/it'\\''s'; else"));
         validate(&text);
         validate(BASE);
     }

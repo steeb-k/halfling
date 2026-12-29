@@ -13,6 +13,7 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--niri-config", to] => app::write_niri_config(to.as_ref()),
+        ["--cancel-session"] => app::cancel_session(),
         [] => {
             process::keep_memory_private();
             // A login screen that half works is worse than none: a dead one is

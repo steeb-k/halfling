@@ -16,7 +16,7 @@ use halfling_auth::greeter;
 use halfling_auth::secret::Secret;
 use halfling_config::{Config, Origins, Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
 use halfling_greeter::accounts::{self, Account, usable_name};
-use halfling_greeter::ipc::{Client, Heard, Request};
+use halfling_greeter::ipc::{self, Client, Heard, Request};
 use halfling_greeter::machine::{Action, Event, Machine};
 use halfling_greeter::remember::{Memory, STATE_DIR};
 use halfling_greeter::runtime::Runtime;
@@ -76,6 +76,21 @@ pub fn write_niri_config(to: &Path) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             log::error!("cannot write {}: {error}", to.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// For `halfling-greeter-session`, before it hands over to another prompt.
+pub fn cancel_session() -> ExitCode {
+    let Some(socket) = std::env::var_os("GREETD_SOCK") else {
+        log::error!("GREETD_SOCK is not set");
+        return ExitCode::FAILURE;
+    };
+    match ipc::cancel(Path::new(&socket)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            log::warn!("cannot cancel the last session: {error}");
             ExitCode::FAILURE
         }
     }
