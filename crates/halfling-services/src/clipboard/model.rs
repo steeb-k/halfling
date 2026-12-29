@@ -252,6 +252,31 @@ fn name_of(uri: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+/// The size in the first directory of a TIFF, whose numbers `read` reads (at
+/// an offset, of so many bytes).
+fn tiff_size(read: impl Fn(usize, usize) -> Option<u32>) -> Option<(u32, u32)> {
+    let directory = read(4, 4)? as usize;
+    let (mut width, mut height) = (None, None);
+    for entry in 0..read(directory, 2)? as usize {
+        let at = directory + 2 + entry * 12;
+        let value = || match read(at + 2, 2)? {
+            // Short and long; a short stands first in its four bytes.
+            3 => read(at + 8, 2),
+            4 => read(at + 8, 4),
+            _ => None,
+        };
+        match read(at, 2)? {
+            256 => width = value(),
+            257 => height = value(),
+            _ => {}
+        }
+        if let (Some(width), Some(height)) = (width, height) {
+            return Some((width, height));
+        }
+    }
+    None
+}
+
 /// Width and height in pixels, as an image's header gives them.
 pub fn dimensions(data: &[u8]) -> Option<(u32, u32)> {
     let be = |at: usize, len: usize| {
@@ -297,6 +322,10 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)> {
                 _ => at += 2 + be(at + 2, 2)? as usize,
             }
         }
+    } else if data.starts_with(b"II*\0") {
+        tiff_size(le)?
+    } else if data.starts_with(b"MM\0*") {
+        tiff_size(be)?
     } else {
         return None;
     };
@@ -589,7 +618,22 @@ mod tests {
             0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc0, 0, 11, 8, 1, 224, 2, 128, 1,
         ];
         assert_eq!(dimensions(&jpeg), Some((640, 480)));
-        for broken in [&b""[..], b"\x89PNG\r\n\x1a\n", &[0xff, 0xd8, 0xff, 0xe0, 0]] {
+        // A long and a short, in either byte order.
+        let mut tiff = b"II*\0\x08\0\0\0\x02\0".to_vec();
+        tiff.extend([0, 1, 4, 0, 1, 0, 0, 0, 0x80, 2, 0, 0]);
+        tiff.extend([1, 1, 3, 0, 1, 0, 0, 0, 0xe0, 1, 0, 0]);
+        assert_eq!(dimensions(&tiff), Some((640, 480)));
+        assert_eq!(dimensions(&tiff[..30]), None);
+        let mut tiff = b"MM\0*\0\0\0\x08\0\x02".to_vec();
+        tiff.extend([1, 0, 0, 4, 0, 0, 0, 1, 0, 0, 2, 0x80]);
+        tiff.extend([1, 1, 0, 3, 0, 0, 0, 1, 1, 0xe0, 0, 0]);
+        assert_eq!(dimensions(&tiff), Some((640, 480)));
+        for broken in [
+            &b""[..],
+            b"\x89PNG\r\n\x1a\n",
+            b"II*\0\xff\xff\xff\xff",
+            &[0xff, 0xd8, 0xff, 0xe0, 0],
+        ] {
             assert_eq!(dimensions(broken), None);
         }
     }

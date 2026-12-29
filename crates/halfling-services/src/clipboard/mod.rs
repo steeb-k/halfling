@@ -178,10 +178,4 @@ impl Clipboard {
         self.tell(Command::Put(png.into()));
         Ok(())
     }
-
-    /// The screenshot niri just took is not to stay on the clipboard: what was
-    /// there before is put back, as far as it was recorded.
-    pub fn undo_screenshot(&self) {
-        self.tell(Command::UndoScreenshot);
-    }
 }

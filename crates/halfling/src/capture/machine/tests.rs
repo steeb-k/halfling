@@ -10,7 +10,6 @@ fn job(ticket: u64, mode: CaptureMode, delay: u32) -> Job {
             delay,
             pointer: false,
             save: true,
-            copy: true,
         },
         window: None,
         output: None,
@@ -19,7 +18,7 @@ fn job(ticket: u64, mode: CaptureMode, delay: u32) -> Job {
 
 fn target(path: &str) -> Target {
     Target {
-        path: Some(path.into()),
+        path: path.into(),
         temporary: false,
     }
 }
@@ -38,8 +37,7 @@ fn outcomes(effects: &[Effect]) -> Vec<(u64, Outcome)> {
         .collect()
 }
 
-/// A machine that has asked niri for a capture, a window having had the
-/// keyboard.
+/// A machine that has asked niri for a capture.
 fn asked(mode: CaptureMode, now: Instant) -> Machine {
     let mut machine = Machine::default();
     let job = job(1, mode, 0);
@@ -47,11 +45,7 @@ fn asked(mode: CaptureMode, now: Instant) -> Machine {
         machine.start(job.clone(), now),
         [Effect::Shoot(job.clone())]
     );
-    assert!(
-        machine
-            .shooting(job, target("/s/a.png"), Some(7), now)
-            .is_empty()
-    );
+    assert!(machine.shooting(job, target("/s/a.png"), now).is_empty());
     machine
 }
 
@@ -59,34 +53,34 @@ fn asked(mode: CaptureMode, now: Instant) -> Machine {
 fn a_picture_that_arrives_is_a_success() {
     let now = Instant::now();
     let mut machine = asked(CaptureMode::Screen, now);
-    let done = machine.captured(Some("/s/a.png"));
-    assert_eq!(outcomes(&done), [(1, Outcome::File("/s/a.png".into()))]);
+    let done = machine.captured(Some("/s/a.png"), now);
+    assert_eq!(outcomes(&done), [(1, Outcome::File)]);
     assert_eq!(machine.deadline(now), None);
-    assert!(machine.captured(Some("/s/a.png")).is_empty());
+    assert!(machine.captured(Some("/s/a.png"), now).is_empty());
 }
 
 #[test]
 fn someone_elses_picture_is_not_ours() {
     let now = Instant::now();
     let mut machine = asked(CaptureMode::Screen, now);
-    assert!(machine.captured(Some("/elsewhere.png")).is_empty());
+    assert!(machine.captured(Some("/elsewhere.png"), now).is_empty());
     assert_eq!(machine.targets().count(), 1);
-}
-
-#[test]
-fn under_a_user_path_any_file_is_it() {
-    let now = Instant::now();
-    let mut machine = Machine::default();
-    machine.shooting(job(1, CaptureMode::Screen, 0), Target::default(), None, now);
-    let done = machine.captured(Some("/mine/b.png"));
-    assert_eq!(outcomes(&done), [(1, Outcome::File("/mine/b.png".into()))]);
+    // One without a file, and then ours.
+    assert!(machine.captured(None, now).is_empty());
+    let done = machine.captured(Some("/s/a.png"), after(now, 1));
+    assert_eq!(outcomes(&done), [(1, Outcome::File)]);
 }
 
 #[test]
 fn no_file_and_no_answer_are_told_apart() {
     let now = Instant::now();
     let mut machine = asked(CaptureMode::Window, now);
-    assert_eq!(outcomes(&machine.captured(None)), [(1, Outcome::NoFile)]);
+    machine.captured(None, now);
+    assert_eq!(machine.deadline(now), Some(after(now, 1)));
+    assert_eq!(
+        outcomes(&machine.tick(after(now, 1))),
+        [(1, Outcome::NoFile)]
+    );
 
     let mut machine = asked(CaptureMode::Window, now);
     assert!(machine.tick(after(now, 9)).is_empty());
@@ -102,13 +96,15 @@ fn no_file_and_no_answer_are_told_apart() {
 fn a_canceled_picker_is_silent() {
     let now = Instant::now();
     let mut machine = asked(CaptureMode::Region, now);
-    // The picker takes the keyboard, and gives it back.
-    machine.keyboard(None, after(now, 1));
+    assert!(machine.choosing(1) && !machine.choosing(2) && machine.picker_up());
     assert!(machine.tick(after(now, 100)).is_empty());
-    machine.keyboard(Some(7), after(now, 100));
-    assert!(machine.tick(after(now, 107)).is_empty());
+    machine.picker_gone(after(now, 100));
+    assert!(!machine.picker_up());
+    // Told again, which changes nothing.
+    machine.picker_gone(after(now, 102));
+    assert!(machine.tick(after(now, 102)).is_empty());
     assert_eq!(
-        outcomes(&machine.tick(after(now, 108))),
+        outcomes(&machine.tick(after(now, 103))),
         [(1, Outcome::Canceled)]
     );
 }
@@ -117,34 +113,43 @@ fn a_canceled_picker_is_silent() {
 fn a_picture_right_after_the_picker_is_taken() {
     let now = Instant::now();
     let mut machine = asked(CaptureMode::Region, now);
-    machine.keyboard(None, now);
-    machine.keyboard(Some(7), after(now, 5));
-    let done = machine.captured(Some("/s/a.png"));
-    assert_eq!(outcomes(&done), [(1, Outcome::File("/s/a.png".into()))]);
+    machine.picker_gone(after(now, 5));
+    let done = machine.captured(Some("/s/a.png"), after(now, 6));
+    assert_eq!(outcomes(&done), [(1, Outcome::File)]);
 }
 
 #[test]
-fn a_toolbar_leaving_is_not_the_picker_leaving() {
+fn a_picker_that_only_copied_is_not_a_canceled_one() {
     let now = Instant::now();
-    let mut machine = Machine::default();
-    // Asked while the toolbar still had the keyboard, as niri last said.
-    machine.shooting(job(1, CaptureMode::Region, 0), target("/a"), None, now);
-    machine.keyboard(None, now);
-    machine.keyboard(Some(7), now);
-    assert!(machine.tick(after(now, 60)).is_empty());
-    machine.keyboard(None, after(now, 61));
-    machine.keyboard(Some(7), after(now, 62));
+    let ms = |ms| now + Duration::from_millis(ms);
+    // The word of the picture and that of the picker come in either order.
+    for (unsaved, gone, end) in [(5000, 5100, 6100), (5100, 5000, 6100)] {
+        let mut machine = asked(CaptureMode::Region, now);
+        if unsaved < gone {
+            machine.captured(None, ms(unsaved));
+            machine.picker_gone(ms(gone));
+        } else {
+            machine.picker_gone(ms(gone));
+            machine.captured(None, ms(unsaved));
+        }
+        assert!(machine.tick(ms(end - 1)).is_empty());
+        assert_eq!(outcomes(&machine.tick(ms(end))), [(1, Outcome::NoFile)]);
+    }
+    // Someone else's, long before the picker went.
+    let mut machine = asked(CaptureMode::Region, now);
+    machine.captured(None, ms(5000));
+    assert!(machine.tick(ms(9000)).is_empty());
+    machine.picker_gone(ms(10_000));
     assert_eq!(
-        outcomes(&machine.tick(after(now, 70))),
+        outcomes(&machine.tick(ms(13_000))),
         [(1, Outcome::Canceled)]
     );
 }
 
 #[test]
-fn a_picker_nothing_is_heard_of_is_given_up_on_in_the_end() {
+fn a_picker_left_open_is_given_up_on_in_the_end() {
     let now = Instant::now();
-    let mut machine = Machine::default();
-    machine.shooting(job(1, CaptureMode::Region, 0), target("/a"), None, now);
+    let mut machine = asked(CaptureMode::Region, now);
     assert!(machine.tick(after(now, 599)).is_empty());
     assert_eq!(
         outcomes(&machine.tick(after(now, 600))),
@@ -157,14 +162,14 @@ fn a_second_region_capture_takes_the_pickers_place() {
     let now = Instant::now();
     let mut machine = asked(CaptureMode::Region, now);
     let second = job(2, CaptureMode::Region, 0);
-    let done = machine.shooting(second, target("/s/b.png"), None, now);
+    let done = machine.shooting(second, target("/s/b.png"), now);
     assert_eq!(outcomes(&done), [(1, Outcome::Canceled)]);
     assert_eq!(machine.targets().count(), 2);
     // niri's picker was still the first one, and saves where that one said.
-    let done = machine.captured(Some("/s/a.png"));
+    let done = machine.captured(Some("/s/a.png"), now);
     assert!(matches!(
         &done[..],
-        [Effect::Done(job, at, Outcome::File(_))]
+        [Effect::Done(job, at, Outcome::File)]
             if job.ticket == 2 && *at == target("/s/a.png")
     ));
 }

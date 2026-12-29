@@ -81,7 +81,7 @@ enum Command {
     /// The applications the launcher lists.
     #[command(subcommand)]
     Apps(AppsCommand),
-    /// Take a screenshot; without a mode, open the toolbar.
+    /// Take a screenshot, to the clipboard and a file; without a mode, open the toolbar.
     Capture {
         #[command(subcommand)]
         mode: Option<CaptureCommand>,
@@ -167,12 +167,9 @@ struct CaptureOptions {
     /// Include the pointer.
     #[arg(long)]
     pointer: bool,
-    /// Do not keep a file.
-    #[arg(long, conflicts_with = "no_copy")]
-    no_save: bool,
-    /// Do not leave it on the clipboard.
+    /// Do not keep a file, only copy.
     #[arg(long)]
-    no_copy: bool,
+    no_save: bool,
 }
 
 impl CaptureCommand {
@@ -187,7 +184,6 @@ impl CaptureCommand {
             delay: options.delay,
             pointer: options.pointer,
             save: !options.no_save,
-            copy: !options.no_copy,
         }
     }
 }
@@ -911,14 +907,8 @@ mod tests {
         };
         let screen = take(&["x", "capture", "screen"]).unwrap();
         assert_eq!(
-            (
-                screen.mode,
-                screen.delay,
-                screen.pointer,
-                screen.save,
-                screen.copy
-            ),
-            (CaptureMode::Screen, 0, false, true, true)
+            (screen.mode, screen.delay, screen.pointer, screen.save),
+            (CaptureMode::Screen, 0, false, true)
         );
         let region = take(&[
             "x",
@@ -927,16 +917,15 @@ mod tests {
             "--delay",
             "5",
             "--pointer",
-            "--no-copy",
+            "--no-save",
         ]);
         let region = region.unwrap();
         assert_eq!(
-            (region.delay, region.pointer, region.copy),
+            (region.delay, region.pointer, region.save),
             (5, true, false)
         );
         assert!(Cli::try_parse_from(["x", "capture"]).is_ok());
         assert!(take(&["x", "capture", "window", "--delay", "61"]).is_none());
-        assert!(take(&["x", "capture", "window", "--no-save", "--no-copy"]).is_none());
     }
 
     #[test]

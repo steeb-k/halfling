@@ -19,7 +19,6 @@ pub struct Options {
     pub delay: u32,
     pub pointer: bool,
     pub save: bool,
-    pub copy: bool,
 }
 
 impl Default for Options {
@@ -29,20 +28,15 @@ impl Default for Options {
             delay: 0,
             pointer: false,
             save: true,
-            copy: true,
         }
     }
 }
 
 impl Options {
-    /// Brought within the rules: a delay that is offered, and a picture that
-    /// goes somewhere.
+    /// Brought within the rules: a delay that is offered.
     pub fn checked(mut self) -> Self {
         if !DELAYS.contains(&self.delay) {
             self.delay = 0;
-        }
-        if !self.save && !self.copy {
-            self.copy = true;
         }
         self
     }
@@ -53,7 +47,6 @@ impl Options {
             delay: self.delay,
             pointer: self.pointer,
             save: self.save,
-            copy: self.copy,
         }
     }
 
@@ -95,21 +88,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_always_goes_somewhere() {
-        let neither = Options {
+    fn only_a_delay_that_is_offered_counts() {
+        let options = Options {
             save: false,
-            copy: false,
             delay: 7,
             ..Options::default()
         }
         .checked();
-        assert!(neither.copy && !neither.save);
-        assert_eq!(neither.delay, 0);
-        let take = neither.take(CaptureMode::Screen);
-        assert_eq!(
-            (take.mode, take.save, take.copy),
-            (CaptureMode::Screen, false, true)
-        );
+        assert_eq!(options.delay, 0);
+        let take = options.take(CaptureMode::Screen);
+        assert_eq!((take.mode, take.save), (CaptureMode::Screen, false));
     }
 
     #[test]
@@ -122,7 +110,6 @@ mod tests {
             delay: 5,
             pointer: true,
             save: false,
-            copy: true,
         };
         chosen.save_to(Some(&dir)).unwrap();
         assert_eq!(Options::load(Some(&dir)), chosen);

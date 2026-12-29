@@ -1,14 +1,16 @@
 //! Screenshots: the toolbar and the countdown (surfaces), what was last chosen
-//! (`options`), the files (`files`) and what a capture goes through
-//! (`machine`). niri takes the pictures.
+//! (`options`), the files (`files`), what a capture goes through (`machine`) and
+//! when niri's picker has gone (`sentinel`). niri takes the pictures.
 
 mod countdown;
 pub mod files;
 pub mod machine;
 pub mod options;
+mod sentinel;
 mod toolbar;
 
 pub use countdown::Countdown;
+pub use sentinel::Sentinel;
 pub use toolbar::Toolbar;
 
 use halfling_ipc::capture::CaptureMode;
@@ -28,10 +30,13 @@ pub enum CaptureMsg {
     Cleared(Job),
     /// niri could not be asked.
     Refused(u64, String),
+    /// niri has put its picker up for this capture.
+    PickerUp(u64),
+    PickerGone,
     /// A time the machine waits for has come.
     Tick,
     /// The file niri wrote has been read.
-    Read(Job, Target, String, Result<files::Picture, String>),
+    Read(Job, Target, Result<files::Picture, String>),
     /// An action of the notification numbered `.0`.
     Action(u64, String),
 }

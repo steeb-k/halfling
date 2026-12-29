@@ -6,7 +6,7 @@
 //! while halfling is taking that screenshot and will say so itself.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,46 +34,28 @@ pub struct Post {
     pub actions: Vec<(&'static str, &'static str)>,
 }
 
-/// Which notifications of niri's about screenshots are halfling's to say.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Niris {
-    /// One without a file may be being waited for.
-    pub any_unsaved: bool,
-    /// The file's name is not halfling's to know: any is.
-    pub any_file: bool,
-    /// The names of the files asked for.
-    pub files: Vec<String>,
-}
-
-impl Niris {
-    /// Whether niri's notification, naming `file` or none, is one of these.
-    fn expects(&self, file: Option<&str>) -> bool {
-        match file.and_then(|path| Path::new(path).file_name()) {
-            Some(name) => self.any_file || self.files.iter().any(|known| name == known.as_str()),
-            None => self.any_unsaved,
-        }
-    }
-}
-
 type Listener = Rc<dyn Fn(&str)>;
 
 #[derive(Default)]
 pub(super) struct Own {
     id: Cell<Option<u32>>,
     listener: RefCell<Option<Listener>>,
-    niris: RefCell<Niris>,
+    /// The screenshot files halfling has asked niri for.
+    niris: RefCell<Vec<PathBuf>>,
 }
 
 impl Own {
-    /// niri's arguments: app "niri", the file's URI as the icon, transient.
+    /// Whether this is niri's, about a file halfling asked for. One about a
+    /// picture without a file could be anyone's, and is not left out. niri's
+    /// arguments: app "niri", the file's URI as the icon, transient.
     pub(super) fn is_niris(&self, notification: &Notification) -> bool {
         notification.app_name == "niri"
             && notification.summary == "Screenshot captured"
             && notification.transient
-            && self
-                .niris
-                .borrow()
-                .expects(notification.app_icon.as_deref())
+            && notification
+                .app_icon
+                .as_deref()
+                .is_some_and(|file| self.niris.borrow().iter().any(|known| known == file))
     }
 
     /// Someone on the bus has replaced `id`, which is theirs from now on.
@@ -189,9 +171,10 @@ impl Notifications {
         });
     }
 
-    /// Which of niri's screenshot notifications to leave out.
-    pub fn expect_niris(&self, expected: Niris) {
-        self.0.own.niris.replace(expected);
+    /// The files, by their canonical paths, that niri's notification is to be
+    /// left out for.
+    pub fn expect_niris(&self, files: Vec<PathBuf>) {
+        self.0.own.niris.replace(files);
     }
 }
 
@@ -211,17 +194,13 @@ mod tests {
             ..Notification::default()
         };
         assert!(!own.is_niris(&niris));
-        own.niris.replace(Niris {
-            files: vec!["a.png".into()],
-            ..Niris::default()
-        });
+        own.niris.replace(vec!["/x/shots/a.png".into()]);
         assert!(own.is_niris(&niris));
-        niris.app_icon = Some("/x/shots/b.png".into());
-        assert!(!own.is_niris(&niris));
-        niris.app_icon = None;
-        assert!(!own.is_niris(&niris));
-        own.niris.borrow_mut().any_unsaved = true;
-        assert!(own.is_niris(&niris));
+        for others in [Some("/x/shots/b.png".into()), Some("/y/a.png".into()), None] {
+            niris.app_icon = others;
+            assert!(!own.is_niris(&niris));
+        }
+        niris.app_icon = Some("/x/shots/a.png".into());
         niris.app_name = "other".into();
         assert!(!own.is_niris(&niris));
     }

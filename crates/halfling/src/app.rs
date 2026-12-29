@@ -349,13 +349,8 @@ impl SimpleComponent for Shell {
     fn update(&mut self, message: Msg, _sender: ComponentSender<Self>) {
         match message {
             Msg::Niri(snapshot) => {
-                let keyboard = snapshot.keyboard_window;
-                let moved = keyboard != self.snapshot.keyboard_window;
                 self.snapshot = snapshot;
                 self.update_bars();
-                if moved {
-                    self.capture_keyboard(keyboard);
-                }
             }
             Msg::Capture(message) => self.capture_asked(message),
             Msg::Captured(path) => self.captured(path.as_deref()),

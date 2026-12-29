@@ -533,12 +533,11 @@ mod tests {
                     delay: 3,
                     pointer: false,
                     save: true,
-                    copy: true,
                 }),
             },
             concat!(
                 r#"{"request":"capture","action":{"take":"#,
-                r#"{"mode":"screen","delay":3,"pointer":false,"save":true,"copy":true}}}"#,
+                r#"{"mode":"screen","delay":3,"pointer":false,"save":true}}}"#,
             ),
         );
         for (action, wire) in [

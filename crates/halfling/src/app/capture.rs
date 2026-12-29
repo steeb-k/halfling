@@ -13,13 +13,13 @@ use gtk::{gdk, gio, glib};
 use halfling_config::capture::Dirs;
 use halfling_ipc::Response;
 use halfling_ipc::capture::{CaptureAction, CaptureMode, Take};
-use halfling_services::notifications::{DEFAULT, Image, Niris, Post};
+use halfling_services::notifications::{DEFAULT, Image, Post};
 
 use super::{LOCKED, Msg, Shell};
 use crate::capture::files::{self, Picture, Places};
 use crate::capture::machine::{Effect, Job, Machine, Outcome, Target};
 use crate::capture::options::Options;
-use crate::capture::{CaptureMsg, Countdown, Toolbar};
+use crate::capture::{CaptureMsg, Countdown, Sentinel, Toolbar};
 use crate::panels::Panel;
 use crate::session;
 
@@ -39,6 +39,7 @@ pub(super) struct Capture {
     machine: Machine,
     pub(super) toolbar: Toolbar,
     countdown: Countdown,
+    sentinel: Sentinel,
     /// The window and the output as they were when the toolbar was opened.
     window: Option<u64>,
     output: Option<String>,
@@ -54,10 +55,12 @@ pub(super) struct Capture {
 
 impl Capture {
     pub(super) fn new(shell: &relm4::Sender<Msg>) -> Self {
+        files::clear_passing(runtime().as_deref());
         Self {
             machine: Machine::default(),
             toolbar: Toolbar::new(shell),
             countdown: Countdown::new(shell),
+            sentinel: Sentinel::new(shell),
             window: None,
             output: None,
             counting_on: None,
@@ -68,6 +71,10 @@ impl Capture {
             last: None,
         }
     }
+}
+
+fn runtime() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
 }
 
 fn monitor(connector: Option<&str>) -> Option<gdk::Monitor> {
@@ -167,13 +174,11 @@ impl Shell {
         self.capture_effects(effects);
     }
 
-    pub(super) fn capture_keyboard(&mut self, window: Option<u64>) {
-        self.capture.machine.keyboard(window, Instant::now());
-        self.capture_effects(Vec::new());
-    }
-
     pub(super) fn captured(&mut self, path: Option<&str>) {
-        let effects = self.capture.machine.captured(path);
+        let effects = self.capture.machine.captured(path, Instant::now());
+        if let (Some(path), true) = (path, effects.is_empty()) {
+            files::remove_late(runtime().as_deref(), Path::new(path));
+        }
         self.capture_effects(effects);
     }
 
@@ -202,15 +207,22 @@ impl Shell {
                 let effects = self.capture.machine.refused(ticket, why);
                 self.capture_effects(effects);
             }
+            CaptureMsg::PickerUp(ticket) => {
+                if self.capture.machine.choosing(ticket) {
+                    self.capture.sentinel.watch();
+                }
+            }
+            CaptureMsg::PickerGone => {
+                self.capture.machine.picker_gone(Instant::now());
+                self.capture_effects(Vec::new());
+            }
             CaptureMsg::Tick => {
                 // The source is gone once it has run.
                 self.capture.timer = None;
                 let effects = self.capture.machine.tick(Instant::now());
                 self.capture_effects(effects);
             }
-            CaptureMsg::Read(job, target, path, picture) => {
-                self.capture_read(job, &target, path, picture);
-            }
+            CaptureMsg::Read(job, target, picture) => self.capture_read(job, target, picture),
             CaptureMsg::Action(number, key) => self.capture_action(number, &key),
         }
     }
@@ -226,6 +238,9 @@ impl Shell {
                 Effect::Shoot(job) => self.capture_clear(job),
                 Effect::Done(job, target, outcome) => self.capture_done(job, target, outcome),
             }
+        }
+        if !self.capture.machine.picker_up() {
+            self.capture.sentinel.hide();
         }
         if let Some(timer) = self.capture.timer.take() {
             timer.remove();
@@ -262,18 +277,18 @@ impl Shell {
             .paths
             .niri
             .as_deref()
-            .is_some_and(|dir| halfling_niri::user_screenshot_path(dir).is_some());
+            .and_then(halfling_niri::user_screenshot_path);
         let dirs = Dirs::from_env();
         let places = Places {
             capture: &self.config.capture,
             dirs: &dirs,
             users,
-            runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+            runtime: runtime(),
             taken: self
                 .capture
                 .machine
                 .targets()
-                .filter_map(|target| target.path.as_deref())
+                .map(|target| target.path.as_str())
                 .collect(),
         };
         places.target(job.take.save, job.ticket, &chrono::Local::now())
@@ -302,12 +317,8 @@ impl Shell {
                 return;
             }
         };
-        let effects = self.capture.machine.shooting(
-            job.clone(),
-            target.clone(),
-            self.snapshot.keyboard_window,
-            Instant::now(),
-        );
+        let machine = &mut self.capture.machine;
+        let effects = machine.shooting(job.clone(), target.clone(), Instant::now());
         // Before niri is asked: it sends its notification before its event.
         self.capture_effects(effects);
         self.capture_expect();
@@ -320,7 +331,7 @@ impl Shell {
             .name("capture".into())
             .spawn(move || {
                 let Take { mode, pointer, .. } = job.take;
-                let path = target.path;
+                let path = Some(target.path);
                 let asked = elsewhere
                     .map_or(Ok(()), |output| niri.focus_output(&output))
                     .and_then(|()| match (mode, window) {
@@ -332,10 +343,13 @@ impl Shell {
                         (CaptureMode::Window, None) => Ok(()),
                         (CaptureMode::Screen, _) => niri.screenshot_screen(pointer, path),
                     });
-                if let Err(error) = asked {
-                    let why = format!("niri: {error}");
-                    let _ = input.send(Msg::Capture(CaptureMsg::Refused(job.ticket, why)));
-                }
+                let message = match asked {
+                    // niri answers once its picker is up, or will not be.
+                    Ok(()) if mode == CaptureMode::Region => CaptureMsg::PickerUp(job.ticket),
+                    Ok(()) => return,
+                    Err(error) => CaptureMsg::Refused(job.ticket, format!("niri: {error}")),
+                };
+                let _ = input.send(Msg::Capture(message));
             });
         if let Err(error) = spawned {
             log::error!("cannot ask niri for a screenshot: {error}");
@@ -345,19 +359,12 @@ impl Shell {
     /// Tells the notification service which of niri's notifications are about
     /// captures that will be reported here.
     fn capture_expect(&self) {
-        let mut expected = Niris::default();
-        for target in self.capture.machine.targets() {
-            expected.any_unsaved = true;
-            match target.path.as_deref().map(Path::new) {
-                Some(path) => expected.files.extend(
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .map(str::to_owned),
-                ),
-                None => expected.any_file = true,
-            }
-        }
-        self.services.notifications.expect_niris(expected);
+        let files = self.capture.machine.targets().filter_map(|target| {
+            // niri names the file by its canonical path.
+            let path = Path::new(&target.path);
+            Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+        });
+        self.services.notifications.expect_niris(files.collect());
     }
 
     fn capture_done(&mut self, job: Job, target: Target, outcome: Outcome) {
@@ -368,18 +375,15 @@ impl Shell {
                 answer(reply, refusal("no picture was taken"));
             }
             Outcome::Failed(why) => self.capture_failed(job.ticket, why),
-            Outcome::File(path) => {
-                if !job.take.copy {
-                    self.services.clipboard.undo_screenshot();
-                }
+            Outcome::File => {
                 let input = self.input.clone();
                 glib::spawn_future_local(async move {
-                    let (read, temporary) = (path.clone(), target.temporary);
+                    let (path, temporary) = (target.path.clone(), target.temporary);
                     let picture =
-                        gio::spawn_blocking(move || files::read(Path::new(&read), temporary)).await;
+                        gio::spawn_blocking(move || files::read(Path::new(&path), temporary)).await;
                     let picture =
                         picture.unwrap_or_else(|_| Err("the picture could not be read".into()));
-                    let message = CaptureMsg::Read(job, target, path, picture);
+                    let message = CaptureMsg::Read(job, target, picture);
                     let _ = input.send(Msg::Capture(message));
                 });
             }
@@ -387,41 +391,30 @@ impl Shell {
         }
     }
 
-    /// niri copied the picture and wrote no file: chosen in the picker, or
-    /// asked for by the user's own `screenshot-path`, or a failure.
+    /// niri copied the picture and wrote no file.
     fn capture_unwritten(&mut self, job: &Job, target: &Target) {
-        if let Some(path) = target.path.as_deref().map(Path::new) {
-            files::remove_partial(path);
-            if !target.temporary {
-                // In the picker, Ctrl+C copies without saving. It reads the
-                // same as a failed write, unless the directory shows it.
-                let chosen = job.take.mode == CaptureMode::Region
-                    && path
-                        .parent()
-                        .is_some_and(|dir| files::writable(dir).is_ok());
-                if !chosen {
-                    let why = "the picture could not be saved; it is on the clipboard".into();
-                    self.capture_failed(job.ticket, why);
-                    return;
-                }
-            }
+        let path = Path::new(&target.path);
+        let partial = files::remove_partial(path);
+        let writable = path
+            .parent()
+            .is_some_and(|dir| files::writable(dir).is_ok());
+        // Ctrl+C in the picker copies without saving. A failed write reads the
+        // same, unless the disk shows it.
+        if job.take.mode != CaptureMode::Region || partial || !writable {
+            let why = "the picture could not be saved; it is on the clipboard".into();
+            self.capture_failed(job.ticket, why);
+            return;
         }
-        self.capture_notify(None, None);
+        // niri has said so itself, and there is no picture here to show.
         let reply = self.capture.replies.remove(&job.ticket);
         answer(reply, Response::Captured { path: None });
     }
 
-    fn capture_read(
-        &mut self,
-        job: Job,
-        target: &Target,
-        path: String,
-        picture: Result<Picture, String>,
-    ) {
+    fn capture_read(&mut self, job: Job, target: Target, picture: Result<Picture, String>) {
         match picture {
             Ok(picture) => {
-                let path = (!target.temporary).then_some(path);
-                self.capture_notify(path.clone(), Some(picture));
+                let path = (!target.temporary).then_some(target.path);
+                self.capture_notify(path.clone(), picture);
                 let reply = self.capture.replies.remove(&job.ticket);
                 answer(reply, Response::Captured { path });
             }
@@ -446,7 +439,7 @@ impl Shell {
     }
 
     /// `path` is the file kept, `picture` what was read of it.
-    fn capture_notify(&mut self, path: Option<String>, picture: Option<Picture>) {
+    fn capture_notify(&mut self, path: Option<String>, picture: Picture) {
         let name = path
             .as_deref()
             .and_then(|path| Path::new(path).file_name())
@@ -459,16 +452,10 @@ impl Shell {
                 ("show", "Show in Files"),
             ]);
         }
-        if picture.is_some() {
-            actions.push(("copy", "Copy"));
-        }
+        actions.push(("copy", "Copy"));
         if path.is_some() {
             actions.push(("delete", "Delete"));
         }
-        let (png, thumbnail) = match picture {
-            Some(picture) => (picture.png, picture.thumbnail),
-            None => (Vec::new(), None),
-        };
         self.capture_post(
             Post {
                 icon: "camera-photo-symbolic",
@@ -478,7 +465,7 @@ impl Shell {
                     "Screenshot Copied".into()
                 },
                 body: name.unwrap_or_else(|| "Not saved to disk".into()),
-                image: thumbnail.map(|(width, height, rgba)| Image {
+                image: picture.thumbnail.map(|(width, height, rgba)| Image {
                     width,
                     height,
                     rgba: rgba.into(),
@@ -487,7 +474,7 @@ impl Shell {
                 ..Post::default()
             },
             path,
-            png,
+            picture.png,
         );
     }
 

@@ -30,11 +30,8 @@ enum Holder {
         serial: u64,
         id: u64,
     },
-    /// Our offer of the entry `id` was canceled; who has it now is about to
-    /// be said.
-    Yielded {
-        id: u64,
-    },
+    /// Our offer was canceled; who has it now is about to be said.
+    Yielded,
 }
 
 #[derive(Debug)]
@@ -95,7 +92,7 @@ impl Keeper {
                 Holder::Nobody { token, kept }
             }
             // Ours cannot go away by itself: somebody emptied it on purpose.
-            Holder::Us { .. } | Holder::Yielded { .. } => Holder::Nobody {
+            Holder::Us { .. } | Holder::Yielded => Holder::Nobody {
                 token: 0,
                 kept: Kept::Nothing,
             },
@@ -105,8 +102,8 @@ impl Keeper {
     pub fn canceled(&mut self, serial: u64) {
         if self.live.is_some_and(|(live, _)| live == serial) {
             self.live = None;
-            if let Holder::Us { id, .. } = self.holder {
-                self.holder = Holder::Yielded { id };
+            if matches!(self.holder, Holder::Us { .. }) {
+                self.holder = Holder::Yielded;
             }
         }
     }
@@ -128,22 +125,6 @@ impl Keeper {
             }
             _ => {}
         }
-    }
-
-    /// What is on the clipboard, or was last until its program let go.
-    pub fn current(&self) -> Kept {
-        match self.holder {
-            Holder::Nobody { kept, .. } | Holder::Other { kept, .. } => kept,
-            Holder::Us { id, .. } | Holder::Yielded { id } => Kept::Entry(id),
-        }
-    }
-
-    /// Whether the clipboard is still as the offer numbered `token` left it.
-    pub fn holds(&self, token: u64) -> bool {
-        matches!(
-            self.holder,
-            Holder::Other { token: now, .. } | Holder::Nobody { token: now, .. } if now == token
-        )
     }
 
     /// What is to be offered now that nobody holds the clipboard: an entry, or

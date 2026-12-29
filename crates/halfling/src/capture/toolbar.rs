@@ -47,7 +47,6 @@ struct View {
     popover: gtk::Popover,
     pointer: gtk::CheckButton,
     save: gtk::CheckButton,
-    copy: gtk::CheckButton,
     delays: [gtk::CheckButton; 4],
     options: Cell<Options>,
     /// The widgets are being set; that is not the user.
@@ -70,10 +69,6 @@ impl View {
         }
         self.pointer.set_active(options.pointer);
         self.save.set_active(options.save);
-        self.copy.set_active(options.copy);
-        // The last of the two cannot be turned off.
-        self.save.set_sensitive(options.copy);
-        self.copy.set_sensitive(options.save);
         self.syncing.set(false);
     }
 
@@ -106,7 +101,7 @@ impl View {
 
 pub struct Toolbar(Rc<View>);
 
-fn options_popover() -> (gtk::Popover, [gtk::CheckButton; 4], [gtk::CheckButton; 3]) {
+fn options_popover() -> (gtk::Popover, [gtk::CheckButton; 4], [gtk::CheckButton; 2]) {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let heading = |text| {
         let label = gtk::Label::new(Some(text));
@@ -126,8 +121,8 @@ fn options_popover() -> (gtk::Popover, [gtk::CheckButton; 4], [gtk::CheckButton;
         column.append(button);
     }
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let checks =
-        ["Include Pointer", "Save to Disk", "Copy to Clipboard"].map(gtk::CheckButton::with_label);
+    // Copying is not a choice: niri always does.
+    let checks = ["Include Pointer", "Save to Disk"].map(gtk::CheckButton::with_label);
     for button in &checks {
         column.append(button);
     }
@@ -181,7 +176,7 @@ impl Toolbar {
         }
         bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
-        let (popover, delays, [pointer, save, copy]) = options_popover();
+        let (popover, delays, [pointer, save]) = options_popover();
         let menu = gtk::MenuButton::new();
         menu.set_icon_name("emblem-system-symbolic");
         menu.set_popover(Some(&popover));
@@ -212,7 +207,6 @@ impl Toolbar {
             popover,
             pointer,
             save,
-            copy,
             delays,
             options: Cell::default(),
             syncing: Cell::default(),
@@ -248,10 +242,9 @@ impl Toolbar {
                 }
             });
         }
-        let checks: [Check; 3] = [
+        let checks: [Check; 2] = [
             (&view.pointer, |options, on| options.pointer = on),
             (&view.save, |options, on| options.save = on),
-            (&view.copy, |options, on| options.copy = on),
         ];
         for (button, set) in checks {
             let weak = weak.clone();

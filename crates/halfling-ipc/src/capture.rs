@@ -17,7 +17,7 @@ pub enum CaptureMode {
     Screen,
 }
 
-/// One capture to take.
+/// One capture to take. It always goes to the clipboard: niri has no way not to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Take {
     pub mode: CaptureMode,
@@ -26,8 +26,6 @@ pub struct Take {
     pub pointer: bool,
     /// Keep the file.
     pub save: bool,
-    /// Leave it on the clipboard.
-    pub copy: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

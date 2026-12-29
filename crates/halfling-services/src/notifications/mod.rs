@@ -22,7 +22,7 @@ pub use halfling_ipc::notification::{Action, Entry, Urgency};
 pub use image::Image;
 pub use markup::Body;
 pub use model::{DEFAULT, Limits, Notification, Shown, grouped};
-pub use own::{Niris, Post};
+pub use own::Post;
 
 use crate::Subscription;
 use crate::store::Store;
