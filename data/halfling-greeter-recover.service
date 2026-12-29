@@ -8,6 +8,8 @@ StartLimitBurst=10
 
 [Service]
 Type=oneshot
+# systemd or logind not answering: nothing is restarted.
+TimeoutStartSec=90
 ExecStart=@libexecdir@/halfling-greeter-recover
 RuntimeDirectory=halfling-greeter-recover
 RuntimeDirectoryMode=0755

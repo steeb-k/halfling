@@ -21,10 +21,10 @@ pkgs.runCommand "halfling-greeter-recover" { } ''
   chmod +x bin/*
   export PATH=$PWD/bin:$PATH
 
-  # A process of the made-up /proc: pid, parent, session or "greetd".
+  # A process of the made-up /proc: pid, parent, session or "greetd", state.
   process() {
     mkdir -p "$T/proc/$1"
-    printf 'Name:\tgreetd\nPPid:\t%s\n' "$2" > "$T/proc/$1/status"
+    printf 'Name:\tgreetd\nState:\t%s\nPPid:\t%s\n' "''${4:-S (sleeping)}" "$2" > "$T/proc/$1/status"
     if [[ $3 == greetd ]]; then
       echo "0::/system.slice/greetd.service"
     else
@@ -41,7 +41,8 @@ pkgs.runCommand "halfling-greeter-recover" { } ''
     echo "1000.00 1.00" > "$T/proc/uptime"
     process 101 100 c1
     echo greeter > "$T/class-c1"
-    process 102 100 greetd
+    # The worker that was killed. A hung greetd does not reap it.
+    process 102 100 greetd "Z (zombie)"
   }
 
   run() {
@@ -60,6 +61,8 @@ pkgs.runCommand "halfling-greeter-recover" { } ''
     grep -qx "systemctl kill --signal=SIGKILL greetd.service" "$T/did" &&
       grep -qx "systemctl restart --no-block greetd.service" "$T/did" &&
       grep -qx "loginctl terminate-session c1" "$T/did" || fail "not restarted"
+    # The login screen last, or its end could start a session.
+    [[ $(head -n 1 "$T/did") == *SIGKILL* ]] || fail "greetd was not stopped first"
   }
   left_alone() {
     [[ ! -e $T/did ]] || fail "something was done"
@@ -78,6 +81,19 @@ pkgs.runCommand "halfling-greeter-recover" { } ''
     run
     left_alone
   done
+
+  # A worker that lives: a slow module, or a session about to start while the
+  # login screen is still leaving.
+  fresh starting
+  process 104 100 greetd
+  run
+  left_alone
+
+  # A login screen's worker that is dead is no login screen.
+  fresh ended
+  process 101 100 c1 "Z (zombie)"
+  run
+  left_alone
 
   # A user's session alone, as after the automatic login.
   fresh autologin
@@ -119,7 +135,6 @@ pkgs.runCommand "halfling-greeter-recover" { } ''
   run
   left_alone
   # Ten minutes later it starts over.
-  rm "$T/state/text-prompt"
   echo "1601.00 1.00" > "$T/proc/uptime"
   run
   restarted

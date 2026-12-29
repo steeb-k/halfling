@@ -31,8 +31,9 @@ const SILENT: Duration = Duration::from_secs(90);
 /// greetd is taken to be hung. A worker that ends on purpose has answered first,
 /// and greetd passes that on at once.
 pub const GONE: Duration = Duration::from_secs(5);
-/// The same where its worker cannot be looked for. The longest the helper's
-/// modules can be silent is 75 s: 30 for the face and 45 for the finger.
+/// The same where its worker cannot be looked for; one that is seen to live is
+/// waited for however long it takes. The longest the helper's modules can be
+/// silent is 75 s: 30 for the face and 45 for the finger.
 pub const GIVE_UP: Duration = Duration::from_secs(150);
 /// How long a restart of greetd, which ends this login screen, may take.
 const RECOVERY: Duration = Duration::from_secs(30);
@@ -206,6 +207,8 @@ pub struct Machine {
     silent: bool,
     /// Since when greetd's worker has not been there, with a request out.
     gone: Option<Instant>,
+    /// That worker was there at the last look.
+    working: bool,
     /// When a restart of greetd was asked for.
     recovering: Option<Instant>,
     /// What was entered has already had its second session.
@@ -246,6 +249,7 @@ impl Machine {
             started: false,
             silent: false,
             gone: None,
+            working: false,
             recovering: None,
             retried: false,
             error: None,
@@ -277,6 +281,7 @@ impl Machine {
             Event::Entry { empty } => self.entry_empty = empty,
             Event::Activity => self.activity(&mut out),
             Event::Workers(workers) => {
+                self.working = workers == Workers::Configuring;
                 if workers == Workers::Gone && self.awaiting() {
                     self.gone.get_or_insert(now);
                 } else {
@@ -366,6 +371,7 @@ impl Machine {
 
     fn send(&mut self, sent: Sent, action: Action, now: Instant, out: &mut Vec<Action>) {
         self.gone = None;
+        self.working = false;
         self.out = Some((sent, now));
         out.push(action);
     }
@@ -831,7 +837,8 @@ impl Machine {
             _ => {}
         }
         if let Some((_, since)) = self.out {
-            let hung = self.gone.is_some_and(|gone| now >= gone + GONE) || now >= since + GIVE_UP;
+            let hung = self.gone.is_some_and(|gone| now >= gone + GONE)
+                || (!self.working && now >= since + GIVE_UP);
             if hung && self.recovering.is_none() && self.awaiting() {
                 self.recovering = Some(now);
                 self.silent = false;
@@ -883,7 +890,10 @@ impl Machine {
         };
         let hung = (self.awaiting() && self.recovering.is_none())
             .then(|| {
-                let give_up = self.out.map(|(_, since)| since + GIVE_UP);
+                let give_up = self
+                    .out
+                    .filter(|_| !self.working)
+                    .map(|(_, since)| since + GIVE_UP);
                 let gone = self.gone.map(|gone| gone + GONE);
                 [give_up, gone].into_iter().flatten().min()
             })

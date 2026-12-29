@@ -8,7 +8,10 @@
 //! cannot, and asks `passwd -S` about its own account.
 
 use std::ffi::CStr;
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -17,6 +20,9 @@ pub enum State {
     /// It cannot be told, which counts as locked.
     Unknown,
 }
+
+/// Longest `passwd` may take. Without an answer the account is `Unknown`.
+pub const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Where `passwd` is: NixOS's setuid wrapper, then everybody else's place.
 /// Never looked up in `PATH`.
@@ -87,18 +93,39 @@ pub fn own_state(user: &str) -> State {
     let Some([program, arguments @ ..]) = status_command(user) else {
         return State::Unknown;
     };
-    let output = Command::new(program)
-        .args(arguments)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    match output {
-        Ok(output) if output.status.success() => {
-            status_state(user, &String::from_utf8_lossy(&output.stdout))
-        }
-        _ => State::Unknown,
+    let mut command = Command::new(program);
+    command.args(arguments).env("LC_ALL", "C");
+    match said(command, PATIENCE) {
+        Some(output) => status_state(user, &output),
+        None => State::Unknown,
     }
+}
+
+/// What `command` prints, if it ends well and in time. It is one line, so the
+/// pipe holds it until the command has ended.
+fn said(mut command: Command, patience: Duration) -> Option<String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + patience;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            Ok(Some(_)) => return None,
+            _ => {
+                // Not waited for: it may be stuck where no signal reaches it.
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+    let mut output = Vec::new();
+    child.stdout.take()?.read_to_end(&mut output).ok()?;
+    Some(String::from_utf8_lossy(&output).into_owned())
 }
 
 #[cfg(test)]
@@ -157,6 +184,22 @@ mod tests {
         ] {
             assert_eq!(status_state("ada", output), State::Unknown, "{output:?}");
         }
+    }
+
+    #[test]
+    fn a_passwd_that_hangs_or_fails_says_nothing() {
+        let shell = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            command
+        };
+        let long = Duration::from_secs(20);
+        assert_eq!(said(shell("echo hello"), long).as_deref(), Some("hello\n"));
+        assert_eq!(said(shell("echo hello; exit 1"), long), None);
+        let began = Instant::now();
+        let short = Duration::from_millis(50);
+        assert_eq!(said(shell("echo hello; exec sleep 30"), short), None);
+        assert!(began.elapsed() < long);
     }
 
     #[test]

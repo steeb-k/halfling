@@ -5,7 +5,8 @@
 #
 # The request comes from the unprivileged `greeter` user and is believed only
 # this far: greetd is restarted if it is running a login screen and no other
-# session, and not too often. Restarting greetd ends the sessions it started.
+# session, has no live worker setting one up, and not too often. Restarting
+# greetd ends the sessions it started.
 set -u
 
 # The two HALFLING_ variables are for nix/greeter-recover-test.nix.
@@ -28,20 +29,31 @@ if ! [[ $main =~ ^[0-9]+$ ]] || ((main <= 1)); then
     exit 0
 fi
 
-# The sessions greetd runs are those its session workers have been moved into.
-# Anything that cannot be told means no restart.
+# The sessions greetd runs are those its session workers have been moved into. A
+# worker still in greetd's own cgroup is setting one up: greetd is waiting for a
+# slow module, or for the login screen to make room for a session, and is not
+# hung. Anything that cannot be told means no restart.
 greeters=()
 for dir in "$proc"/[0-9]*; do
     parent=
+    condition=
     while read -r key value _; do
-        if [[ $key == PPid: ]]; then
-            parent=$value
-            break
-        fi
+        case $key in
+            State:) condition=$value ;;
+            PPid:)
+                parent=$value
+                break
+                ;;
+        esac
     done 2> /dev/null < "$dir/status"
     [[ $parent == "$main" ]] || continue
+    # Dead, and a hung greetd does not reap.
+    [[ $condition == [ZX] ]] && continue
     cgroup=$(cat "$dir/cgroup" 2> /dev/null) || continue
-    [[ $cgroup =~ /session-([A-Za-z0-9]+)\.scope ]] || continue
+    if ! [[ $cgroup =~ /session-([A-Za-z0-9]+)\.scope ]]; then
+        echo "greetd's worker ${dir##*/} is alive, so greetd is not hung; not restarting"
+        exit 0
+    fi
     session=${BASH_REMATCH[1]}
     class=$(loginctl show-session "$session" --property=Class --value)
     if [[ $class != greeter ]]; then
@@ -72,16 +84,19 @@ recent+=("$now")
 printf '%s\n' "${recent[@]}" > "$state/restarts"
 if ((${#recent[@]} > screens)); then
     echo "the login screen keeps hanging; greetd's text prompt takes its place"
-    touch "$state/text-prompt"
+    echo "$now" > "$state/text-prompt"
+else
+    rm -f -- "$state/text-prompt"
 fi
 
 echo "greetd is hung; restarting it"
+# A hung greetd does not heed SIGTERM, and `restart` alone would wait out the
+# stop timeout. Before the login screen, whose end would have a greetd that is
+# not hung after all start the session it has waiting.
+systemctl kill --signal=SIGKILL greetd.service
 # Ends what is left of the login screen, which would keep the display.
 for session in "${greeters[@]}"; do
     loginctl terminate-session "$session"
 done
-# A hung greetd does not heed SIGTERM, and `restart` alone would wait out the
-# stop timeout.
-systemctl kill --signal=SIGKILL greetd.service
 systemctl reset-failed greetd.service 2> /dev/null
 systemctl restart --no-block greetd.service

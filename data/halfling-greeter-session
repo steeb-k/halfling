@@ -43,7 +43,9 @@ failures=0
 # this script anew. halfling-greeter-recover counts those, and leaves this when
 # the text prompt is to have its turn, for ten minutes.
 text_prompt=/run/halfling-greeter-recover/text-prompt
-if [[ -e $text_prompt ]] && (($(date +%s) - $(stat -c %Y "$text_prompt") < 600)); then
+# In seconds since boot, which no change of the clock moves.
+if read -r asked 2> /dev/null < "$text_prompt" && read -r now _ < /proc/uptime &&
+    [[ $asked =~ ^[0-9]+$ ]] && ((${now%%.*} - asked < 600)); then
     failures=3
 fi
 while ((failures < 3)); do

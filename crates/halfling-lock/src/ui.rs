@@ -130,11 +130,18 @@ impl Screen {
         );
     }
 
+    /// Focusing the entry selects what is in it, and the next key would replace
+    /// a password half typed.
+    fn back_to_entry(&self) {
+        self.entry.grab_focus();
+        self.entry.set_position(-1);
+    }
+
     /// Takes the question away, if it is up, and goes back to the entry.
     fn stop_asking(&self) {
         if self.asking() {
             self.change_power(|menu| *menu = PowerMenu::Closed);
-            self.entry.grab_focus();
+            self.back_to_entry();
         }
     }
 }
@@ -353,7 +360,7 @@ impl Ui {
                 .change_power(|menu| menu.confirm(Instant::now()))
                 .is_some()
             {
-                screen.entry.grab_focus();
+                screen.back_to_entry();
                 (ui.send)(Input::Suspend);
             }
         });

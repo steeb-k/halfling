@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gio::prelude::CancellableExt;
 use glib::Variant;
 use glib::variant::{ObjectPath, ToVariant};
 use halfling_auth::account::{self, State};
@@ -169,7 +170,21 @@ fn unless_locked(user: String, done: impl FnOnce(Availability) + 'static) -> Don
             return done(for_account(State::Unknown));
         };
         let asked = passwd.clone();
-        passwd.communicate_utf8_async(None, gio::Cancellable::NONE, move |output| {
+        // The next probe comes whether or not this one ends.
+        let patience = gio::Cancellable::new();
+        let late = Rc::new(RefCell::new(None));
+        late.replace(Some(glib::timeout_add_local_once(account::PATIENCE, {
+            let (passwd, patience, late) = (passwd.clone(), patience.clone(), late.clone());
+            move || {
+                late.take();
+                passwd.force_exit();
+                patience.cancel();
+            }
+        })));
+        passwd.communicate_utf8_async(None, Some(&patience), move |output| {
+            if let Some(late) = late.take() {
+                late.remove();
+            }
             let state = match output {
                 Ok((Some(output), _)) if asked.is_successful() => {
                     account::status_state(&user, &output)

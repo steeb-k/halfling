@@ -1061,7 +1061,8 @@ fn a_killed_worker_is_noticed_after_a_password_too() {
 #[test]
 fn a_slow_module_is_waited_for() {
     let mut rig = Rig::shown(&[FINGER]);
-    watched(&mut rig, Workers::Configuring, GIVE_UP.as_secs() - 1);
+    // However long it takes: greetd is not hung.
+    watched(&mut rig, Workers::Configuring, 10 * GIVE_UP.as_secs());
     assert_eq!(rig.count(&Action::Recover), 0);
     // The answer comes after all.
     rig.recognize();
@@ -1071,11 +1072,15 @@ fn a_slow_module_is_waited_for() {
 
 #[test]
 fn a_greetd_that_never_answers_is_restarted_in_the_end() {
-    for workers in [Workers::Configuring, Workers::Unknown] {
-        let mut rig = Rig::shown(&[FINGER]);
-        watched(&mut rig, workers, GIVE_UP.as_secs());
-        assert_eq!(rig.count(&Action::Recover), 1, "{workers:?}");
-    }
+    let mut rig = Rig::shown(&[FINGER]);
+    watched(&mut rig, Workers::Unknown, GIVE_UP.as_secs());
+    assert_eq!(rig.count(&Action::Recover), 1);
+    // A leftover worker hid that the one waited for had died, until it ended.
+    let mut rig = Rig::shown(&[FINGER]);
+    watched(&mut rig, Workers::Configuring, 2 * GIVE_UP.as_secs());
+    assert_eq!(rig.count(&Action::Recover), 0);
+    watched(&mut rig, Workers::Gone, GONE.as_secs() + 1);
+    assert_eq!(rig.count(&Action::Recover), 1);
     // Without anybody looking, too.
     let mut rig = Rig::shown(&[FINGER]);
     rig.wait(GIVE_UP);
