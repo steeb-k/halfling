@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use halfling_auth::account::{self, State};
 use halfling_auth::greeter::{self, Alive, Factor, Line};
 use halfling_auth::pam::{self, Converser};
 use halfling_auth::secret::Secret;
@@ -80,6 +81,11 @@ impl Speaker {
 /// Why a factor may not run, or may not go on.
 fn called_off(runtime: &Path, alive: &Alive) -> bool {
     greeter::exists(&runtime.join(greeter::PASSWORD_ONLY)) || !alive.is_held()
+}
+
+/// A finger or a face gets only into an account that is known not to be locked.
+fn may_log_in(account: State) -> bool {
+    account == State::Open
 }
 
 /// The conversation of the factor's own transaction.
@@ -195,6 +201,11 @@ fn run() -> Option<()> {
     if called_off(&runtime, &alive) || !service_exists(factor.service()) {
         return None;
     }
+    // Before any module runs: a locked password leaves only the password prompt,
+    // which then refuses.
+    if !may_log_in(account::shadow_state(&user)) {
+        return None;
+    }
 
     if factor == Factor::Face && greeter::exists(&runtime.join(greeter::FACE_WAITS)) {
         speaker.say(&Line::Waits(factor));
@@ -223,7 +234,10 @@ fn run() -> Option<()> {
         speaker: speaker.clone(),
         said: 0,
     };
-    if pam::authenticate(&service, &user, &mut talk) == pam::SUCCESS {
+    // Asked again afterwards: it may have been locked during the scan.
+    if pam::authenticate(&service, &user, &mut talk) == pam::SUCCESS
+        && may_log_in(account::shadow_state(&user))
+    {
         GRANTED.store(true, Ordering::SeqCst);
         // Unheard, the login screen would ask before going on.
         speaker.say(&Line::Success(factor));
@@ -303,6 +317,13 @@ mod tests {
             speaker: Speaker::new(pipe.clone()),
             said: 0,
         }
+    }
+
+    #[test]
+    fn only_an_open_account_is_let_in_by_a_factor() {
+        assert!(may_log_in(State::Open));
+        assert!(!may_log_in(State::Locked));
+        assert!(!may_log_in(State::Unknown));
     }
 
     #[test]

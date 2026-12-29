@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use glib::Variant;
 use glib::variant::{ObjectPath, ToVariant};
+use halfling_auth::account::{self, State};
 
 use crate::pam_service;
 
@@ -139,6 +140,47 @@ fn because(name: &str, daemon: &str) -> (Cause, String) {
     }
 }
 
+/// What a locked password, or not knowing, makes of a factor.
+fn for_account(account: State) -> Availability {
+    match account {
+        State::Open => Availability::Available,
+        State::Locked => Availability::no(Cause::Off, "This account's password is locked"),
+        State::Unknown => {
+            Availability::no(Cause::Off, "Whether the password is locked cannot be told")
+        }
+    }
+}
+
+/// Passes `found` on, unless it is good news about an account whose password is
+/// locked, which `passwd -S` is asked about.
+fn unless_locked(user: String, done: impl FnOnce(Availability) + 'static) -> Done {
+    Box::new(move |found| {
+        if !found.is_available() {
+            return done(found);
+        }
+        let Some(command) = account::status_command(&user) else {
+            return done(for_account(State::Unknown));
+        };
+        let launcher = gio::SubprocessLauncher::new(
+            gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+        );
+        launcher.setenv("LC_ALL", "C", true);
+        let Ok(passwd) = launcher.spawn(&command.map(std::ffi::OsStr::new)) else {
+            return done(for_account(State::Unknown));
+        };
+        let asked = passwd.clone();
+        passwd.communicate_utf8_async(None, gio::Cancellable::NONE, move |output| {
+            let state = match output {
+                Ok((Some(output), _)) if asked.is_successful() => {
+                    account::status_state(&user, &output)
+                }
+                _ => State::Unknown,
+            };
+            done(for_account(state));
+        });
+    })
+}
+
 /// A reader is there, `user` has a print enrolled and PAM is set up for it.
 pub fn fingerprint(user: String, done: impl FnOnce(Availability) + 'static) {
     if !pam_service::usable(pam_service::FINGERPRINT) {
@@ -147,7 +189,7 @@ pub fn fingerprint(user: String, done: impl FnOnce(Availability) + 'static) {
             "PAM is not set up for fingerprints",
         ));
     }
-    with_own_bus(Box::new(done), move |bus, done| {
+    with_own_bus(unless_locked(user.clone(), done), move |bus, done| {
         let connection = bus.clone();
         call(
             &bus,
@@ -204,7 +246,7 @@ pub fn face(user: String, done: impl FnOnce(Availability) + 'static) {
             "PAM is not set up for face unlock",
         ));
     }
-    with_bus(Box::new(done), move |bus, done| {
+    with_bus(unless_locked(user.clone(), done), move |bus, done| {
         let answers: Rc<RefCell<(Option<Done>, u32)>> = Rc::new(RefCell::new((Some(done), 0)));
         let ask = |method: &str, parameters: Option<Variant>, no: &'static str| {
             let answers = answers.clone();
@@ -255,6 +297,18 @@ pub fn face(user: String, done: impl FnOnce(Availability) + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_or_unreadable_account_is_offered_nothing() {
+        assert!(for_account(State::Open).is_available());
+        for state in [State::Locked, State::Unknown] {
+            let Availability::Unavailable(cause, _) = for_account(state) else {
+                panic!("offered");
+            };
+            // Not `NoDevice`, which would start the count of misses over.
+            assert_eq!(cause, Cause::Off);
+        }
+    }
 
     #[test]
     fn only_a_daemon_that_says_so_means_that_the_reader_is_gone() {

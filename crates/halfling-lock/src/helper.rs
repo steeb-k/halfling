@@ -1,7 +1,7 @@
 //! Both ends of a helper: one process for one PAM transaction, so that a module
 //! that blocks can be cancelled by killing it.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader};
 use std::mem::ManuallyDrop;
@@ -13,14 +13,16 @@ use std::thread;
 
 use crate::pam;
 use crate::proto::{self, FromHelper};
+use halfling_auth::account::{self, State};
 use halfling_auth::process;
 use halfling_auth::secret::Secret;
+use halfling_lockinfo::pam_service;
 
 /// The first argument of the helper mode.
 pub const MODE: &str = "--pam-helper";
 
 /// The helper: talks on stdin and stdout, and exits when PAM has answered.
-pub fn run(service: &str, user: &str) -> ExitCode {
+pub fn run(service: &str, user_name: &str) -> ExitCode {
     process::keep_memory_private();
     // Its own name, so that `pkill halfling-lock` means the lock screen.
     // SAFETY: a NUL-terminated string of under 16 bytes.
@@ -50,17 +52,40 @@ pub fn run(service: &str, user: &str) -> ExitCode {
     // Not `io::stdin`, which would keep a copy of the password in its buffer.
     // SAFETY: descriptor 0 is the pipe; it is left open.
     let mut from_locker = ManuallyDrop::new(unsafe { File::from_raw_fd(0) });
-    let (Ok(service), Ok(user)) = (CString::new(service), CString::new(user)) else {
+    let (Ok(service), Ok(user)) = (CString::new(service), CString::new(user_name)) else {
         return ExitCode::FAILURE;
     };
     let mut channel = pam::Channel {
         from_locker: &mut *from_locker,
         to_locker: &mut to_locker,
     };
-    let status = halfling_auth::pam::authenticate(&service, &user, &mut channel);
+    let status = gated(
+        &service,
+        || account::own_state(&user_name),
+        || halfling_auth::pam::authenticate(&service, &user, &mut channel),
+    );
     match proto::send(&mut to_locker, &FromHelper::Result(status)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// Runs `authenticate`, for a fingerprint or a face only while the account's
+/// password is not locked. It is asked before the module runs, and again after
+/// it says yes. The password needs no asking: PAM refuses a locked one.
+fn gated(service: &CStr, account: impl Fn() -> State, authenticate: impl FnOnce() -> i32) -> i32 {
+    let biometric = [pam_service::FINGERPRINT, pam_service::FACE]
+        .iter()
+        .any(|name| name.as_bytes() == service.to_bytes());
+    if !biometric {
+        return authenticate();
+    }
+    if account() != State::Open {
+        return halfling_auth::pam::PERM_DENIED;
+    }
+    match authenticate() {
+        halfling_auth::pam::SUCCESS if account() != State::Open => halfling_auth::pam::PERM_DENIED,
+        status => status,
     }
 }
 
@@ -184,5 +209,49 @@ impl Helper {
 impl Drop for Helper {
     fn drop(&mut self) {
         signal(&self.child, libc::SIGKILL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use halfling_auth::pam::{PERM_DENIED, SUCCESS};
+
+    use super::*;
+
+    #[test]
+    fn a_locked_account_runs_no_biometric_module() {
+        for service in [c"halfling-lock-fingerprint", c"halfling-lock-face"] {
+            for state in [State::Locked, State::Unknown] {
+                let status = gated(service, || state, || panic!("the module ran"));
+                assert_eq!(status, PERM_DENIED);
+            }
+            assert_eq!(gated(service, || State::Open, || SUCCESS), SUCCESS);
+            assert_eq!(gated(service, || State::Open, || 7), 7);
+        }
+    }
+
+    #[test]
+    fn an_account_locked_during_the_scan_stays_shut() {
+        let asked = Cell::new(0);
+        let account = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 {
+                State::Open
+            } else {
+                State::Locked
+            }
+        };
+        let status = gated(c"halfling-lock-face", account, || SUCCESS);
+        assert_eq!(status, PERM_DENIED);
+    }
+
+    #[test]
+    fn the_password_is_left_to_pam() {
+        for service in [c"halfling-lock", c"login"] {
+            let never = || panic!("the account was asked about");
+            assert_eq!(gated(service, never, || SUCCESS), SUCCESS);
+        }
     }
 }

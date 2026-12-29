@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+halfling-auth.workspace = true
 gio.workspace = true
 glib.workspace = true
 libc.workspace = true

@@ -202,6 +202,21 @@ in
     })
 
     (lib.mkIf cfg.enable {
+      # The lock screen asks `passwd -S` whether the password is locked before it
+      # lets a finger or a face in.
+      warnings =
+        lib.optional
+          (
+            !config.users.mutableUsers
+            && !(config.security.wrappers ? passwd)
+            && (config.services.fprintd.enable || gazeOn "halfling-lock-face")
+          )
+          ''
+            programs.halfling: with users.mutableUsers = false NixOS installs no setuid
+            passwd, so the lock screen cannot tell whether your password is locked and
+            offers no fingerprint or face unlock. The password works as before.
+          '';
+
       environment.systemPackages = [
         cfg.package
         # The status icons are looked up in the icon theme.
