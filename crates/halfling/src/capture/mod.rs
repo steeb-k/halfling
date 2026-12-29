@@ -2,11 +2,10 @@
 //! what was last chosen (`options`), the files (`files`), what a screenshot
 //! goes through (`machine`) and when niri's picker has gone (`sentinel`). niri
 //! takes the pictures. Recording is in `record`, with its region (`region`,
-//! `selector`) and the pixel it keeps changing (`heartbeat`).
+//! `selector`).
 
 mod countdown;
 pub mod files;
-mod heartbeat;
 pub mod machine;
 pub mod options;
 pub mod record;
@@ -16,7 +15,6 @@ mod sentinel;
 mod toolbar;
 
 pub use countdown::Countdown;
-pub use heartbeat::Heartbeat;
 pub use selector::Selector;
 pub use sentinel::Sentinel;
 pub use toolbar::Toolbar;

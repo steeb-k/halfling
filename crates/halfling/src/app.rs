@@ -57,7 +57,7 @@ use crate::watch;
 /// The settings application's program.
 const SETTINGS: &str = "halfling-settings";
 
-const LOCKED: &str = "the session is locked";
+pub const LOCKED: &str = "the session is locked";
 /// How often a lock that sleep waits for is looked for.
 const SLEEP_LOOK: Duration = Duration::from_millis(50);
 

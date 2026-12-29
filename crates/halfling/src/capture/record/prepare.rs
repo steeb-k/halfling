@@ -93,6 +93,11 @@ pub fn prepare(
     tools: &Tools,
     now: &DateTime<Local>,
 ) -> Result<Spec, String> {
+    // The shell knows of its own locker; this is about any other.
+    // SAFETY: getuid cannot fail.
+    if halfling_lockinfo::logind::is_locked(unsafe { libc::getuid() }) {
+        return Err(crate::app::LOCKED.into());
+    }
     if tools.recorder.is_none() {
         return Err(wf::NOT_INSTALLED.into());
     }
@@ -122,7 +127,7 @@ pub fn prepare(
         source,
         mix,
         pointer: job.record.pointer,
-        can_hide_pointer: report.hides_pointer,
+        patched: report.patched,
         fps: job.record.fps.unwrap_or(capture.frame_rate),
         format,
         encoder: match format {

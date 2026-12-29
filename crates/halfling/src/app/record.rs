@@ -29,7 +29,7 @@ use crate::capture::record::tools::Tools;
 use crate::capture::record::wf::WfRecorder;
 use crate::capture::record::{Job, Spec, encoder};
 use crate::capture::region::Rect;
-use crate::capture::{Countdown, Heartbeat, Selector};
+use crate::capture::{Countdown, Selector};
 use crate::panels::Panel;
 use crate::session;
 
@@ -50,6 +50,8 @@ pub enum RecordMsg {
     Cleared(Box<Job>),
     Prepared(u64, Result<Box<(Spec, Tools)>, String>),
     Tick,
+    /// The session has been locked, by whatever locker.
+    Locked,
     /// The recorder of this ticket has ended.
     Exited(u64),
     Finalized(Box<Finalized>),
@@ -69,7 +71,6 @@ pub(super) struct Recorder {
     machine: Machine<WfRecorder>,
     selector: Selector,
     countdown: Countdown,
-    heartbeat: std::rc::Rc<Heartbeat>,
     ticket: u64,
     /// Who asked to start, by ticket.
     starting: HashMap<u64, mpsc::Sender<Response>>,
@@ -97,7 +98,6 @@ impl Recorder {
             machine: Machine::new(wf),
             selector: Selector::new(shell),
             countdown: Countdown::new(shell, "Recording", || message(RecordMsg::Cancel)),
-            heartbeat: Heartbeat::new(),
             ticket: 0,
             starting: HashMap::new(),
             stopping: Vec::new(),
@@ -155,7 +155,7 @@ pub(super) fn recover(input: &relm4::Sender<Msg>, state: Option<PathBuf>) {
         audio::unload_leftovers();
         let tools = Tools::find();
         for left in left::recover(state.as_deref()) {
-            let result = finalize(&left.working, &left.path, left.sound, &tools);
+            let result = finalize(&left, &tools);
             let finalized = Finalized {
                 pid: Some(left.pid),
                 result,
@@ -186,17 +186,20 @@ fn length(seconds: u64) -> String {
     }
 }
 
-/// The body of the notification about a saved recording.
+/// The body of the notification about a saved recording. What is out of the
+/// ordinary comes first; a long body is cut off at its end.
 fn body(made: &Made, reason: Option<Reason>) -> String {
     let name = made.path.file_name().unwrap_or_default().to_string_lossy();
     let size = glib::format_size(made.bytes);
-    let measured = match made.seconds {
-        Some(seconds) => format!("{} · {size}", length(seconds)),
-        None => size.to_string(),
-    };
-    let mut lines = vec![name.into_owned(), measured];
-    lines.extend(why(reason).map(str::to_owned));
-    lines.extend(made.notes.iter().cloned());
+    let mut lines: Vec<String> = why(reason)
+        .map(|why| format!("{why}."))
+        .into_iter()
+        .collect();
+    lines.extend(made.notes.iter().map(|note| format!("{note}.")));
+    lines.push(match made.seconds {
+        Some(seconds) => format!("{} · {size} · {name}", length(seconds)),
+        None => format!("{size} · {name}"),
+    });
     lines.join("\n")
 }
 
@@ -306,9 +309,8 @@ impl Shell {
         self.record_effects(effects);
     }
 
-    /// Asked to quit. False if that has to wait for the recorder, which gets
-    /// the frames it needs only while the shell goes on; the next shell
-    /// finishes its file.
+    /// Asked to quit. False if that has to wait for the recorder to end; the
+    /// next shell finishes its file.
     pub(super) fn record_quit(&mut self) -> bool {
         let running = self.record.machine.running().is_some();
         if !running {
@@ -337,6 +339,7 @@ impl Shell {
             RecordMsg::Cleared(job) => self.record_prepare(*job),
             RecordMsg::Prepared(ticket, prepared) => self.record_prepared(ticket, prepared),
             RecordMsg::Tick => self.record_tick(),
+            RecordMsg::Locked => self.record_stop(Reason::Locked),
             RecordMsg::Exited(ticket) => {
                 let effects = self.record.machine.exited(ticket, Instant::now());
                 self.record_effects(effects);
@@ -389,7 +392,6 @@ impl Shell {
             Effect::HideCountdown => self.record.countdown.hide(),
             Effect::Prepare(job) => self.record_clear(job),
             Effect::Began(spec) => self.record_began(&spec),
-            Effect::Stopping => self.record.heartbeat.beat(),
             Effect::HardwareFailed(spec) => {
                 log::warn!(
                     "the {} encoder did not work; using software",
@@ -458,15 +460,6 @@ impl Shell {
         if let Some(display) = gdk::Display::default() {
             display.sync();
         }
-        // Up before the recorder is, which waits for a change to record.
-        if let Ok(spec) = &spec
-            && self.record.machine.status(Instant::now()).is_some()
-            && !self.session_lock.is_locked()
-        {
-            let at = spec.region.map_or((0, 0), |(rect, _)| (rect.x, rect.y));
-            let monitor = monitor(Some(&spec.output));
-            self.record.heartbeat.start(monitor.as_ref(), at);
-        }
         if self.session_lock.is_locked() {
             self.record_stop(Reason::Locked);
         }
@@ -478,15 +471,7 @@ impl Shell {
         if let Some(handle) = self.record.machine.handle() {
             let pid = handle.pid();
             self.record.noted = Some(pid);
-            left::write(
-                self.paths.state.as_deref(),
-                &Left {
-                    pid,
-                    working: spec.working.clone(),
-                    path: spec.path.clone(),
-                    sound: spec.source.is_some(),
-                },
-            );
+            left::write(self.paths.state.as_deref(), &Left::new(pid, spec, false));
         }
         // Nobody may be touching the machine while it records.
         let todo = self.session_lock.set_held_awake(true);
@@ -497,7 +482,6 @@ impl Shell {
 
     /// What holds while a recording does, undone.
     fn record_release(&mut self) {
-        self.record.heartbeat.stop();
         self.services.notifications.set_silenced(false);
         let todo = self.session_lock.set_held_awake(false);
         self.idle_asked(todo);
@@ -514,6 +498,14 @@ impl Shell {
             let _ = self.input.send(Msg::Quit);
             return;
         }
+        let left = Left::new(
+            pid.unwrap_or_default(),
+            &spec,
+            reason == Some(Reason::Locked),
+        );
+        if left.locked && pid.is_some() {
+            left::write(self.paths.state.as_deref(), &left);
+        }
         let said = self.record.machine.recorder().said();
         let tools = Tools::find();
         let input = self.input.clone();
@@ -521,12 +513,10 @@ impl Shell {
             if let Some(mix) = &spec.mix {
                 mix.unload();
             }
-            let sound = spec.source.is_some();
-            let result =
-                finalize(&spec.working, &spec.path, sound, &tools).map_err(|error| match &said {
-                    Some(said) if reason.is_none() => format!("{error}: {said}"),
-                    _ => error,
-                });
+            let result = finalize(&left, &tools).map_err(|error| match &said {
+                Some(said) if reason.is_none() => format!("{error}: {said}"),
+                _ => error,
+            });
             let finalized = Finalized {
                 pid,
                 result,
@@ -720,11 +710,11 @@ mod tests {
         };
         let said = body(&made, Some(Reason::Locked));
         let lines: Vec<&str> = said.lines().collect();
-        assert_eq!(lines[0], "Screencast.mp4");
-        assert!(lines[1].starts_with("1:15 · 1.2"), "{said}");
-        assert_eq!(lines[2], "Stopped because the screen was locked");
-        assert_eq!(lines[3], "No sound was recorded");
-        assert_eq!(body(&made, Some(Reason::User)).lines().count(), 3);
+        assert_eq!(lines[0], "Stopped because the screen was locked.");
+        assert_eq!(lines[1], "No sound was recorded.");
+        assert!(lines[2].starts_with("1:15 · 1.2"), "{said}");
+        assert!(lines[2].ends_with(" · Screencast.mp4"), "{said}");
+        assert_eq!(body(&made, Some(Reason::User)).lines().count(), 2);
         assert_eq!(length(3723), "1:02:03");
     }
 }

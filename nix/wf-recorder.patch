@@ -1,0 +1,99 @@
+halfling's changes to wf-recorder 0.6.0, all in the main loop and the options:
+
+- --no-cursor leaves the pointer out (it was always asked for).
+- While nothing on the screen changes, the picture is taken anyway after 250 ms.
+  As released it waits for a change: a still screen gives a video that ends at
+  its last change.
+- The wait for the compositor ends every 50 ms, so that a signal takes effect
+  at once and not at the next change, and a compositor that has gone ends the
+  recording instead of a busy loop.
+- The wait for a free buffer ends on a signal too.
+
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -264,6 +264,7 @@
+ }
+ 
+ static bool use_damage = true;
++static bool record_cursor = true;
+ static bool use_dmabuf = false;
+ static bool use_hwupload = false;
+ 
+@@ -982,6 +983,8 @@
+   
+   -y, --overwrite           Force overwriting the output file without prompting.
+ 
++  --no-cursor               Leave the pointer out of the recording.
++
+ Examples:)");
+ #ifdef HAVE_AUDIO
+     printf(R"(
+@@ -1031,11 +1034,11 @@
+     if (!selected_region.is_selected())
+     {
+         frame = zwlr_screencopy_manager_v1_capture_output(
+-            screencopy_manager, 1, chosen_output->output);
++            screencopy_manager, record_cursor, chosen_output->output);
+     } else
+     {
+         frame = zwlr_screencopy_manager_v1_capture_output_region(
+-            screencopy_manager, 1, chosen_output->output,
++            screencopy_manager, record_cursor, chosen_output->output,
+             selected_region.x - chosen_output->x,
+             selected_region.y - chosen_output->y,
+             selected_region.width, selected_region.height);
+@@ -1124,6 +1127,7 @@
+         { "version",           no_argument,       NULL, 'v' },
+         { "no-damage",         no_argument,       NULL, 'D' },
+         { "overwrite",         no_argument,       NULL, 'y' },
++        { "no-cursor",         no_argument,       NULL, '^' },
+         { "list-output",       no_argument,       NULL, 'L' },
+         { 0,                   0,                 NULL,  0  }
+     };
+@@ -1231,6 +1235,10 @@
+                 force_overwrite = true;
+                 break;
+ 
++            case '^':
++                record_cursor = false;
++                break;
++
+             case 'L':
+                 list_available_outputs();
+                 break;
+@@ -1383,19 +1391,32 @@
+         signal(signo, handle_graceful_termination);
+     }
+ 
++    const bool only_changes = use_damage;
++
+     while(!exit_main_loop)
+     {
+         // wait for a free buffer
+-        while(buffers.capture().ready_capture() != true) {
++        while(buffers.capture().ready_capture() != true && !exit_main_loop) {
+             std::this_thread::sleep_for(std::chrono::microseconds(500));
+         }
+ 
+         buffer_copy_done = false;
+         request_next_frame();
+ 
+-        while (!buffer_copy_done && !exit_main_loop && wl_display_dispatch(display) != -1) {
+-            // This space is intentionally left blank
++        // While nothing changes, take the still picture a few times a second. Coming back
++        // regularly is also what makes a signal take effect.
++        const auto still = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
++        while (!buffer_copy_done && !exit_main_loop) {
++            const timespec wait = {0, 50000000};
++            if (wl_display_dispatch_timeout(display, &wait) == -1) {
++                // The compositor is gone.
++                exit_main_loop = true;
++            } else if (!buffer_copy_done && use_damage && std::chrono::steady_clock::now() > still) {
++                use_damage = false;
++                request_next_frame();
++            }
+         }
++        use_damage = only_changes;
+ 
+         if (exit_main_loop) {
+             break;

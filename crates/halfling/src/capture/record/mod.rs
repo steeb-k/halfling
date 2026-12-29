@@ -49,8 +49,8 @@ pub struct Spec {
     /// The mixed source made for it, to be removed afterward.
     pub mix: Option<Mix>,
     pub pointer: bool,
-    /// The recorder has a way to leave the pointer out.
-    pub can_hide_pointer: bool,
+    /// The recorder is the patched one.
+    pub patched: bool,
     pub fps: u32,
     pub format: VideoFormat,
     pub encoder: Encoder,

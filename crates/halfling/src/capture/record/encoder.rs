@@ -100,8 +100,8 @@ fn encodes(ffmpeg: &Path, device: &Path, codec: &str) -> bool {
     output(command, PATIENCE).is_some()
 }
 
-/// Whether the recorder knows `--no-cursor`, which the Nix package adds to it.
-fn hides_pointer(recorder: &Path) -> bool {
+/// Whether the recorder has `nix/wf-recorder.patch`, which adds `--no-cursor`.
+fn patched(recorder: &Path) -> bool {
     let mut command = Command::new(recorder);
     command.arg("--help");
     output(command, PATIENCE)
@@ -151,7 +151,7 @@ pub fn report(tools: &Tools, state: Option<&Path>) -> RecorderReport {
     let report = RecorderReport {
         key,
         found: tools.recorder.is_some(),
-        hides_pointer: tools.recorder.as_deref().is_some_and(hides_pointer),
+        patched: tools.recorder.as_deref().is_some_and(patched),
         mp4: choose(VideoFormat::Mp4, forced, works),
         webm: choose(VideoFormat::Webm, forced, works),
     };

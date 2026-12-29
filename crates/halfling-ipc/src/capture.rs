@@ -80,7 +80,8 @@ pub enum RecordAction {
     Start(Record),
     /// Answered when the file is finished.
     Stop,
-    /// Starts a screen recording with no sound, or stops the one running.
+    /// Starts a screen recording with the options last chosen in the toolbar, or
+    /// stops the one running.
     Toggle,
     Status,
 }
@@ -88,8 +89,8 @@ pub enum RecordAction {
 /// What the recorder is doing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recording {
-    /// `idle`, `waiting` (selector or delay), `starting`, `recording` or
-    /// `stopping`.
+    /// `idle`, `waiting` (selector or delay), `starting`, `recording`,
+    /// `stopping`, or `saved` in answer to a stop.
     pub state: String,
     /// What is recorded, as `screen DP-1`.
     pub what: Option<String>,
@@ -117,8 +118,9 @@ pub struct RecorderReport {
     pub key: String,
     /// The recorder is installed.
     pub found: bool,
-    /// It can leave the pointer out.
-    pub hides_pointer: bool,
+    /// It has halfling's patch: it can leave the pointer out and does well on a
+    /// still screen.
+    pub patched: bool,
     pub mp4: Encoder,
     pub webm: Encoder,
 }

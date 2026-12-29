@@ -1,8 +1,9 @@
 //! `wf-recorder`: what it is told, and the process.
 //!
-//! It asks niri for a frame each time the picture changes, so a still screen
-//! gives none; the shell keeps one pixel changing for as long as it records
-//! (see `heartbeat`), which also wakes it to act on a signal.
+//! As released, it takes a picture only when the screen changes and acts on a
+//! signal only then, so a still screen gives nothing and does not stop. The Nix
+//! package patches that (`nix/wf-recorder.patch`); a recorder without the patch
+//! is told to take pictures all the time, which works at the cost of more CPU.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -52,7 +53,9 @@ pub fn arguments(spec: &Spec) -> Vec<OsString> {
         };
         add(&[&format!("--audio={source}"), "-C", codec]);
     }
-    if !spec.pointer && spec.can_hide_pointer {
+    if !spec.patched {
+        add(&["--no-damage"]);
+    } else if !spec.pointer {
         add(&["--no-cursor"]);
     }
     all.push("-f".into());
@@ -219,7 +222,7 @@ mod tests {
             source: None,
             mix: None,
             pointer: false,
-            can_hide_pointer: true,
+            patched: true,
             fps: 30,
             format: VideoFormat::Mp4,
             encoder: software.clone(),
@@ -309,8 +312,10 @@ mod tests {
         assert_eq!(words.last().unwrap(), "/v/$(x) `y` '\" -y.mkv");
         assert!(words.contains(&"--audio=mic $(reboot) -f /etc/passwd".into()));
         // A stock recorder is not told what it does not know.
-        spec.can_hide_pointer = false;
-        assert!(!arguments(&spec).contains(&"--no-cursor".into()));
+        spec.patched = false;
+        let words = arguments(&spec);
+        assert!(!words.contains(&"--no-cursor".into()));
+        assert!(words.contains(&"--no-damage".into()));
     }
 
     #[test]

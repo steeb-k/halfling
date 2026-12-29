@@ -16,6 +16,8 @@ use crate::app::Msg;
 /// Keeps a long line from widening the card.
 const CHARS: i32 = 30;
 const BODY_LINES: i32 = 4;
+/// More letters than this do not fit a button when three share a row.
+const LONG_LABEL: usize = 9;
 const BUTTONS_IN_A_ROW: i32 = 3;
 
 pub struct Card {
@@ -219,9 +221,15 @@ impl Card {
         let actions = n.actions.iter().filter(|action| action.key != DEFAULT);
         if shown.live && actions.clone().next().is_some() {
             let grid = gtk::Grid::new();
-            // Four fill two rows, and their words get more room.
-            let in_a_row = match actions.clone().count() {
+            // In twos, words get more room: four fill two rows, and of three with
+            // a long one the last gets a row to itself.
+            let count = actions.clone().count();
+            let long = actions
+                .clone()
+                .any(|action| action.label.chars().count() > LONG_LABEL);
+            let in_a_row = match count {
                 4 => 2,
+                3 if long => 2,
                 _ => BUTTONS_IN_A_ROW,
             };
             grid.set_column_homogeneous(true);
@@ -245,7 +253,13 @@ impl Card {
                 button.connect_clicked(move |_| {
                     send(&to_shell, NotificationMsg::Invoke(id, key.clone()));
                 });
-                grid.attach(&button, index % in_a_row, index / in_a_row, 1, 1);
+                let last = index + 1 == count as i32;
+                let wide = if last && in_a_row == 2 {
+                    2 - index % 2
+                } else {
+                    1
+                };
+                grid.attach(&button, index % in_a_row, index / in_a_row, wide, 1);
             }
             self.root.append(&grid);
         }

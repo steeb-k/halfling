@@ -49,9 +49,6 @@ pub enum Effect {
     Prepare(Job),
     /// The recorder is running.
     Began(Box<Spec>),
-    /// The recorder has been asked to end. Said again at each tick until it
-    /// has, as it may be waiting for the screen to change.
-    Stopping,
     /// The hardware encoder did not work; software is being used.
     HardwareFailed(Box<Spec>),
     /// The recorder has ended: look at what it wrote. `None` if it was not
@@ -246,7 +243,6 @@ impl<R: Recorder> Machine<R> {
             if running.stop.is_none() {
                 running.stop = Some((reason, now));
                 running.handle.interrupt();
-                return vec![Effect::Stopping];
             }
             return Vec::new();
         }
@@ -323,7 +319,7 @@ impl<R: Recorder> Machine<R> {
                         running.killed = true;
                         running.handle.kill();
                     }
-                    return vec![Effect::Stopping];
+                    return Vec::new();
                 }
                 let long = now.saturating_duration_since(running.since);
                 let spec = &running.spec;

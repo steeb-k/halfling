@@ -11,7 +11,7 @@ use halfling_lockinfo::logind;
 use halfling_lockinfo::marker::{Files, niri_instance};
 use halfling_lockinfo::supervise::{Restarts, Status};
 
-use crate::app::Msg;
+use crate::app::{Msg, RecordMsg};
 use crate::idle::{self, Policy, wayland};
 
 /// How long sleep is held back for the lock to appear. logind's own patience is
@@ -92,6 +92,11 @@ impl SessionLock {
         self.subscriptions
             .push(logind::on_session_signal(&bus, "Lock", uid, move || {
                 let _ = lock.send(Msg::LogindLock);
+            }));
+        let locked = input.clone();
+        self.subscriptions
+            .push(logind::on_locked(&bus, uid, move || {
+                let _ = locked.send(Msg::Record(Box::new(RecordMsg::Locked)));
             }));
         let sleep = input.clone();
         self.subscriptions

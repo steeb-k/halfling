@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::Spec;
+
 const PREFIX: &str = "recording-";
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -22,6 +24,21 @@ pub struct Left {
     pub path: PathBuf,
     /// Sound was asked for.
     pub sound: bool,
+    /// The recording was ended by a lock, which may be in its last pictures.
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl Left {
+    pub fn new(pid: u32, spec: &Spec, locked: bool) -> Self {
+        Self {
+            pid,
+            working: spec.working.clone(),
+            path: spec.path.clone(),
+            sound: spec.source.is_some(),
+            locked,
+        }
+    }
 }
 
 fn note(state: &Path, pid: u32) -> PathBuf {
@@ -125,6 +142,7 @@ mod tests {
             working: working.clone(),
             path: dir.join("a.mp4"),
             sound: false,
+            locked: false,
         };
         write(Some(&dir), &left);
         // Another process of that number would be left alone.

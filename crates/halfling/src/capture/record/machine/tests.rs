@@ -114,7 +114,7 @@ fn spec() -> Spec {
         source: None,
         mix: None,
         pointer: false,
-        can_hide_pointer: true,
+        patched: true,
         fps: 30,
         format: VideoFormat::Mp4,
         encoder: software.clone(),
@@ -136,7 +136,6 @@ fn names(effects: &[Effect]) -> Vec<String> {
             Effect::HideCountdown => "hide countdown".into(),
             Effect::Prepare(_) => "prepare".into(),
             Effect::Began(_) => "began".into(),
-            Effect::Stopping => "stopping".into(),
             Effect::HardwareFailed(_) => "hardware failed".into(),
             Effect::Finished(_, reason) => format!("finished {reason:?}"),
             Effect::Abandoned(_, why) => format!("abandoned {why:?}"),
@@ -200,7 +199,7 @@ fn every_way_to_stop_asks_the_recorder_once_and_then_finishes() {
     ] {
         let mut scene = Scene::running(|_| {});
         let now = scene.at(100);
-        assert_eq!(names(&scene.machine.stop(reason, now)), ["stopping"]);
+        scene.machine.stop(reason, now);
         assert!(scene.machine.stop(Reason::User, now).is_empty());
         assert_eq!(scene.machine.status(now).unwrap().state, "stopping");
         assert_eq!(scene.log(), ["start libx264", "interrupt"]);
@@ -215,9 +214,9 @@ fn a_recorder_that_does_not_end_is_killed_once() {
     let mut scene = Scene::running(|_| {});
     let now = scene.at(1000);
     scene.machine.stop(Reason::User, now);
-    assert_eq!(scene.tick(2000), ["stopping"]);
-    assert_eq!(scene.tick(9000), ["stopping"]);
-    assert_eq!(scene.tick(9500), ["stopping"]);
+    assert!(scene.tick(2000).is_empty());
+    assert!(scene.tick(9000).is_empty());
+    assert!(scene.tick(9500).is_empty());
     assert_eq!(scene.log(), ["start libx264", "interrupt", "kill"]);
 }
 
@@ -242,14 +241,15 @@ fn a_lost_output_stops_only_the_recording_on_it() {
     let present = ["DP-1".to_owned(), "DP-2".to_owned()];
     assert!(scene.machine.output_gone(&present, now).is_empty());
     let effects = scene.machine.output_gone(&["DP-2".to_owned()], now);
-    assert_eq!(names(&effects), ["stopping"]);
+    assert!(effects.is_empty());
+    assert_eq!(scene.machine.status(now).unwrap().state, "stopping");
 }
 
 #[test]
 fn the_disk_floor_and_the_longest_length_stop_it() {
     let mut scene = Scene::running(|spec| spec.most = Some(Duration::from_secs(60)));
     assert!(scene.tick(59_000).is_empty());
-    assert_eq!(scene.tick(60_000), ["stopping"]);
+    scene.tick(60_000);
     let effects = scene.machine.exited(1, scene.now);
     assert_eq!(names(&effects), ["finished Some(MaxLength)"]);
 
@@ -257,7 +257,7 @@ fn the_disk_floor_and_the_longest_length_stop_it() {
     let now = scene.at(1000);
     assert!(scene.machine.tick(Some(500), now).is_empty());
     assert!(scene.machine.tick(None, now).is_empty());
-    assert_eq!(names(&scene.machine.tick(Some(499), now)), ["stopping"]);
+    scene.machine.tick(Some(499), now);
     let effects = scene.machine.exited(1, now);
     assert_eq!(names(&effects), ["finished Some(DiskFull)"]);
 }

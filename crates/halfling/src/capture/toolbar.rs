@@ -125,6 +125,8 @@ impl View {
         self.menu.pointer.set_active(options.pointer);
         self.menu.save.set_active(options.save);
         self.menu.save.set_visible(!recording);
+        // A window keeps its size when what is in it gets smaller.
+        self.window.set_default_size(-1, -1);
         self.syncing.set(false);
     }
 

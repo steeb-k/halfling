@@ -671,8 +671,11 @@ fn exit_code(response: &Response) -> u8 {
     }
 }
 
-/// `capture record status` for people.
+/// `capture record status` for people; the file, once there is one.
 fn recording_line(recording: &halfling_ipc::capture::Recording) -> String {
+    if let ("saved", Some(path)) = (recording.state.as_str(), &recording.path) {
+        return path.clone();
+    }
     let Some(what) = &recording.what else {
         return "not recording".into();
     };
