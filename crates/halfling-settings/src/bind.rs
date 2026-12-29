@@ -379,6 +379,7 @@ mod tests {
             .chain(pages::bar::CLOCK)
             .chain(pages::notifications::SETTINGS)
             .chain(pages::launcher::SETTINGS)
+            .chain(pages::clipboard::SETTINGS)
             .chain(pages::idle::SETTINGS)
             .chain(pages::idle::ATTEMPTS);
         for setting in all {

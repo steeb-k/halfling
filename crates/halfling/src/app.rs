@@ -1,6 +1,7 @@
 //! The shell's root component: it owns the config and the service handles and
 //! keeps one bar per monitor.
 
+mod clipboard;
 mod displays;
 mod launcher;
 
@@ -16,6 +17,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use halfling_config::edit;
 use halfling_config::{ColorScheme, Config, Loaded, Module, Paths, niri::Niri as NiriConfig};
+use halfling_ipc::clipboard::ClipboardAction;
 use halfling_ipc::display::Display;
 use halfling_ipc::{
     BarAction, BrightnessAction, IdleAction, Page, ProfileAction, QuickSettingsAction, Request,
@@ -29,6 +31,7 @@ use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Con
 use relm4::{SimpleComponent, adw};
 
 use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator};
+use crate::clipboard::{Picker, PickerMsg};
 use crate::display_change::Pending;
 use crate::idle;
 use crate::launcher::{Launcher, LauncherMsg};
@@ -93,6 +96,10 @@ pub enum Msg {
     MonitorNamed,
     /// Something was asked for in the launcher.
     Launcher(LauncherMsg),
+    /// Something was asked for in the clipboard picker.
+    Picker(PickerMsg),
+    /// The clipboard history changed.
+    ClipboardChanged,
     /// The bar's launcher button.
     LauncherClicked,
     /// The applications, as just read.
@@ -168,6 +175,7 @@ pub struct Shell {
     center: NotificationCenter,
     center_click: StatusClick,
     launcher: Launcher,
+    picker: Picker,
     /// `None` until first read.
     apps: Option<Rc<Vec<App>>>,
     usage: Rc<RefCell<Usage>>,
@@ -175,7 +183,7 @@ pub struct Shell {
     system: RealSystem,
     session_lock: SessionLock,
     started: Instant,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 8],
 }
 
 /// What niri's files depend on.
@@ -259,6 +267,7 @@ impl SimpleComponent for Shell {
             center: NotificationCenter::new(&input),
             center_click: StatusClick::default(),
             launcher: Launcher::new(&input, usage.clone()),
+            picker: Picker::new(&input),
             apps: None,
             usage,
             environment,
@@ -278,6 +287,7 @@ impl SimpleComponent for Shell {
         model.panel.configure(&model.config);
         model.configure_notifications();
         model.configure_launcher();
+        model.configure_clipboard();
         launcher::watch_applications(model.environment.clone(), input.clone());
         model.refresh_panel();
         model.sync_tray();
@@ -359,6 +369,8 @@ impl SimpleComponent for Shell {
             Msg::Panel(message) => self.panel_asked(message),
             Msg::Launcher(message) => self.launcher_asked(message),
             Msg::LauncherClicked => self.show_launcher(),
+            Msg::Picker(message) => self.picker_asked(message),
+            Msg::ClipboardChanged => self.picker.update(&self.services.clipboard.state()),
             Msg::Apps(apps) => self.set_apps(apps),
             Msg::Launched { id, name, result } => self.launched(&id, &name, result),
             Msg::Generated(outcome) => self.generated(outcome),
@@ -465,6 +477,9 @@ impl Shell {
                 action: NotificationAction::Toggle | NotificationAction::Show,
             }
             | Request::Launcher { .. }
+            | Request::Clipboard {
+                action: ClipboardAction::Toggle,
+            }
             | Request::Settings { .. }
                 if self.session_lock.is_locked() =>
             {
@@ -500,6 +515,7 @@ impl Shell {
             }
             Request::Launcher { action } => self.launcher_request(action),
             Request::Apps { query } => self.list_apps(query.as_deref()),
+            Request::Clipboard { action } => self.clipboard_request(action),
             Request::Lock => {
                 self.session(SessionAction::Lock);
                 Response::Ok
@@ -518,6 +534,7 @@ impl Shell {
                 self.panel.hide();
                 self.center.hide();
                 self.launcher.hide();
+                self.picker.hide();
                 self.open_settings(page)
             }
             // Answered when the change is on screen, in `update`.
@@ -565,6 +582,7 @@ impl Shell {
         self.panel.hide();
         self.center.hide();
         self.launcher.hide();
+        self.picker.hide();
         session::perform(&self.system, action, &self.config.session.lock_command);
     }
 
@@ -585,6 +603,7 @@ impl Shell {
                 self.panel.hide();
                 self.center.hide();
                 self.launcher.hide();
+                self.picker.hide();
                 let todo = self.session_lock.policy.locked();
                 self.idle_asked(todo);
             }
@@ -757,6 +776,7 @@ impl Shell {
                 Panel::QuickSettings => self.panel.hide(),
                 Panel::Notifications => self.center.hide(),
                 Panel::Launcher => self.launcher.hide(),
+                Panel::Clipboard => self.picker.hide(),
             }
         }
     }
@@ -766,6 +786,7 @@ impl Shell {
             (self.panel.visible(), Panel::QuickSettings),
             (self.center.visible(), Panel::Notifications),
             (self.launcher.visible(), Panel::Launcher),
+            (self.picker.visible(), Panel::Clipboard),
         ]
         .into_iter()
         .find_map(|(visible, panel)| visible.then_some(panel))
@@ -1143,6 +1164,7 @@ impl Shell {
             self.panel.configure(&self.config);
             self.configure_notifications();
             self.configure_launcher();
+            self.configure_clipboard();
             self.configure_idle();
             self.sync_tray();
             if old.bar != self.config.bar {
@@ -1235,7 +1257,7 @@ impl Shell {
 }
 
 /// Sends the changes of the services to the shell.
-fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 7] {
+fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 8] {
     // A failed send happens only during shutdown.
     let send = |input: relm4::Sender<Msg>| {
         move |update| {
@@ -1245,6 +1267,7 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
     let [audio, network, bluetooth, battery, profile, backlight] =
         std::array::from_fn(|_| send(input.clone()));
     let notifications = input.clone();
+    let clipboard = input.clone();
     [
         services
             .audio
@@ -1268,6 +1291,10 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
         // messages have to be able to.
         services.notifications.subscribe(move |_| {
             let _ = notifications.send(Msg::NotificationsChanged);
+        }),
+        // As above; and contents stay out of messages, which may be logged.
+        services.clipboard.subscribe(move |_| {
+            let _ = clipboard.send(Msg::ClipboardChanged);
         }),
     ]
 }

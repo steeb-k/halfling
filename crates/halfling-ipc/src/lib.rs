@@ -11,11 +11,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub mod apps;
+pub mod clipboard;
 pub mod display;
 pub mod notification;
 pub mod state;
 
 use apps::{AppEntry, LauncherAction};
+use clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry};
 use display::{ChangeEnd, OutputChange};
 use notification::{DndAction, Entry, NotificationAction};
 
@@ -104,6 +106,10 @@ pub enum Request {
     Apps {
         query: Option<String>,
     },
+    /// The clipboard history.
+    Clipboard {
+        action: ClipboardAction,
+    },
     Quit,
 }
 
@@ -126,17 +132,19 @@ pub enum SettingsPage {
     Bar,
     Notifications,
     Launcher,
+    Clipboard,
     Idle,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Displays,
         Self::Appearance,
         Self::Bar,
         Self::Notifications,
         Self::Launcher,
+        Self::Clipboard,
         Self::Idle,
         Self::About,
     ];
@@ -149,6 +157,7 @@ impl SettingsPage {
             Self::Bar => "bar",
             Self::Notifications => "notifications",
             Self::Launcher => "launcher",
+            Self::Clipboard => "clipboard",
             Self::Idle => "idle",
             Self::About => "about",
         }
@@ -268,6 +277,13 @@ pub enum Response {
     Apps {
         apps: Vec<AppEntry>,
     },
+    /// The clipboard history, pinned entries first, the latest first.
+    Clipboard {
+        /// Whether what is copied is being recorded.
+        enabled: bool,
+        entries: Vec<ClipboardEntry>,
+    },
+    ClipboardEntry(ClipboardContent),
 }
 
 /// `$HALFLING_SOCKET`, or else `$XDG_RUNTIME_DIR/halfling.sock`.

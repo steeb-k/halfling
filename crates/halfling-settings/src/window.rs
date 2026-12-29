@@ -13,7 +13,7 @@ use halfling_niri::Niri;
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::bind::Group;
-use crate::pages::{about, appearance, bar, displays, idle, launcher, notifications};
+use crate::pages::{about, appearance, bar, clipboard, displays, idle, launcher, notifications};
 use crate::store::Store;
 use crate::{APP_ID, shell};
 
@@ -49,6 +49,7 @@ fn title(page: SettingsPage) -> (&'static str, &'static str) {
             ("Notifications", "preferences-system-notifications-symbolic")
         }
         SettingsPage::Launcher => ("Launcher", "view-app-grid-symbolic"),
+        SettingsPage::Clipboard => ("Clipboard", "edit-paste-symbolic"),
         SettingsPage::Idle => ("Idle and Lock", "system-lock-screen-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
     }
@@ -112,6 +113,8 @@ impl SimpleComponent for Window {
         groups.extend(notification_groups);
         let (launcher, launcher_groups) = launcher::build(&store, written.clone());
         groups.extend(launcher_groups);
+        let (clipboard, clipboard_groups) = clipboard::build(&store, written.clone());
+        groups.extend(clipboard_groups);
         let (idle, idle_groups, factors) = idle::build(&store, written);
         groups.extend(idle_groups);
         let displays = displays::Displays::new(&store);
@@ -131,6 +134,7 @@ impl SimpleComponent for Window {
                 SettingsPage::Bar => bar.clone().upcast(),
                 SettingsPage::Notifications => notifications.clone().upcast(),
                 SettingsPage::Launcher => launcher.clone().upcast(),
+                SettingsPage::Clipboard => clipboard.clone().upcast(),
                 SettingsPage::Idle => idle.clone().upcast(),
                 SettingsPage::About => about.widget.clone().upcast(),
             };
@@ -322,7 +326,8 @@ impl Window {
             SettingsPage::Appearance
             | SettingsPage::Bar
             | SettingsPage::Notifications
-            | SettingsPage::Launcher => {}
+            | SettingsPage::Launcher
+            | SettingsPage::Clipboard => {}
         }
     }
 

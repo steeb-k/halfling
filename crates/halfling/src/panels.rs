@@ -1,5 +1,5 @@
 //! The surfaces that open over the desktop, one at a time: quick settings, the
-//! notification list and the launcher. And where popups go meanwhile.
+//! notification list, the launcher and the clipboard picker. And where popups go meanwhile.
 
 use halfling_config::{PopupPosition, Position};
 
@@ -10,9 +10,15 @@ pub enum Panel {
     QuickSettings,
     Notifications,
     Launcher,
+    Clipboard,
 }
 
-const ALL: [Panel; 3] = [Panel::QuickSettings, Panel::Notifications, Panel::Launcher];
+const ALL: [Panel; 4] = [
+    Panel::QuickSettings,
+    Panel::Notifications,
+    Panel::Launcher,
+    Panel::Clipboard,
+];
 
 /// What gives way when `opening` opens.
 pub fn others(opening: Panel) -> impl Iterator<Item = Panel> {
@@ -20,7 +26,7 @@ pub fn others(opening: Panel) -> impl Iterator<Item = Panel> {
 }
 
 /// Where popups (the critical ones) go while `open` is, so as not to cover it:
-/// across from a panel at a side, and out of the middle for the launcher.
+/// across from a panel at a side, and out of the middle for the launcher and the picker.
 pub fn popup_position(
     configured: PopupPosition,
     open: Option<Panel>,
@@ -37,7 +43,7 @@ pub fn popup_position(
     match open {
         None => configured,
         Some(Panel::QuickSettings | Panel::Notifications) => side(!corner(bar).right),
-        Some(Panel::Launcher) => match configured {
+        Some(Panel::Launcher | Panel::Clipboard) => match configured {
             P::TopCenter | P::BottomCenter => side(true),
             at_a_side => at_a_side,
         },
@@ -52,7 +58,7 @@ mod tests {
     fn one_panel_at_a_time() {
         for opening in ALL {
             let closed: Vec<_> = others(opening).collect();
-            assert_eq!(closed.len(), 2);
+            assert_eq!(closed.len(), 3);
             assert!(!closed.contains(&opening));
         }
     }
@@ -87,8 +93,10 @@ mod tests {
                         right(at)
                     });
                 }
-                let at = popup_position(configured, Some(Panel::Launcher), bar);
-                assert!(left(at) || right(at));
+                for panel in [Panel::Launcher, Panel::Clipboard] {
+                    let at = popup_position(configured, Some(panel), bar);
+                    assert!(left(at) || right(at));
+                }
             }
         }
         assert_eq!(

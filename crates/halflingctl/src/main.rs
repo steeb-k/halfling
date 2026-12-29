@@ -4,6 +4,7 @@
 mod displays;
 mod niri;
 
+use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 
@@ -14,6 +15,7 @@ use halfling_ipc::{
     BarAction, BrightnessAction, ClientError, IdleAction, Page, ProfileAction, QuickSettingsAction,
     Request, Response, SettingsPage, VolumeAction,
     apps::{AppEntry, LauncherAction},
+    clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry},
     notification::{DndAction, Entry, NotificationAction, Urgency},
 };
 
@@ -72,6 +74,9 @@ enum Command {
     /// Open or close the application launcher.
     #[command(subcommand)]
     Launcher(LauncherCommand),
+    /// The clipboard history.
+    #[command(subcommand)]
+    Clipboard(ClipboardCommand),
     /// The applications the launcher lists.
     #[command(subcommand)]
     Apps(AppsCommand),
@@ -184,6 +189,27 @@ enum LauncherCommand {
 }
 
 #[derive(Subcommand)]
+enum ClipboardCommand {
+    /// Open the picker, or close it if it is open.
+    Toggle,
+    /// Print what is in the history, one line each: pinned first, then the
+    /// latest.
+    List,
+    /// Print one entry's text, or what kind of thing it is.
+    Show { id: u64 },
+    /// Put an entry on the clipboard.
+    Copy { id: u64 },
+    /// Remove an entry.
+    Delete { id: u64 },
+    /// Keep an entry through trimming and `clear`.
+    Pin { id: u64 },
+    /// Undo `pin`.
+    Unpin { id: u64 },
+    /// Remove all that is not pinned.
+    Clear,
+}
+
+#[derive(Subcommand)]
 enum AppsCommand {
     /// Print all of them, in the launcher's order.
     List,
@@ -218,6 +244,7 @@ enum SettingsName {
     Bar,
     Notifications,
     Launcher,
+    Clipboard,
     Idle,
     About,
 }
@@ -230,6 +257,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Bar => Self::Bar,
             SettingsName::Notifications => Self::Notifications,
             SettingsName::Launcher => Self::Launcher,
+            SettingsName::Clipboard => Self::Clipboard,
             SettingsName::Idle => Self::Idle,
             SettingsName::About => Self::About,
         }
@@ -294,6 +322,18 @@ fn main() -> ExitCode {
                 LauncherCommand::Toggle => LauncherAction::Toggle,
                 LauncherCommand::Show => LauncherAction::Show,
                 LauncherCommand::Hide => LauncherAction::Hide,
+            },
+        },
+        Command::Clipboard(command) => Request::Clipboard {
+            action: match command {
+                ClipboardCommand::Toggle => ClipboardAction::Toggle,
+                ClipboardCommand::List => ClipboardAction::List,
+                ClipboardCommand::Show { id } => ClipboardAction::Show(id),
+                ClipboardCommand::Copy { id } => ClipboardAction::Copy(id),
+                ClipboardCommand::Delete { id } => ClipboardAction::Delete(id),
+                ClipboardCommand::Pin { id } => ClipboardAction::Pin(id),
+                ClipboardCommand::Unpin { id } => ClipboardAction::Unpin(id),
+                ClipboardCommand::Clear => ClipboardAction::Clear,
             },
         },
         Command::Apps(command) => Request::Apps {
@@ -453,6 +493,18 @@ fn send(request: &Request, json: bool) -> ExitCode {
                 println!("{}", if inhibited { "inhibited" } else { "allowed" });
             }
             Response::Apps { apps } => print!("{}", applications(&apps)),
+            Response::Clipboard { enabled, entries } => {
+                if !enabled {
+                    eprintln!("the clipboard history is off");
+                }
+                print!("{}", history(&entries));
+            }
+            Response::ClipboardEntry(entry) => {
+                print!("{}", shown(&entry, std::io::stdout().is_terminal()));
+                if entry.truncated {
+                    eprintln!("the text was cut short");
+                }
+            }
         }
     }
     code
@@ -486,6 +538,53 @@ fn list(entries: &[Entry]) -> String {
         }
     }
     text
+}
+
+fn size_of(bytes: u64, dimensions: Option<(u32, u32)>) -> String {
+    match dimensions {
+        Some((width, height)) => format!("{width}x{height}, {bytes} bytes"),
+        None => format!("{bytes} bytes"),
+    }
+}
+
+/// `clipboard list` for people: a line each, id, a `*` if pinned, and the start
+/// of it. What was copied cannot add lines or control the terminal.
+fn history(entries: &[ClipboardEntry]) -> String {
+    let mut text = String::new();
+    for entry in entries {
+        let pinned = if entry.pinned { "*" } else { "" };
+        let preview = if entry.kind == "image" {
+            format!("[image {}]", size_of(entry.bytes, entry.dimensions))
+        } else {
+            entry.preview.replace(char::is_control, " ")
+        };
+        text += &format!("{}{pinned}\t{preview}\n", entry.id);
+    }
+    text
+}
+
+/// `clipboard show`. To a pipe the text goes as it is; a terminal is not given
+/// what could steer it.
+fn shown(entry: &ClipboardContent, terminal: bool) -> String {
+    match &entry.text {
+        Some(text) if terminal => {
+            let mut clean = text.replace(
+                |c: char| c.is_control() && c != '\n' && c != '\t',
+                "\u{fffd}",
+            );
+            if !clean.ends_with('\n') {
+                clean.push('\n');
+            }
+            clean
+        }
+        Some(text) => text.clone(),
+        None => format!(
+            "[{} {}, {}]\n",
+            entry.kind,
+            entry.types.join(" "),
+            size_of(entry.bytes, entry.dimensions)
+        ),
+    }
 }
 
 /// `apps list` and `apps search` for people: a line each, id and name. What a
@@ -651,6 +750,44 @@ pub(crate) fn report(loaded: &Loaded) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_text_cannot_steer_a_terminal_or_forge_lines() {
+        let entry = ClipboardEntry {
+            id: 4,
+            pinned: true,
+            kind: "text".into(),
+            preview: "a\x1b]0;x\x07\tb".into(),
+            bytes: 9,
+            dimensions: None,
+        };
+        let image = ClipboardEntry {
+            id: 5,
+            pinned: false,
+            kind: "image".into(),
+            preview: String::new(),
+            dimensions: Some((640, 480)),
+            ..entry.clone()
+        };
+        assert_eq!(
+            history(&[entry, image]),
+            "4*\ta ]0;x  b\n5\t[image 640x480, 9 bytes]\n"
+        );
+        let mut content = ClipboardContent {
+            id: 4,
+            kind: "text".into(),
+            types: vec!["text/plain;charset=utf-8".into()],
+            text: Some("one\n\x1b[2Jtwo".into()),
+            truncated: false,
+            bytes: 9,
+            dimensions: None,
+        };
+        // To a pipe, as it is.
+        assert_eq!(shown(&content, false), "one\n\x1b[2Jtwo");
+        assert_eq!(shown(&content, true), "one\n\u{fffd}[2Jtwo\n");
+        content.text = None;
+        assert!(shown(&content, true).starts_with("[text text/plain"));
+    }
 
     #[test]
     fn each_outcome_has_its_exit_code() {
