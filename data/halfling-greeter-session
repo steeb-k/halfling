@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# What greetd runs as its greeter: niri with halfling's login screen in it.
+# A login screen that cannot be shown must not leave the seat without one:
+# after three quick failures greetd's own text prompt takes its place.
+set -u
+
+niri=@niri@
+greeter=@bindir@/halfling-greeter
+
+runtime=${XDG_RUNTIME_DIR:-$(mktemp -d)}
+config=$runtime/halfling-greeter.kdl
+done_mark=$runtime/halfling-greeter.done
+
+# Nothing is read from or written to a home directory, and there is no portal.
+export XDG_CONFIG_HOME=$runtime/config XDG_DATA_HOME=$runtime/data
+export XDG_CACHE_HOME=$runtime/cache XDG_STATE_HOME=$runtime/state
+export GSETTINGS_BACKEND=memory GDK_BACKEND=wayland
+export ADW_DISABLE_PORTAL=1 GTK_USE_PORTAL=0 GDK_DEBUG=no-portals
+
+# The shipped config, without anything of the system's.
+plain_config() {
+    {
+        cat @datadir@/halfling/greeter.kdl
+        printf '\nspawn-sh-at-startup "%s ; niri msg action quit --skip-confirmation"\n' "$greeter"
+    } > "$config"
+}
+
+# niri's and the login screen's messages go to the journal, where there is one.
+logged() {
+    if command -v systemd-cat > /dev/null; then
+        systemd-cat -t halfling-greeter "$@"
+    else
+        "$@"
+    fi
+}
+
+rm -f "$done_mark"
+failures=0
+while ((failures < 3)); do
+    if ((failures > 0)) || ! logged "$greeter" --niri-config "$config" ||
+        ! logged "$niri" validate -c "$config"; then
+        plain_config
+    fi
+    began=$SECONDS
+    logged "$niri" -c "$config"
+    # Somebody logged in.
+    [[ -e $done_mark ]] && exit 0
+    if ((SECONDS - began > 60)); then
+        failures=0
+    else
+        failures=$((failures + 1))
+    fi
+    sleep 1
+done
+
+echo "halfling's login screen does not start; this is greetd's own prompt."
+exec @agreety@ --cmd @bindir@/halfling-session

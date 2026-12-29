@@ -25,6 +25,28 @@ let
 
   # Declared by Gaze's NixOS module, which halfling does not depend on.
   haveGaze = options.security.pam.services.type.getSubOptions [ ] ? gaze;
+  gazeOn = name: haveGaze && config.security.pam.services.${name}.gaze.enable;
+
+  greeterUser = config.services.greetd.settings.default_session.user;
+  greeterGroup = config.users.users.${greeterUser}.group;
+  # Fingerprint and face at the login screen.
+  greeterFinger = cfg.greeter.biometrics && config.services.fprintd.enable;
+  greeterFace = cfg.greeter.biometrics && gazeOn "halfling-greeter-face";
+
+  # A line of greetd's own stack that has halfling's helper try one factor. It
+  # ends the stack on success and is passed over otherwise, so that no answer
+  # of it can ever skip the password.
+  factorRule = factor: before: {
+    order = config.security.pam.services.greetd.rules.auth.login.order - before;
+    control = "[success=done default=ignore]";
+    modulePath = pamModule config.security.pam.package "pam_exec";
+    args = [
+      "quiet"
+      "stdout"
+      "${cfg.package}/bin/halfling-greeter-auth"
+      factor
+    ];
+  };
 in
 {
   options.programs.halfling = {
@@ -48,70 +70,183 @@ in
         {file}`~/.config/halfling/config.toml` overrides it key by key.
       '';
     };
+
+    greeter = {
+      enable = lib.mkEnableOption "halfling's login screen, run by greetd";
+
+      biometrics = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Whether the login screen tries a fingerprint, where
+          {option}`services.fprintd.enable` is set, and a face, where Gaze is
+          enabled for `halfling-greeter-face`. A login without the password
+          leaves the keyring locked.
+        '';
+      };
+    };
   };
 
-  config = lib.mkIf cfg.enable {
-    environment.systemPackages = [
-      cfg.package
-      # The status icons are looked up in the icon theme.
-      pkgs.adwaita-icon-theme
-      # Opens the links in notifications.
-      pkgs.xdg-utils
-    ];
-    environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
+  config = lib.mkMerge [
+    (lib.mkIf cfg.greeter.enable {
+      assertions = [
+        {
+          assertion = cfg.enable;
+          message = "programs.halfling.greeter.enable needs programs.halfling.enable.";
+        }
+        {
+          assertion = !gazeOn "greetd" && !gazeOn "halfling-greeter-password";
+          message = ''
+            Gaze in the greetd PAM service would make a typed password wait for
+            the camera. Set security.pam.services.halfling-greeter-face.gaze.enable
+            instead.
+          '';
+        }
+      ];
 
-    # The lock screen's three ways in, one PAM service each. halfling runs them
-    # side by side, so that no module here has to wait for another.
-    security.pam.services = {
-      # The password alone.
-      halfling-lock = {
-        fprintAuth = false;
-        howdy.enable = false;
+      services.greetd = {
+        enable = true;
+        settings.default_session.command = lib.concatStringsSep " " [
+          "${pkgs.coreutils}/bin/env"
+          "HALFLING_SESSION_DATA=${config.services.displayManager.sessionData.desktops}/share"
+          "${cfg.package}/bin/halfling-greeter-session"
+        ];
       };
+      # A login screen that failed is started again. This does not log anybody
+      # in by itself: greetd runs initial_session only once per boot.
+      systemd.services.greetd.serviceConfig.Restart = lib.mkOverride 90 "always";
 
-      halfling-lock-fingerprint = {
-        useDefaultRules = false;
-        rules.auth = {
-          fprintd = {
-            enable = config.services.fprintd.enable;
-            order = 10000;
-            control = decides;
-            modulePath = pamModule config.services.fprintd.package "pam_fprintd";
-            # halfling counts the attempts. The timeout is long because the
-            # reader waits for as long as the screen is locked.
-            args = [
-              "max-tries=1"
-              "timeout=300"
-            ];
-          };
-          inherit deny;
+      systemd.tmpfiles.settings."10-halfling-greeter" = {
+        # Who logged in last.
+        "/var/lib/halfling-greeter".d = {
+          user = greeterUser;
+          group = greeterGroup;
+          mode = "0700";
+        };
+        # How the login screen reaches the helper that PAM runs as root.
+        "/run/halfling-greeter".d = {
+          user = greeterUser;
+          group = greeterGroup;
+          mode = "0755";
         };
       };
 
-      # Gaze's module adds its line when the user sets
-      # security.pam.services.halfling-lock-face.gaze.enable.
-      halfling-lock-face = {
-        useDefaultRules = false;
-        rules.auth = { inherit deny; };
-      }
-      // lib.optionalAttrs haveGaze { gaze.control = lib.mkDefault decides; };
-    };
+      security.pam.services = {
+        greetd.rules.auth = {
+          # NixOS includes the `login` service here, fingerprint and all, and
+          # greetd cannot end a module that is waiting for a finger.
+          login.modulePath = lib.mkForce "halfling-greeter-password";
+          halfling-face = lib.mkIf greeterFace (factorRule "face" 200);
+          halfling-fingerprint = lib.mkIf greeterFinger (factorRule "fingerprint" 100);
+        };
 
-    # halfling reads and sets the volume through PulseAudio's protocol.
-    services.pipewire.pulse.enable = lib.mkIf config.services.pipewire.enable (lib.mkDefault true);
+        # `login` without the biometric modules.
+        halfling-greeter-password = {
+          fprintAuth = false;
+          howdy.enable = false;
+          allowNullPassword = lib.mkDefault config.security.pam.services.login.allowNullPassword;
+          enableGnomeKeyring = lib.mkDefault (
+            config.security.pam.services.login.enableGnomeKeyring
+            || config.security.pam.services.greetd.enableGnomeKeyring
+          );
+          kwallet.enable = lib.mkDefault config.security.pam.services.login.kwallet.enable;
+        };
 
-    # Where the color scheme is written for other programs to follow.
-    programs.dconf.enable = lib.mkDefault true;
+        # What the helper runs, one factor each.
+        halfling-greeter-fingerprint = {
+          useDefaultRules = false;
+          rules.auth = {
+            fprintd = {
+              enable = config.services.fprintd.enable;
+              order = 10000;
+              control = decides;
+              modulePath = pamModule config.services.fprintd.package "pam_fprintd";
+              # Long enough to walk up and touch the reader, short enough that
+              # the screen settles on the password. Typing never waits.
+              args = [
+                "max-tries=3"
+                "timeout=30"
+              ];
+            };
+            inherit deny;
+          };
+        };
+        halfling-greeter-face = {
+          useDefaultRules = false;
+          rules.auth = {
+            inherit deny;
+            # Gaze ignores a root caller whose service it does not know
+            # unless it is told.
+            gaze = lib.mkIf (gazeOn "halfling-greeter-face") { args = [ "local" ]; };
+          };
+        }
+        // lib.optionalAttrs haveGaze { gaze.control = lib.mkDefault decides; };
+      };
+    })
 
-    # "halfling" in display managers: generates niri's config, then starts niri.
-    services.displayManager.sessionPackages = [ cfg.package ];
+    (lib.mkIf cfg.enable {
+      environment.systemPackages = [
+        cfg.package
+        # The status icons are looked up in the icon theme.
+        pkgs.adwaita-icon-theme
+        # Opens the links in notifications.
+        pkgs.xdg-utils
+      ];
+      environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 
-    # The unit comes from the package; this only starts it with the session.
-    systemd.packages = [ cfg.package ];
-    systemd.user.services.halfling = {
-      wantedBy = [ "graphical-session.target" ];
-      # Otherwise NixOS replaces the session's PATH with a minimal one.
-      enableDefaultPath = false;
-    };
-  };
+      # The lock screen's three ways in, one PAM service each. halfling runs them
+      # side by side, so that no module here has to wait for another.
+      security.pam.services = {
+        # The password alone.
+        halfling-lock = {
+          fprintAuth = false;
+          howdy.enable = false;
+        };
+
+        halfling-lock-fingerprint = {
+          useDefaultRules = false;
+          rules.auth = {
+            fprintd = {
+              enable = config.services.fprintd.enable;
+              order = 10000;
+              control = decides;
+              modulePath = pamModule config.services.fprintd.package "pam_fprintd";
+              # halfling counts the attempts. The timeout is long because the
+              # reader waits for as long as the screen is locked.
+              args = [
+                "max-tries=1"
+                "timeout=300"
+              ];
+            };
+            inherit deny;
+          };
+        };
+
+        # Gaze's module adds its line when the user sets
+        # security.pam.services.halfling-lock-face.gaze.enable.
+        halfling-lock-face = {
+          useDefaultRules = false;
+          rules.auth = { inherit deny; };
+        }
+        // lib.optionalAttrs haveGaze { gaze.control = lib.mkDefault decides; };
+      };
+
+      # halfling reads and sets the volume through PulseAudio's protocol.
+      services.pipewire.pulse.enable = lib.mkIf config.services.pipewire.enable (lib.mkDefault true);
+
+      # Where the color scheme is written for other programs to follow.
+      programs.dconf.enable = lib.mkDefault true;
+
+      # "halfling" in display managers: generates niri's config, then starts niri.
+      services.displayManager.sessionPackages = [ cfg.package ];
+
+      # The unit comes from the package; this only starts it with the session.
+      systemd.packages = [ cfg.package ];
+      systemd.user.services.halfling = {
+        wantedBy = [ "graphical-session.target" ];
+        # Otherwise NixOS replaces the session's PATH with a minimal one.
+        enableDefaultPath = false;
+      };
+    })
+  ];
 }

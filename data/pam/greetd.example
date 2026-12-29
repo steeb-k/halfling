@@ -1,0 +1,26 @@
+#%PAM-1.0
+# /etc/pam.d/greetd for halfling's login screen on Arch Linux. Based on the
+# file the greetd package installs; keep a copy of yours.
+#
+# The two pam_exec lines give fingerprint and face login. halfling's helper
+# runs those modules in services of their own and ends them as soon as a
+# password is typed. Never put pam_fprintd or pam_gaze into this file: greetd
+# cannot end them, and a typed password would wait for them.
+#
+# Leave a line out to go without that factor. Also leave fingerprint and face
+# lines out of anything included below (system-login, system-auth).
+
+auth       required     pam_securetty.so
+auth       requisite    pam_nologin.so
+# Face (needs Gaze):
+auth       [success=done default=ignore]  pam_exec.so quiet stdout /usr/bin/halfling-greeter-auth face
+# Fingerprint (needs fprintd):
+auth       [success=done default=ignore]  pam_exec.so quiet stdout /usr/bin/halfling-greeter-auth fingerprint
+auth       include      system-local-login
+# The keyring is unlocked by a typed password, not by a finger or a face.
+auth       optional     pam_gnome_keyring.so
+
+account    include      system-local-login
+password   include      system-local-login
+session    include      system-local-login
+session    optional     pam_gnome_keyring.so auto_start

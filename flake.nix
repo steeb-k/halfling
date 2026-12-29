@@ -51,6 +51,13 @@
         default = halfling;
       };
 
+      # The login screen's PAM stack, for every combination of modules.
+      checks.${system}.greeter-pam = import ./nix/greeter-pam-test.nix {
+        inherit pkgs halflingModule;
+        inherit (nixpkgs) lib;
+        inherit (nixpkgs.lib) nixosSystem;
+      };
+
       # `nix develop`: Rust plus every C library the shell will link.
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = with pkgs; [

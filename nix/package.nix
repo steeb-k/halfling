@@ -1,4 +1,5 @@
-# The halfling shell, its lock screen, its settings application and halflingctl.
+# The halfling shell, its lock and login screens, its settings application and
+# halflingctl.
 {
   lib,
   rustPlatform,
@@ -10,6 +11,8 @@
   linux-pam,
   gsettings-desktop-schemas,
   niri,
+  greetd,
+  runtimeShell,
 }:
 let
   root = ../.;
@@ -45,13 +48,14 @@ rustPlatform.buildRustPackage {
   # The tests check the generated config with the real niri.
   nativeCheckInputs = [ niri ];
 
-  # The shell, the lock screen and the settings application are the GTK programs. halflingctl
-  # stays an unwrapped binary so that it starts instantly from a keybind.
+  # The shell, the lock and login screens and the settings application are the
+  # GTK programs. halflingctl stays an unwrapped binary so that it starts instantly from a keybind.
   dontWrapGApps = true;
   postFixup = ''
     wrapGApp $out/bin/halfling
     wrapGApp $out/bin/halfling-settings
     wrapGApp $out/bin/halfling-lock
+    wrapGApp $out/bin/halfling-greeter
   '';
 
   postInstall = ''
@@ -64,6 +68,16 @@ rustPlatform.buildRustPackage {
     install -Dm644 data/halfling.desktop $out/share/wayland-sessions/halfling.desktop
     substituteInPlace $out/share/wayland-sessions/halfling.desktop \
       --replace-fail @bindir@ $out/bin
+
+    # What greetd runs, with greetd's own prompt to fall back on.
+    install -Dm755 data/halfling-greeter-session $out/bin/halfling-greeter-session
+    substituteInPlace $out/bin/halfling-greeter-session \
+      --replace-fail '/usr/bin/env bash' ${runtimeShell} \
+      --replace-fail @bindir@ $out/bin \
+      --replace-fail @datadir@ $out/share \
+      --replace-fail @niri@ niri \
+      --replace-fail @agreety@ ${greetd}/bin/agreety
+    install -Dm644 crates/halfling-greeter/src/greeter.kdl $out/share/halfling/greeter.kdl
 
     # What launchers list as "Settings".
     install -Dm644 data/dev.halfling.Settings.desktop \

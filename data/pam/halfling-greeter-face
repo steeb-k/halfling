@@ -1,0 +1,9 @@
+#%PAM-1.0
+# /etc/pam.d/halfling-greeter-face: what halfling's helper runs for a face at
+# the login screen. "local" is needed for a root caller with a service name
+# Gaze does not know. gaze.conf's controls decide what success means.
+auth       sufficient   pam_gaze.so local
+auth       required     pam_deny.so
+account    required     pam_deny.so
+password   required     pam_deny.so
+session    required     pam_deny.so

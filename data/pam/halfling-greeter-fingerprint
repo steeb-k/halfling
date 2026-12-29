@@ -1,0 +1,8 @@
+#%PAM-1.0
+# /etc/pam.d/halfling-greeter-fingerprint: what halfling's helper runs for a
+# fingerprint at the login screen.
+auth       [success=done default=die]  pam_fprintd.so max-tries=3 timeout=30
+auth       required                    pam_deny.so
+account    required                    pam_deny.so
+password   required                    pam_deny.so
+session    required                    pam_deny.so

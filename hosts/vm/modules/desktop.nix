@@ -23,10 +23,10 @@ in
   # halfling writes niri's config, in ~/.config/niri.
   programs.niri.enable = true;
 
+  # The login screen is halfling's own (programs.halfling.greeter below). To
+  # get tuigreet back, add here:
+  #   services.greetd.settings.default_session.command = lib.mkForce "${lib.getExe pkgs.tuigreet} --time --cmd halfling-session";
   services.greetd = {
-    enable = true;
-    useTextGreeter = true;
-    settings.default_session.command = "${lib.getExe pkgs.tuigreet} --time --remember --asterisks --cmd halfling-session";
     # Logs in without a password after boot, so that tests can exercise a fresh
     # login. This is for the playground VM only; logging out shows the greeter.
     settings.initial_session = {
@@ -40,6 +40,7 @@ in
 
   programs.halfling = {
     enable = true;
+    greeter.enable = true;
     # Written to /etc/halfling/config.toml; a user file overrides it per key.
     settings = {
       bar.clock.format = "%a %b %-d  %H:%M";
