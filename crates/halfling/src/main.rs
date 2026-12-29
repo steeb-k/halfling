@@ -2,6 +2,7 @@
 
 mod app;
 mod bar;
+mod capture;
 mod clipboard;
 mod display_change;
 mod idle;

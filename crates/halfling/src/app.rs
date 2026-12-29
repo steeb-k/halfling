@@ -1,6 +1,7 @@
 //! The shell's root component: it owns the config and the service handles and
 //! keeps one bar per monitor.
 
+mod capture;
 mod clipboard;
 mod displays;
 mod launcher;
@@ -16,7 +17,9 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use halfling_config::edit;
-use halfling_config::{ColorScheme, Config, Loaded, Module, Paths, niri::Niri as NiriConfig};
+use halfling_config::{
+    Capture as CaptureConfig, ColorScheme, Config, Loaded, Module, Paths, niri::Niri as NiriConfig,
+};
 use halfling_ipc::clipboard::ClipboardAction;
 use halfling_ipc::display::Display;
 use halfling_ipc::{
@@ -24,13 +27,14 @@ use halfling_ipc::{
     Response, SettingsPage, VolumeAction,
     notification::{DndAction, NotificationAction},
 };
-use halfling_niri::{Niri, Outcome, OutputState, Snapshot, Verdict};
+use halfling_niri::{Niri, Outcome, OutputState, Seen, Snapshot, Verdict};
 use halfling_services::apps::{App, Environment, Usage};
 use halfling_services::{Error, Services, Subscription, audio, notifications, step};
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
 
 use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator};
+use crate::capture::CaptureMsg;
 use crate::clipboard::{Picker, PickerMsg};
 use crate::display_change::Pending;
 use crate::idle;
@@ -98,6 +102,10 @@ pub enum Msg {
     Launcher(LauncherMsg),
     /// Something was asked for in the clipboard picker.
     Picker(PickerMsg),
+    /// Something happened around a screen capture.
+    Capture(CaptureMsg),
+    /// niri has taken a screenshot.
+    Captured(Option<String>),
     /// The clipboard history changed.
     ClipboardChanged,
     /// The bar's launcher button.
@@ -176,6 +184,7 @@ pub struct Shell {
     center_click: StatusClick,
     launcher: Launcher,
     picker: Picker,
+    capture: capture::Capture,
     /// `None` until first read.
     apps: Option<Rc<Vec<App>>>,
     usage: Rc<RefCell<Usage>>,
@@ -187,7 +196,7 @@ pub struct Shell {
 }
 
 /// What niri's files depend on.
-type NiriInput = (NiriConfig, Option<Vec<u8>>);
+type NiriInput = (NiriConfig, CaptureConfig, Option<Vec<u8>>);
 
 impl SimpleComponent for Shell {
     type Init = ();
@@ -268,6 +277,7 @@ impl SimpleComponent for Shell {
             center_click: StatusClick::default(),
             launcher: Launcher::new(&input, usage.clone()),
             picker: Picker::new(&input),
+            capture: capture::Capture::new(&input),
             apps: None,
             usage,
             environment,
@@ -295,7 +305,14 @@ impl SimpleComponent for Shell {
         model.sync_bars();
 
         let niri_input = input.clone();
-        niri.watch(move |snapshot| niri_input.send(Msg::Niri(snapshot)).is_ok());
+        niri.watch(move |seen| {
+            niri_input
+                .send(match seen {
+                    Seen::Snapshot(snapshot) => Msg::Niri(snapshot),
+                    Seen::Captured(path) => Msg::Captured(path),
+                })
+                .is_ok()
+        });
 
         let mut watched: Vec<_> = model.paths.files().cloned().collect();
         watched.extend(model.paths.style.clone());
@@ -332,9 +349,16 @@ impl SimpleComponent for Shell {
     fn update(&mut self, message: Msg, _sender: ComponentSender<Self>) {
         match message {
             Msg::Niri(snapshot) => {
+                let keyboard = snapshot.keyboard_window;
+                let moved = keyboard != self.snapshot.keyboard_window;
                 self.snapshot = snapshot;
                 self.update_bars();
+                if moved {
+                    self.capture_keyboard(keyboard);
+                }
             }
+            Msg::Capture(message) => self.capture_asked(message),
+            Msg::Captured(path) => self.captured(path.as_deref()),
             Msg::Service(update) => {
                 self.panel.update(&update);
                 for (_, bar) in &self.bars {
@@ -395,6 +419,9 @@ impl SimpleComponent for Shell {
             }
             Msg::Ipc(Request::DisplayApply { changes }, connection, reply) => {
                 self.apply_displays(changes, connection, reply);
+            }
+            Msg::Ipc(Request::Capture { action }, _, reply) => {
+                self.capture_requested(action, reply);
             }
             Msg::Ipc(request, _, reply) => {
                 let reload = request == Request::Reload;
@@ -535,6 +562,7 @@ impl Shell {
                 self.center.hide();
                 self.launcher.hide();
                 self.picker.hide();
+                self.capture.toolbar.hide();
                 self.open_settings(page)
             }
             // Answered when the change is on screen, in `update`.
@@ -552,6 +580,10 @@ impl Shell {
                     revert_waiting,
                 }
             }
+            // Answered when the picture is there, in `update`.
+            Request::Capture { .. } => Response::Error {
+                message: "a capture cannot be answered here".into(),
+            },
             // The server sends `Msg::Quit` once the answer is written.
             Request::Quit => Response::Ok,
         }
@@ -583,6 +615,7 @@ impl Shell {
         self.center.hide();
         self.launcher.hide();
         self.picker.hide();
+        self.capture.toolbar.hide();
         session::perform(&self.system, action, &self.config.session.lock_command);
     }
 
@@ -604,6 +637,7 @@ impl Shell {
                 self.center.hide();
                 self.launcher.hide();
                 self.picker.hide();
+                self.capture_stop();
                 let todo = self.session_lock.policy.locked();
                 self.idle_asked(todo);
             }
@@ -777,6 +811,7 @@ impl Shell {
                 Panel::Notifications => self.center.hide(),
                 Panel::Launcher => self.launcher.hide(),
                 Panel::Clipboard => self.picker.hide(),
+                Panel::Capture => self.capture.toolbar.hide(),
             }
         }
     }
@@ -787,6 +822,7 @@ impl Shell {
             (self.center.visible(), Panel::Notifications),
             (self.launcher.visible(), Panel::Launcher),
             (self.picker.visible(), Panel::Clipboard),
+            (self.capture.toolbar.visible(), Panel::Capture),
         ]
         .into_iter()
         .find_map(|(visible, panel)| visible.then_some(panel))
@@ -1028,7 +1064,11 @@ impl Shell {
     fn sync_niri(&mut self, loaded: &Loaded, force: bool) {
         // Read before generating: a later edit then differs and is picked up.
         let user = self.user_kdl().and_then(|path| std::fs::read(path).ok());
-        let current = (loaded.config.niri.clone(), user);
+        let current = (
+            loaded.config.niri.clone(),
+            loaded.config.capture.clone(),
+            user,
+        );
         if let Some(running) = &self.niri_running {
             let forced = force || self.niri_queued.as_ref().is_some_and(|(_, forced)| *forced);
             // Only the newest matters, and not at all if it is already on its

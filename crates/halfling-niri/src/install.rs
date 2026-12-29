@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use halfling_config::Loaded;
+use halfling_config::capture::Dirs;
 use halfling_config::niri::Niri;
 use serde::{Deserialize, Serialize};
 
@@ -255,7 +256,9 @@ pub fn generate(
         request,
         validate,
     };
-    let failed = match generator.run(niri) {
+    let screenshot_path = loaded.config.capture.niri_path(&Dirs::from_env());
+    let screenshot_path = screenshot_path.as_deref();
+    let failed = match generator.run(niri, screenshot_path) {
         Ok(done) => return done,
         Err(error) => error,
     };
@@ -265,7 +268,7 @@ pub fn generate(
         && entry_owner(dir) == Entry::Missing
         && *niri != Niri::default()
         && matches!(
-            generator.run(&Niri::default()),
+            generator.run(&Niri::default(), screenshot_path),
             Ok(Report {
                 outcome: Outcome::Installed { .. } | Outcome::UserError { .. },
                 ..
@@ -329,7 +332,7 @@ fn remove_stale_stages(dir: &Path) {
 
 /// Whether every file halfling generates is there.
 fn complete(dir: &Path) -> bool {
-    render::render(&Niri::default())
+    render::render(&Niri::default(), None)
         .is_ok_and(|files| files.keys().all(|name| dir.join(name).exists()))
 }
 
@@ -341,8 +344,8 @@ struct Generator<'a> {
 
 impl Generator<'_> {
     /// Stages, validates and installs. An error means nothing was installed.
-    fn run(&self, niri: &Niri) -> Result<Report, String> {
-        let mut files = render::render(niri).map_err(|error| error.0)?;
+    fn run(&self, niri: &Niri, screenshot_path: Option<&str>) -> Result<Report, String> {
+        let mut files = render::render(niri, screenshot_path).map_err(|error| error.0)?;
         let io = |error: io::Error| format!("{}: {error}", self.dir.display());
 
         // Beside the targets, so that installing is a rename.

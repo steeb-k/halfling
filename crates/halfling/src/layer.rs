@@ -55,5 +55,10 @@ pub fn place_on(window: &gtk::Window, monitor: &gdk::Monitor) {
     window.set_monitor(Some(monitor));
 }
 
+/// On `monitor`, or wherever niri puts it.
+pub fn place(window: &gtk::Window, monitor: Option<&gdk::Monitor>) {
+    window.set_monitor(monitor);
+}
+
 /// Every edge.
 pub const ALL: [Edge; 4] = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];

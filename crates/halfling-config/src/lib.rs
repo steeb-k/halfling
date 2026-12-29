@@ -3,6 +3,7 @@
 //! Three layers, later wins per key: the defaults compiled in here, the system
 //! file (what Nix writes), and the user file. No GTK.
 
+pub mod capture;
 pub mod edit;
 mod load;
 pub mod niri;
@@ -15,8 +16,8 @@ pub use load::{ConfigError, Loaded, Warning, load, load_layers};
 pub use origin::{Origin, Origins};
 pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
 pub use schema::{
-    Appearance, Audio, Bar, Brightness, Clipboard, Clock, ColorScheme, Config, Greeter, Idle,
-    Launcher, Lock, Module, Notifications, Osd, PopupPosition, Position, Session,
+    Appearance, Audio, Bar, Brightness, Capture, Clipboard, Clock, ColorScheme, Config, Greeter,
+    Idle, Launcher, Lock, Module, Notifications, Osd, PopupPosition, Position, Session,
 };
 
 impl Config {

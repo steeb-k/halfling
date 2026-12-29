@@ -25,6 +25,7 @@ pub use render::{ENTRY, Files, MARKER, RenderError, USER, render};
 pub use socket::PATIENCE;
 pub use state::{OutputState, Snapshot, Workspace};
 pub use status::{Record, last_record, record};
+pub use watch::Seen;
 
 /// Generates into niri's own config directory, as the shell and `halflingctl`
 /// do, and records the result for `halflingctl niri status`.
@@ -52,6 +53,17 @@ fn unexpected(response: &niri_ipc::Response) -> io::Error {
     io::Error::other(format!("unexpected reply from niri: {response:?}"))
 }
 
+/// The `screenshot-path` of the user's `user.kdl` in niri's directory `dir`,
+/// which wins over halfling's: `Some(None)` is `null`, saving nothing. `None`
+/// if it sets none, or if the file is left out for an error.
+pub fn user_screenshot_path(dir: &std::path::Path) -> Option<Option<String>> {
+    // Included only by an entry of halfling's, and not by one that skips it.
+    if entry_owner(dir) != Entry::Ours || user_skipped(dir) {
+        return None;
+    }
+    displays::user_screenshot_path_in(&dir.join(USER), displays::INCLUDE_DEPTH)
+}
+
 /// A handle on the running compositor. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Niri {
@@ -67,10 +79,10 @@ impl Niri {
     }
 
     /// Follows niri's event stream on a new thread, calling `on_change` from
-    /// that thread whenever the snapshot changes. If niri cannot be reached or
+    /// that thread whenever the snapshot changes or a screenshot is taken. If niri cannot be reached or
     /// the stream drops, the snapshot becomes empty and it retries, until
     /// `on_change` returns false.
-    pub fn watch(&self, on_change: impl FnMut(Snapshot) -> bool + Send + 'static) {
+    pub fn watch(&self, on_change: impl FnMut(Seen) -> bool + Send + 'static) {
         watch::spawn(self.socket.clone(), on_change);
     }
 
@@ -147,6 +159,51 @@ impl Niri {
     pub fn spawn(&self, command: Vec<String>) -> bool {
         watch::send_action(self.socket.clone(), niri_ipc::Action::Spawn { command });
         self.socket.is_some()
+    }
+
+    /// Has niri show its picker for a region, saving to `path` if one is
+    /// given. niri says nothing about what comes of it here. Blocks.
+    pub fn screenshot_region(&self, pointer: bool, path: Option<String>) -> io::Result<()> {
+        self.act(niri_ipc::Action::Screenshot {
+            show_pointer: pointer,
+            path,
+        })
+    }
+
+    /// Takes a picture of the focused output. Blocks.
+    pub fn screenshot_screen(&self, pointer: bool, path: Option<String>) -> io::Result<()> {
+        self.act(niri_ipc::Action::ScreenshotScreen {
+            write_to_disk: true,
+            show_pointer: pointer,
+            path,
+        })
+    }
+
+    /// Takes a picture of the window with this id. niri does nothing, and says
+    /// nothing, if there is none. Blocks.
+    pub fn screenshot_window(
+        &self,
+        id: u64,
+        pointer: bool,
+        path: Option<String>,
+    ) -> io::Result<()> {
+        self.act(niri_ipc::Action::ScreenshotWindow {
+            id: Some(id),
+            write_to_disk: true,
+            show_pointer: pointer,
+            path,
+        })
+    }
+
+    /// Makes the output with this connector name the focused one. Blocks.
+    pub fn focus_output(&self, name: &str) -> io::Result<()> {
+        self.act(niri_ipc::Action::FocusMonitor {
+            output: name.to_owned(),
+        })
+    }
+
+    fn act(&self, action: niri_ipc::Action) -> io::Result<()> {
+        self.ask(niri_ipc::Request::Action(action)).map(drop)
     }
 
     /// One request and its answer, given up on after [`PATIENCE`].

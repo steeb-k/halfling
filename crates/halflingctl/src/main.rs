@@ -15,6 +15,7 @@ use halfling_ipc::{
     BarAction, BrightnessAction, ClientError, IdleAction, Page, ProfileAction, QuickSettingsAction,
     Request, Response, SettingsPage, VolumeAction,
     apps::{AppEntry, LauncherAction},
+    capture::{CaptureAction, CaptureMode, MOST_DELAY, Take},
     clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry},
     notification::{DndAction, Entry, NotificationAction, Urgency},
 };
@@ -80,6 +81,11 @@ enum Command {
     /// The applications the launcher lists.
     #[command(subcommand)]
     Apps(AppsCommand),
+    /// Take a screenshot; without a mode, open the toolbar.
+    Capture {
+        #[command(subcommand)]
+        mode: Option<CaptureCommand>,
+    },
     /// Lock the screen, with `session.lock_command`.
     Lock,
     /// Keep the machine from locking, blanking or suspending when idle.
@@ -141,6 +147,49 @@ enum ProfileCommand {
     Set { name: String },
     /// Activate the next profile, and print it.
     Cycle,
+}
+
+#[derive(Subcommand)]
+enum CaptureCommand {
+    /// A region, chosen in niri's picker.
+    Region(CaptureOptions),
+    /// The window in front.
+    Window(CaptureOptions),
+    /// The focused output.
+    Screen(CaptureOptions),
+}
+
+#[derive(clap::Args)]
+struct CaptureOptions {
+    /// Seconds to wait first.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=i64::from(MOST_DELAY)))]
+    delay: u32,
+    /// Include the pointer.
+    #[arg(long)]
+    pointer: bool,
+    /// Do not keep a file.
+    #[arg(long, conflicts_with = "no_copy")]
+    no_save: bool,
+    /// Do not leave it on the clipboard.
+    #[arg(long)]
+    no_copy: bool,
+}
+
+impl CaptureCommand {
+    fn take(self) -> Take {
+        let (mode, options) = match self {
+            Self::Region(options) => (CaptureMode::Region, options),
+            Self::Window(options) => (CaptureMode::Window, options),
+            Self::Screen(options) => (CaptureMode::Screen, options),
+        };
+        Take {
+            mode,
+            delay: options.delay,
+            pointer: options.pointer,
+            save: !options.no_save,
+            copy: !options.no_copy,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -245,6 +294,7 @@ enum SettingsName {
     Notifications,
     Launcher,
     Clipboard,
+    Capture,
     Idle,
     About,
 }
@@ -258,6 +308,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Notifications => Self::Notifications,
             SettingsName::Launcher => Self::Launcher,
             SettingsName::Clipboard => Self::Clipboard,
+            SettingsName::Capture => Self::Capture,
             SettingsName::Idle => Self::Idle,
             SettingsName::About => Self::About,
         }
@@ -334,6 +385,12 @@ fn main() -> ExitCode {
                 ClipboardCommand::Pin { id } => ClipboardAction::Pin(id),
                 ClipboardCommand::Unpin { id } => ClipboardAction::Unpin(id),
                 ClipboardCommand::Clear => ClipboardAction::Clear,
+            },
+        },
+        Command::Capture { mode } => Request::Capture {
+            action: match mode {
+                Some(mode) => CaptureAction::Take(mode.take()),
+                None => CaptureAction::Toolbar,
             },
         },
         Command::Apps(command) => Request::Apps {
@@ -493,6 +550,12 @@ fn send(request: &Request, json: bool) -> ExitCode {
                 println!("{}", if inhibited { "inhibited" } else { "allowed" });
             }
             Response::Apps { apps } => print!("{}", applications(&apps)),
+            // Nothing to say when no file was kept.
+            Response::Captured { path } => {
+                if let Some(path) = path {
+                    println!("{path}");
+                }
+            }
             Response::Clipboard { enabled, entries } => {
                 if !enabled {
                     eprintln!("the clipboard history is off");
@@ -835,6 +898,45 @@ mod tests {
         ] {
             Cli::try_parse_from(line.split(' ')).unwrap_or_else(|error| panic!("{line}: {error}"));
         }
+    }
+
+    #[test]
+    fn capture_options_become_a_take() {
+        let take = |words: &[&str]| {
+            let cli = Cli::try_parse_from(words).ok()?;
+            match cli.command {
+                Command::Capture { mode: Some(mode) } => Some(mode.take()),
+                _ => None,
+            }
+        };
+        let screen = take(&["x", "capture", "screen"]).unwrap();
+        assert_eq!(
+            (
+                screen.mode,
+                screen.delay,
+                screen.pointer,
+                screen.save,
+                screen.copy
+            ),
+            (CaptureMode::Screen, 0, false, true, true)
+        );
+        let region = take(&[
+            "x",
+            "capture",
+            "region",
+            "--delay",
+            "5",
+            "--pointer",
+            "--no-copy",
+        ]);
+        let region = region.unwrap();
+        assert_eq!(
+            (region.delay, region.pointer, region.copy),
+            (5, true, false)
+        );
+        assert!(Cli::try_parse_from(["x", "capture"]).is_ok());
+        assert!(take(&["x", "capture", "window", "--delay", "61"]).is_none());
+        assert!(take(&["x", "capture", "window", "--no-save", "--no-copy"]).is_none());
     }
 
     #[test]

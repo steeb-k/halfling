@@ -319,22 +319,10 @@ impl Default for Cursor {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Misc {
-    /// Empty: screenshots are not saved to disk.
-    #[serde(deserialize_with = "text")]
-    pub screenshot_path: String,
     pub hotkey_overlay_at_startup: bool,
-}
-
-impl Default for Misc {
-    fn default() -> Self {
-        Self {
-            screenshot_path: "~/Pictures/Screenshots/%Y-%m-%d %H-%M-%S.png".into(),
-            hotkey_overlay_at_startup: false,
-        }
-    }
 }
 
 /// One monitor. What is absent is left to niri.
@@ -710,6 +698,19 @@ fn default_binds() -> BTreeMap<String, Bind> {
         add(key, "spawn", &spawn(command), locked);
     }
 
+    // Screenshots, in place of niri's own binds, so that each ends in
+    // halfling's notification. `XF86Launch1` is some laptops' screenshot key.
+    for key in ["Print", "XF86Launch1"] {
+        for (modifier, command) in [
+            ("", "halflingctl capture"),
+            ("Ctrl+", "halflingctl capture screen"),
+            ("Alt+", "halflingctl capture window"),
+            ("Shift+", "halflingctl capture region"),
+        ] {
+            add(&format!("{modifier}{key}"), "spawn", &spawn(command), once);
+        }
+    }
+
     for n in 1..=9 {
         add(
             &format!("Mod+{n}"),
@@ -738,8 +739,6 @@ fn default_binds() -> BTreeMap<String, Bind> {
         ("Mod+Shift+Page_Up", "move-workspace-up"),
         ("Mod+Shift+U", "move-workspace-down"),
         ("Mod+U", "focus-workspace-down"),
-        ("Alt+Print", "screenshot-window"),
-        ("Alt+XF86Launch1", "screenshot-window"),
         ("Mod+BracketLeft", "consume-or-expel-window-left"),
         ("Mod+BracketRight", "consume-or-expel-window-right"),
         ("Mod+C", "center-column"),
@@ -797,10 +796,6 @@ fn default_binds() -> BTreeMap<String, Bind> {
         ("Mod+WheelScrollLeft", "focus-column-left"),
         ("Mod+WheelScrollRight", "focus-column-right"),
         ("Mod+Shift+P", "power-off-monitors"),
-        ("Ctrl+Print", "screenshot-screen"),
-        ("Ctrl+XF86Launch1", "screenshot-screen"),
-        ("Print", "screenshot"),
-        ("XF86Launch1", "screenshot"),
         ("Mod+Shift+E", "quit"),
         ("Mod+Shift+Slash", "show-hotkey-overlay"),
     ] {

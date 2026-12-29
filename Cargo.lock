@@ -804,6 +804,7 @@ dependencies = [
  "notify",
  "relm4",
  "rustix",
+ "serde",
  "serde_json",
  "wayland-client",
  "wayland-protocols",
@@ -951,6 +952,7 @@ dependencies = [
 name = "halfling-settings"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gtk4",
  "halfling-config",
  "halfling-ipc",

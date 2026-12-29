@@ -151,7 +151,8 @@ impl Group {
         }
     }
 
-    pub fn add(self: &Rc<Self>, setting: Setting) {
+    /// Adds a row for `setting`, and returns it.
+    pub fn add(self: &Rc<Self>, setting: Setting) -> adw::PreferencesRow {
         let widget = match setting.kind {
             Kind::Switch { .. } => {
                 let row = adw::SwitchRow::new();
@@ -205,6 +206,7 @@ impl Group {
         )));
         widget.add_suffix(&system);
         self.widget.add(widget.row());
+        let row = widget.row().clone();
 
         let bound = Rc::new(Bound {
             setting,
@@ -215,6 +217,20 @@ impl Group {
         self.connect(&bound);
         self.rows.borrow_mut().push(bound);
         self.refresh();
+        row
+    }
+
+    /// Writes a value chosen elsewhere than in its row.
+    pub fn choose(&self, key: &'static [&'static str], value: Scalar) {
+        let bound = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|bound| bound.setting.key == key)
+            .cloned();
+        if let Some(bound) = bound {
+            self.write(&bound, value);
+        }
     }
 
     fn connect(self: &Rc<Self>, bound: &Rc<Bound>) {
@@ -380,6 +396,7 @@ mod tests {
             .chain(pages::notifications::SETTINGS)
             .chain(pages::launcher::SETTINGS)
             .chain(pages::clipboard::SETTINGS)
+            .chain(pages::capture::SETTINGS)
             .chain(pages::idle::SETTINGS)
             .chain(pages::idle::ATTEMPTS);
         for setting in all {
@@ -396,6 +413,10 @@ mod tests {
                     .map(|(value, _)| Scalar::Text((*value).to_owned()))
                     .collect(),
                 Kind::Choice { .. } => vec![Scalar::Text("Some Family".into())],
+                // Only a place will do for a directory.
+                Kind::Text { .. } if setting.key == ["capture", "directory"] => {
+                    vec![Scalar::Text("/srv/shots".into())]
+                }
                 Kind::Text { .. } => vec![Scalar::Text("%H".into())],
             };
             for sample in samples {

@@ -29,6 +29,7 @@ pub struct Config {
     pub notifications: Notifications,
     pub launcher: Launcher,
     pub clipboard: Clipboard,
+    pub capture: Capture,
     pub niri: Niri,
 }
 
@@ -392,6 +393,52 @@ impl Default for Clipboard {
             keep_alive: true,
         }
     }
+}
+
+/// Screenshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Capture {
+    /// Where pictures are saved: an absolute path, or one under `~`. Empty is
+    /// `Screenshots` under the Pictures directory.
+    #[serde(deserialize_with = "capture_directory")]
+    pub directory: String,
+    /// A strftime pattern for the file name; `.png` is added.
+    #[serde(deserialize_with = "file_pattern")]
+    pub filename: String,
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            directory: String::new(),
+            filename: crate::capture::DEFAULT_FILENAME.into(),
+        }
+    }
+}
+
+fn capture_directory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let directory = String::deserialize(deserializer)?;
+    let usable = directory.is_empty()
+        || directory == "~"
+        || directory.starts_with("~/")
+        || directory.starts_with('/');
+    if !usable || directory.chars().any(char::is_control) {
+        return Err(D::Error::custom(format!(
+            "the directory {directory:?} is not an absolute path or one under ~"
+        )));
+    }
+    Ok(directory)
+}
+
+fn file_pattern<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let pattern = String::deserialize(deserializer)?;
+    if pattern.trim().is_empty() || !strftime::is_valid(&pattern) {
+        return Err(D::Error::custom(format!(
+            "invalid strftime file name {pattern:?}"
+        )));
+    }
+    Ok(pattern)
 }
 
 fn max_entries<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

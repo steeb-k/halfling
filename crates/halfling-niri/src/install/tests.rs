@@ -703,3 +703,40 @@ mod niri {
         );
     }
 }
+
+#[test]
+fn a_user_screenshot_path_wins_over_the_generated_one() {
+    let dir = Dir::new("screenshots");
+    let shots = "[capture]\ndirectory = \"/srv/shots\"\nfilename = \"s %H\"\n";
+    dir.generate(shots);
+    assert!(
+        dir.read("halfling/misc.kdl")
+            .contains("screenshot-path \"/srv/shots/s %H.png\"")
+    );
+    assert_eq!(crate::user_screenshot_path(&dir.niri()), None);
+
+    dir.write("user.kdl", "screenshot-path \"~/mine/%F.png\"\n");
+    dir.generate(shots);
+    assert_eq!(
+        crate::user_screenshot_path(&dir.niri()),
+        Some(Some("~/mine/%F.png".into()))
+    );
+    // Included after halfling's, so niri takes the user's.
+    let entry = dir.read("config.kdl");
+    let at = |text: &str| entry.find(text).unwrap();
+    assert!(at("halfling/misc.kdl") < at("include \"user.kdl\""));
+
+    // Not if `config.kdl` is not halfling's, and so does not include it.
+    let ours = dir.read("config.kdl");
+    dir.write("config.kdl", "// mine\n");
+    assert_eq!(crate::user_screenshot_path(&dir.niri()), None);
+    dir.write("config.kdl", &ours);
+
+    // `null`, an include, and the last one counting.
+    dir.write("more.kdl", "screenshot-path null\n");
+    dir.write(
+        "user.kdl",
+        "screenshot-path \"/a.png\"\ninclude \"more.kdl\"\n",
+    );
+    assert_eq!(crate::user_screenshot_path(&dir.niri()), Some(None));
+}

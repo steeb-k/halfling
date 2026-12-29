@@ -11,12 +11,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub mod apps;
+pub mod capture;
 pub mod clipboard;
 pub mod display;
 pub mod notification;
 pub mod state;
 
 use apps::{AppEntry, LauncherAction};
+use capture::{CaptureAction, CaptureMode};
 use clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry};
 use display::{ChangeEnd, OutputChange};
 use notification::{DndAction, Entry, NotificationAction};
@@ -35,6 +37,9 @@ pub fn client_patience(request: &Request) -> Duration {
     server_patience(request) + Duration::from_secs(1)
 }
 
+/// How long a region capture may take once niri's picker is up.
+pub const CAPTURE_PATIENCE: Duration = Duration::from_secs(600);
+
 /// How long the shell's control socket waits for its main loop to answer. A
 /// reload is answered once niri's files are written, and each generation may
 /// wait out `niri validate`; one can already be running when it is asked for.
@@ -43,6 +48,15 @@ pub fn server_patience(request: &Request) -> Duration {
         Request::Reload => Duration::from_secs(14),
         // A reload's worth, then watching niri take the change up.
         Request::DisplayApply { .. } => Duration::from_secs(20),
+        // Somebody may take their time over niri's region picker.
+        Request::Capture {
+            action: CaptureAction::Take(take),
+        } => match take.mode {
+            CaptureMode::Region => {
+                CAPTURE_PATIENCE + Duration::from_secs(10 + u64::from(take.delay))
+            }
+            _ => Duration::from_secs(20 + u64::from(take.delay)),
+        },
         _ => Duration::from_secs(4),
     }
 }
@@ -110,6 +124,10 @@ pub enum Request {
     Clipboard {
         action: ClipboardAction,
     },
+    /// Screenshots.
+    Capture {
+        action: CaptureAction,
+    },
     Quit,
 }
 
@@ -133,18 +151,20 @@ pub enum SettingsPage {
     Notifications,
     Launcher,
     Clipboard,
+    Capture,
     Idle,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Displays,
         Self::Appearance,
         Self::Bar,
         Self::Notifications,
         Self::Launcher,
         Self::Clipboard,
+        Self::Capture,
         Self::Idle,
         Self::About,
     ];
@@ -158,6 +178,7 @@ impl SettingsPage {
             Self::Notifications => "notifications",
             Self::Launcher => "launcher",
             Self::Clipboard => "clipboard",
+            Self::Capture => "capture",
             Self::Idle => "idle",
             Self::About => "about",
         }
@@ -284,6 +305,10 @@ pub enum Response {
         entries: Vec<ClipboardEntry>,
     },
     ClipboardEntry(ClipboardContent),
+    /// A capture was taken; the file, unless it was not kept.
+    Captured {
+        path: Option<String>,
+    },
 }
 
 /// `$HALFLING_SOCKET`, or else `$XDG_RUNTIME_DIR/halfling.sock`.
@@ -495,6 +520,27 @@ mod tests {
     #[test]
     fn panel_and_lock_requests_on_the_wire() {
         round_trip(Request::Lock, r#"{"request":"lock"}"#);
+        round_trip(
+            Request::Capture {
+                action: CaptureAction::Toolbar,
+            },
+            r#"{"request":"capture","action":"toolbar"}"#,
+        );
+        round_trip(
+            Request::Capture {
+                action: CaptureAction::Take(capture::Take {
+                    mode: CaptureMode::Screen,
+                    delay: 3,
+                    pointer: false,
+                    save: true,
+                    copy: true,
+                }),
+            },
+            concat!(
+                r#"{"request":"capture","action":{"take":"#,
+                r#"{"mode":"screen","delay":3,"pointer":false,"save":true,"copy":true}}}"#,
+            ),
+        );
         for (action, wire) in [
             (QuickSettingsAction::Toggle, r#""toggle""#),
             (QuickSettingsAction::Hide, r#""hide""#),

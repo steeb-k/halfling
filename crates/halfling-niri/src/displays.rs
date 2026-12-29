@@ -222,7 +222,7 @@ fn fields(change: &OutputChange, then: &Display, now: &Display) -> Vec<Field> {
 }
 
 /// How deep `include`s are followed.
-const INCLUDE_DEPTH: u32 = 8;
+pub(crate) const INCLUDE_DEPTH: u32 = 8;
 
 /// The outputs that `file` (niri's `user.kdl`) and what it includes have an
 /// `output` block for. niri uses a block there over halfling's. A file that
@@ -268,6 +268,31 @@ fn included(from: &Path, path: &str) -> PathBuf {
         return PathBuf::from(home).join(rest);
     }
     from.parent().unwrap_or(Path::new("/")).join(path)
+}
+
+/// The `screenshot-path` that the user's own file sets, in it or in what it
+/// includes, `None` inside for `null`. The last one counts, as to niri.
+pub(crate) fn user_screenshot_path_in(file: &Path, depth: u32) -> Option<Option<String>> {
+    let text = fs::read_to_string(file).ok()?;
+    let document = knuffel::parse_ast::<knuffel::span::Span>("user.kdl", &text).ok()?;
+    let mut found = None;
+    for node in &document.nodes {
+        let literal = node.arguments.first().map(|value| &*value.literal);
+        let text = match literal {
+            Some(knuffel::ast::Literal::String(text)) => Some(text.to_string()),
+            _ => None,
+        };
+        match (&**node.node_name, text) {
+            ("screenshot-path", text) if literal.is_some() => found = Some(text),
+            ("include", Some(path)) if depth > 0 => {
+                if let Some(inner) = user_screenshot_path_in(&included(file, &path), depth - 1) {
+                    found = Some(inner);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Whether `user_output_names` covers this output.

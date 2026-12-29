@@ -18,7 +18,7 @@ pub fn config(system: &Config, origins: &Origins, program: &str) -> String {
     }
     let mut text = BASE.to_owned();
     niri.binds.clear();
-    if let Ok(files) = halfling_niri::render(&niri) {
+    if let Ok(files) = halfling_niri::render(&niri, None) {
         for name in ["halfling/input.kdl", "halfling/outputs.kdl"] {
             if let Some(file) = files.get(name) {
                 text.push('\n');

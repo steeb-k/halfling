@@ -13,7 +13,9 @@ use halfling_niri::Niri;
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::bind::Group;
-use crate::pages::{about, appearance, bar, clipboard, displays, idle, launcher, notifications};
+use crate::pages::{
+    about, appearance, bar, capture, clipboard, displays, idle, launcher, notifications,
+};
 use crate::store::Store;
 use crate::{APP_ID, shell};
 
@@ -50,6 +52,7 @@ fn title(page: SettingsPage) -> (&'static str, &'static str) {
         }
         SettingsPage::Launcher => ("Launcher", "view-app-grid-symbolic"),
         SettingsPage::Clipboard => ("Clipboard", "edit-paste-symbolic"),
+        SettingsPage::Capture => ("Screen Capture", "camera-photo-symbolic"),
         SettingsPage::Idle => ("Idle and Lock", "system-lock-screen-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
     }
@@ -68,6 +71,7 @@ pub struct Window {
     displays: Rc<displays::Displays>,
     about: about::About,
     factors: idle::Factors,
+    capture: capture::Page,
     page: SettingsPage,
     font: gtk::CssProvider,
     /// The window has been up: showing it again must ask niri to focus it.
@@ -115,6 +119,8 @@ impl SimpleComponent for Window {
         groups.extend(launcher_groups);
         let (clipboard, clipboard_groups) = clipboard::build(&store, written.clone());
         groups.extend(clipboard_groups);
+        let capture = capture::build(&store, written.clone());
+        groups.push(capture.group());
         let (idle, idle_groups, factors) = idle::build(&store, written);
         groups.extend(idle_groups);
         let displays = displays::Displays::new(&store);
@@ -135,6 +141,7 @@ impl SimpleComponent for Window {
                 SettingsPage::Notifications => notifications.clone().upcast(),
                 SettingsPage::Launcher => launcher.clone().upcast(),
                 SettingsPage::Clipboard => clipboard.clone().upcast(),
+                SettingsPage::Capture => capture.widget.clone().upcast(),
                 SettingsPage::Idle => idle.clone().upcast(),
                 SettingsPage::About => about.widget.clone().upcast(),
             };
@@ -243,6 +250,7 @@ impl SimpleComponent for Window {
             displays,
             about,
             factors,
+            capture,
             page: SettingsPage::default(),
             font,
             shown: Cell::default(),
@@ -323,6 +331,7 @@ impl Window {
             SettingsPage::Displays => self.displays.fetch(),
             SettingsPage::About => self.about.refresh(),
             SettingsPage::Idle => self.factors.refresh(),
+            SettingsPage::Capture => self.capture.refresh(),
             SettingsPage::Appearance
             | SettingsPage::Bar
             | SettingsPage::Notifications
@@ -336,6 +345,7 @@ impl Window {
         for group in &self.groups {
             group.refresh();
         }
+        self.capture.refresh();
         let loaded = self.store.loaded();
         match loaded.errors.first() {
             Some(error) => self

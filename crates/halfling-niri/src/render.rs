@@ -34,14 +34,15 @@ pub type Files = BTreeMap<&'static str, String>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderError(pub String);
 
-/// Every generated file, the entry included.
-pub fn render(niri: &Niri) -> Result<Files, RenderError> {
+/// Every generated file, the entry included. `screenshot_path` is niri's
+/// setting of that name, from `[capture]`; `None` leaves niri's own.
+pub fn render(niri: &Niri, screenshot_path: Option<&str>) -> Result<Files, RenderError> {
     Ok(Files::from([
         (ENTRY, entry(Some(USER))),
         ("halfling/input.kdl", input(niri)),
         ("halfling/layout.kdl", layout(niri)),
         ("halfling/binds.kdl", binds(niri)?),
-        ("halfling/misc.kdl", misc(niri)),
+        ("halfling/misc.kdl", misc(niri, screenshot_path)),
         ("halfling/outputs.kdl", outputs(niri)),
     ]))
 }
@@ -275,7 +276,7 @@ fn binds(niri: &Niri) -> Result<String, RenderError> {
     Ok(format!("{HEADER}{}", block("binds", &lines)))
 }
 
-fn misc(niri: &Niri) -> String {
+fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
     let mut text = HEADER.to_owned();
     text.push_str(&block(
         "cursor",
@@ -290,13 +291,9 @@ fn misc(niri: &Niri) -> String {
     if niri.window.prefer_no_csd {
         text.push_str("prefer-no-csd\n");
     }
-    let path = &niri.misc.screenshot_path;
-    let path = if path.is_empty() {
-        "null".into()
-    } else {
-        quote(path)
-    };
-    let _ = writeln!(text, "screenshot-path {path}");
+    if let Some(path) = screenshot_path {
+        let _ = writeln!(text, "screenshot-path {}", quote(path));
+    }
     text
 }
 
@@ -363,7 +360,7 @@ pub(crate) mod tests {
         );
         niri.outputs.insert(NASTY.into(), Output::default());
 
-        let files = render(&niri).unwrap();
+        let files = render(&niri, None).unwrap();
         let document = parse(&files["halfling/binds.kdl"]);
         let node = document.nodes[0].children().next().unwrap();
         assert_eq!(&**node.node_name, "Mod+\"{");
@@ -383,7 +380,7 @@ pub(crate) mod tests {
 
     #[test]
     fn every_file_parses_and_the_entry_includes_every_other() {
-        let files = render(&Niri::default()).unwrap();
+        let files = render(&Niri::default(), None).unwrap();
         let entry = &files[ENTRY];
         assert!(entry.starts_with(MARKER));
         for (name, text) in &files {
@@ -406,7 +403,7 @@ pub(crate) mod tests {
 
     #[test]
     fn default_binds_are_written() {
-        let text = &render(&Niri::default()).unwrap()["halfling/binds.kdl"];
+        let text = &render(&Niri::default(), None).unwrap()["halfling/binds.kdl"];
         for line in [
             "Mod+1 { focus-workspace 1; }",
             "Mod+B hotkey-overlay-title=\"Toggle Bar\" { spawn \"halflingctl\" \"bar\" \"toggle\"; }",
@@ -418,19 +415,38 @@ pub(crate) mod tests {
             "XF86AudioMicMute allow-when-locked=true { spawn \"halflingctl\" \"mic\" \"mute\"; }",
             "XF86MonBrightnessDown allow-when-locked=true { spawn \"halflingctl\" \"brightness\" \"down\"; }",
             "Mod+Equal { set-column-width \"+10%\"; }",
+            "Print repeat=false { spawn \"halflingctl\" \"capture\"; }",
+            "Ctrl+Print repeat=false { spawn \"halflingctl\" \"capture\" \"screen\"; }",
+            "Alt+Print repeat=false { spawn \"halflingctl\" \"capture\" \"window\"; }",
+            "Shift+Print repeat=false { spawn \"halflingctl\" \"capture\" \"region\"; }",
         ] {
             assert!(text.contains(line), "missing {line}\n{text}");
         }
     }
 
     #[test]
+    fn niris_own_screenshot_binds_are_replaced() {
+        let text = &render(&Niri::default(), None).unwrap()["halfling/binds.kdl"];
+        assert!(!text.contains("screenshot"), "{text}");
+    }
+
+    #[test]
+    fn the_screenshot_path_is_quoted_or_left_to_niri() {
+        let files = render(&Niri::default(), Some("/a \"b\"/%Y.png")).unwrap();
+        let line = r#"screenshot-path "/a \"b\"/%Y.png""#;
+        assert!(files["halfling/misc.kdl"].contains(line));
+        let files = render(&Niri::default(), None).unwrap();
+        assert!(!files["halfling/misc.kdl"].contains("screenshot-path"));
+    }
+
+    #[test]
     fn disabled_binds_are_left_out_and_actionless_ones_refused() {
         let mut niri = Niri::default();
         niri.binds.get_mut("Mod+T").unwrap().disabled = true;
-        assert!(!render(&niri).unwrap()["halfling/binds.kdl"].contains("Mod+T "));
+        assert!(!render(&niri, None).unwrap()["halfling/binds.kdl"].contains("Mod+T "));
 
         niri.binds.insert("Mod+Y".into(), Bind::default());
-        assert!(render(&niri).unwrap_err().0.contains("Mod+Y"));
+        assert!(render(&niri, None).unwrap_err().0.contains("Mod+Y"));
     }
 
     /// Everything the schema can express, to be checked by niri.
@@ -446,7 +462,6 @@ pub(crate) mod tests {
             vec![PresetWidth::Proportion(1.0), PresetWidth::Fixed(800)];
         niri.layout.border.enabled = true;
         niri.layout.focus_ring.enabled = false;
-        niri.misc.screenshot_path = String::new();
         niri.misc.hotkey_overlay_at_startup = true;
         for (name, vrr) in [("eDP-1", Vrr::On), ("Some Make Model 123", Vrr::OnDemand)] {
             niri.outputs.insert(

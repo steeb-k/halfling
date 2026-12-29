@@ -7,16 +7,26 @@ use std::thread;
 use std::time::Duration;
 
 use niri_ipc::socket::Socket;
-use niri_ipc::{Action, Request, Response};
+use niri_ipc::{Action, Event, Request, Response};
 
 use crate::state::{Snapshot, Tracker};
 
 const FIRST_RETRY: Duration = Duration::from_millis(500);
 const LAST_RETRY: Duration = Duration::from_secs(10);
 
+/// What the event stream has to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    /// What niri shows now.
+    Snapshot(Snapshot),
+    /// niri has taken a screenshot; the path is that of the file, if one was
+    /// written.
+    Captured(Option<String>),
+}
+
 pub(crate) fn spawn(
     socket: Option<PathBuf>,
-    mut on_change: impl FnMut(Snapshot) -> bool + Send + 'static,
+    mut on_change: impl FnMut(Seen) -> bool + Send + 'static,
 ) {
     thread::Builder::new()
         .name("niri-events".into())
@@ -24,7 +34,7 @@ pub(crate) fn spawn(
             let Some(socket) = socket else {
                 // The variable cannot appear later in this process.
                 log::warn!("NIRI_SOCKET is not set; no workspaces or window titles");
-                on_change(Snapshot::default());
+                on_change(Seen::Snapshot(Snapshot::default()));
                 return;
             };
             let mut retry = FIRST_RETRY;
@@ -34,14 +44,16 @@ pub(crate) fn spawn(
                 // niri's state helper panics on an inconsistent stream; start
                 // over rather than losing the thread.
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    follow(&socket, &mut |snapshot: Snapshot| {
+                    follow(&socket, &mut |seen: Seen| {
                         retry = FIRST_RETRY;
                         reported = false;
-                        if last.as_ref() == Some(&snapshot) {
-                            return true;
+                        if let Seen::Snapshot(snapshot) = &seen {
+                            if last.as_ref() == Some(snapshot) {
+                                return true;
+                            }
+                            last = Some(snapshot.clone());
                         }
-                        last = Some(snapshot.clone());
-                        on_change(snapshot)
+                        on_change(seen)
                     })
                 }));
                 match result {
@@ -53,7 +65,7 @@ pub(crate) fn spawn(
                     Ok(Err(error)) => log::debug!("niri still unreachable: {error}"),
                     Err(_) => log::error!("niri event stream was inconsistent; reconnecting"),
                 }
-                if !on_change(Snapshot::default()) {
+                if !on_change(Seen::Snapshot(Snapshot::default())) {
                     return;
                 }
                 thread::sleep(retry);
@@ -64,7 +76,7 @@ pub(crate) fn spawn(
 }
 
 /// Reads events until the stream fails (`Err`) or the consumer is gone (`Ok`).
-fn follow(socket: &Path, on_snapshot: &mut impl FnMut(Snapshot) -> bool) -> io::Result<()> {
+fn follow(socket: &Path, on_seen: &mut impl FnMut(Seen) -> bool) -> io::Result<()> {
     let mut socket = Socket::connect_to(socket)?;
     match socket.send(Request::EventStream)? {
         Ok(Response::Handled) => {}
@@ -74,9 +86,14 @@ fn follow(socket: &Path, on_snapshot: &mut impl FnMut(Snapshot) -> bool) -> io::
     let mut tracker = Tracker::default();
     loop {
         match read_event() {
+            Ok(Event::ScreenshotCaptured { path }) => {
+                if !on_seen(Seen::Captured(path)) {
+                    return Ok(());
+                }
+            }
             Ok(event) => {
                 tracker.apply(event);
-                if !on_snapshot(tracker.snapshot()) {
+                if !on_seen(Seen::Snapshot(tracker.snapshot())) {
                     return Ok(());
                 }
             }

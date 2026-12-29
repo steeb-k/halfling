@@ -10,6 +10,20 @@ use niri_ipc::state::{EventStreamState, EventStreamStatePart};
 pub struct Snapshot {
     /// Keyed by output (connector) name, such as `eDP-1`.
     pub outputs: BTreeMap<String, OutputState>,
+    /// The window that has the keyboard. None while a layer surface or niri's
+    /// own screenshot picker has it.
+    pub keyboard_window: Option<u64>,
+}
+
+impl Snapshot {
+    /// The focused output's name, and the window that is in front there, which
+    /// is the one that has the keyboard unless something over the windows does.
+    pub fn focused(&self) -> Option<(&str, Option<u64>)> {
+        self.outputs.iter().find_map(|(name, output)| {
+            let workspace = output.workspaces.iter().find(|ws| ws.focused)?;
+            Some((name.as_str(), workspace.active_window))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,6 +46,8 @@ pub struct Workspace {
     /// Has keyboard focus; at most one across all outputs.
     pub focused: bool,
     pub urgent: bool,
+    /// The window in front on it.
+    pub active_window: Option<u64>,
 }
 
 /// Accumulates events.
@@ -49,7 +65,16 @@ impl Tracker {
         let mut workspaces: Vec<_> = self.state.workspaces.workspaces.values().collect();
         workspaces.sort_by_key(|ws| ws.idx);
 
-        let mut snapshot = Snapshot::default();
+        let mut snapshot = Snapshot {
+            keyboard_window: self
+                .state
+                .windows
+                .windows
+                .values()
+                .find(|window| window.is_focused)
+                .map(|window| window.id),
+            ..Snapshot::default()
+        };
         for ws in workspaces {
             // Without an output there is no bar to show it on.
             let Some(output) = &ws.output else { continue };
@@ -69,6 +94,7 @@ impl Tracker {
                 active: ws.is_active,
                 focused: ws.is_focused,
                 urgent: ws.is_urgent,
+                active_window: ws.active_window_id,
             });
         }
         snapshot
