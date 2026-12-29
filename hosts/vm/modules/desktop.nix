@@ -41,6 +41,9 @@ in
   programs.halfling = {
     enable = true;
     greeter.enable = true;
+    # Refuses `nologin` accounts. A test account made with `useradd -s` needs a
+    # shell from /etc/shells.
+    greeter.requireListedShell = true;
     # Written to /etc/halfling/config.toml; a user file overrides it per key.
     settings = {
       bar.clock.format = "%a %b %-d  %H:%M";

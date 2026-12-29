@@ -4,6 +4,7 @@
   lib,
   options,
   pkgs,
+  utils,
   ...
 }:
 let
@@ -32,6 +33,33 @@ let
   # Fingerprint and face at the login screen.
   greeterFinger = cfg.greeter.biometrics && config.services.fprintd.enable;
   greeterFace = cfg.greeter.biometrics && gazeOn "halfling-greeter-face";
+
+  # What every declared person has as a shell, and what `useradd` gives one, so
+  # that `pam_shells` knows them. Not the shells that only turn people away.
+  declaredShells = lib.unique (
+    lib.filter
+      (
+        shell:
+        !lib.elem (baseNameOf shell) [
+          "nologin"
+          "false"
+          "true"
+          "sync"
+          "shutdown"
+          "halt"
+        ]
+      )
+      (
+        map (shell: toString (utils.toShellPath shell)) (
+          [ config.users.defaultUserShell ]
+          ++ map (user: user.shell) (
+            lib.filter (user: user.enable && (user.isNormalUser || user.name == "root")) (
+              lib.attrValues config.users.users
+            )
+          )
+        )
+      )
+  );
 
   # The rules of `login` that wait for a finger or a face.
   biometricRules = [
@@ -80,6 +108,18 @@ in
 
     greeter = {
       enable = lib.mkEnableOption "halfling's login screen, run by greetd";
+
+      requireListedShell = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Whether the login screen refuses an account whose shell is not in
+          {file}`/etc/shells`, as `nologin` is not. The shells of every user
+          declared in the configuration are put there. Off by default: an
+          account made with `useradd`, or one from a directory, whose shell is
+          not listed could no longer log in here.
+        '';
+      };
 
       biometrics = lib.mkOption {
         type = lib.types.bool;
@@ -144,8 +184,19 @@ in
         };
       };
 
+      # Listed whether or not it is enforced.
+      environment.shells = declaredShells;
+
       security.pam.services = {
         greetd.rules.auth = {
+          # Ahead of the factors. `required`, not `requisite`: the stack goes on
+          # to the password prompt as for anybody, and after this failure no
+          # success of a later line can end it.
+          halfling-shells = lib.mkIf cfg.greeter.requireListedShell {
+            order = config.security.pam.services.greetd.rules.auth.login.order - 300;
+            control = "required";
+            modulePath = pamModule config.security.pam.package "pam_shells";
+          };
           # NixOS includes the `login` service here, fingerprint and all, and
           # greetd cannot end a module that is waiting for a finger.
           login.modulePath = lib.mkForce "halfling-greeter-password";

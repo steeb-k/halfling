@@ -41,6 +41,7 @@ let
       biometrics,
       fprintd,
       gaze,
+      shells,
     }:
     (nixosSystem {
       system = pkgs.stdenv.hostPlatform.system;
@@ -54,6 +55,27 @@ let
             greeter = {
               enable = true;
               inherit biometrics;
+              requireListedShell = shells;
+            };
+          };
+          # An unusual shell, one given as a path, and two that turn people away.
+          users.users = {
+            unusual = {
+              isNormalUser = true;
+              shell = pkgs.nushell;
+              ignoreShellProgramCheck = true;
+            };
+            bypath = {
+              isNormalUser = true;
+              shell = "/opt/shells/oddsh";
+            };
+            turned-away = {
+              isNormalUser = true;
+              shell = pkgs.shadow;
+            };
+            also-turned-away = {
+              isNormalUser = true;
+              shell = "/run/current-system/sw/bin/false";
             };
           };
           services.fprintd.enable = fprintd;
@@ -91,8 +113,10 @@ let
       greetd = auth config "greetd";
       face = case.biometrics && case.gaze == true;
       finger = case.biometrics && case.fprintd;
+      listed = lib.splitString "\n" config.environment.etc.shells.text;
       expected =
-        lib.optional face "halfling-greeter-auth face"
+        lib.optional case.shells "pam_shells.so"
+        ++ lib.optional face "halfling-greeter-auth face"
         ++ lib.optional finger "halfling-greeter-auth fingerprint"
         ++ [ "substack halfling-greeter-password" ];
       require = what: ok: lib.assertMsg ok "${builtins.toJSON case}: ${what}:\n${toString greetd}";
@@ -133,6 +157,19 @@ let
       && mentions "pam_google_authenticator" (auth config "halfling-greeter-password") != [ ]
       && mentions "pam_site.so strict" (auth config "halfling-greeter-password") != [ ]
     );
+    assert require "the listed shells: ${toString listed}" (
+      lib.all (shell: lib.elem shell listed) [
+        "/run/current-system/sw/bin/nu"
+        "/opt/shells/oddsh"
+        "/run/current-system/sw/bin/bash"
+      ]
+      && lib.all (shell: !lib.hasSuffix "/nologin" shell && !lib.hasSuffix "/false" shell) listed
+    );
+    # Nothing turns a failed `pam_shells` into a success, and only it is asked.
+    assert require "the shell rule" (
+      lib.all (lib.hasPrefix "auth required ") (mentions "pam_shells.so" greetd)
+      && mentions "sufficient" greetd == [ ]
+    );
     assert require "the fingerprint service" (
       (
         mentions "pam_fprintd.so max-tries=3 timeout=30" (auth config "halfling-greeter-fingerprint") != [ ]
@@ -163,6 +200,10 @@ let
       null
       false
       true
+    ];
+    shells = [
+      true
+      false
     ];
   };
 in
