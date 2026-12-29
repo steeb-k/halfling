@@ -7,6 +7,8 @@ use std::time::Instant;
 use gtk::accessible::Property;
 use gtk::prelude::*;
 
+use halfling_screen::Confirmation;
+
 use super::model::PowerMenu;
 use super::{PanelMsg, send};
 use crate::app::Msg;
@@ -35,10 +37,7 @@ pub struct PowerSection {
     pub revealer: gtk::Revealer,
     menu: gtk::Box,
     rows: Vec<(SessionAction, gtk::Button)>,
-    confirmation: gtk::Box,
-    question: gtk::Label,
-    confirm: gtk::Button,
-    cancel: gtk::Button,
+    confirmation: Confirmation,
     state: Cell<PowerMenu>,
 }
 
@@ -65,24 +64,13 @@ impl PowerSection {
             })
             .collect();
 
-        let confirmation = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let question = gtk::Label::new(None);
-        question.add_css_class("heading");
-        question.set_wrap(true);
-        confirmation.append(&question);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        buttons.set_homogeneous(true);
-        let cancel = gtk::Button::with_label("Cancel");
-        let confirm = gtk::Button::new();
-        confirm.add_css_class("destructive-action");
-        buttons.append(&cancel);
-        buttons.append(&confirm);
-        confirmation.append(&buttons);
+        let confirmation = Confirmation::new();
+        confirmation.question.set_wrap(true);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.add_css_class("qs-power");
         content.append(&menu);
-        content.append(&confirmation);
+        content.append(&confirmation.root);
         let revealer = gtk::Revealer::new();
         revealer.set_child(Some(&content));
 
@@ -92,9 +80,6 @@ impl PowerSection {
             rows,
             menu,
             confirmation,
-            question,
-            confirm,
-            cancel,
             state: Cell::default(),
         });
         section.apply();
@@ -118,13 +103,13 @@ impl PowerSection {
                     Some(action) => send(&shell, PanelMsg::Session(action)),
                     // The safe answer is the one Enter gives.
                     None => {
-                        section.cancel.grab_focus();
+                        section.confirmation.cancel.grab_focus();
                     }
                 }
             });
         }
         let weak = Rc::downgrade(&section);
-        section.cancel.connect_clicked(move |_| {
+        section.confirmation.cancel.connect_clicked(move |_| {
             if let Some(section) = weak.upgrade() {
                 let asked = section.change(PowerMenu::cancel);
                 section.focus_row(asked);
@@ -132,7 +117,7 @@ impl PowerSection {
         });
         let weak = Rc::downgrade(&section);
         let shell = shell.clone();
-        section.confirm.connect_clicked(move |_| {
+        section.confirmation.confirm.connect_clicked(move |_| {
             let Some(section) = weak.upgrade() else {
                 return;
             };
@@ -158,14 +143,13 @@ impl PowerSection {
         match state {
             PowerMenu::Confirming(action, _) => {
                 let (question, name) = question(action);
-                self.question.set_label(question);
-                self.confirm.set_label(name);
+                self.confirmation.ask(question, name);
                 self.menu.set_visible(false);
-                self.confirmation.set_visible(true);
+                self.confirmation.root.set_visible(true);
             }
             // Closing keeps the menu drawn while it slides away.
             PowerMenu::Open | PowerMenu::Closed => {
-                self.confirmation.set_visible(false);
+                self.confirmation.root.set_visible(false);
                 self.menu.set_visible(true);
             }
         }

@@ -17,3 +17,7 @@
 .shake {
     animation: halfling-shake 400ms ease-in-out;
 }
+
+.halfling-confirm {
+    padding: 12px;
+}

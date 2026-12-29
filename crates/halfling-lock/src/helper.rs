@@ -61,7 +61,7 @@ pub fn run(service: &str, user_name: &str) -> ExitCode {
     };
     let status = gated(
         &service,
-        || account::own_state(&user_name),
+        || account::own_state(user_name),
         || halfling_auth::pam::authenticate(&service, &user, &mut channel),
     );
     match proto::send(&mut to_locker, &FromHelper::Result(status)) {

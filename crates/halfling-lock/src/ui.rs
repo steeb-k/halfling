@@ -15,12 +15,54 @@ use gtk::{gdk, glib};
 
 use halfling_auth::secret::Secret;
 use halfling_lockinfo::user::User;
-use halfling_screen::{Clock, IndicatorRow, seal, speaks_up, take_secret};
+use halfling_screen::power::{Confirmable, PowerMenu};
+use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, speaks_up, take_secret};
 
 use crate::machine::{Factor, View};
 
 /// The prompt goes away again after this long without input.
 const PROMPT_PATIENCE: Duration = Duration::from_secs(30);
+
+const SUSPEND_QUESTION: &str = "Suspend the computer?";
+
+/// The one power action of the lock screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sleep;
+
+impl Confirmable for Sleep {
+    fn needs_confirmation(self) -> bool {
+        true
+    }
+}
+
+/// What a key means while the question about suspending is up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhileAsking {
+    /// Escape: not after all.
+    Cancel,
+    /// Somebody is typing a password: not after all, and it goes to the entry,
+    /// so that the Enter at its end suspends nothing.
+    Typing(char),
+    /// Enter, Space and Tab are for the buttons.
+    Button,
+}
+
+/// The character a key would put into the entry.
+fn typed(key: gdk::Key, state: gdk::ModifierType) -> Option<char> {
+    key.to_unicode().filter(|c| {
+        !c.is_control()
+            && *c != ' '
+            && !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
+    })
+}
+
+fn while_asking(key: gdk::Key, state: gdk::ModifierType) -> WhileAsking {
+    if key == gdk::Key::Escape {
+        WhileAsking::Cancel
+    } else {
+        typed(key, state).map_or(WhileAsking::Button, WhileAsking::Typing)
+    }
+}
 
 /// What the screen tells the rest.
 pub enum Input {
@@ -55,6 +97,46 @@ struct Screen {
     battery: gtk::Box,
     battery_icon: gtk::Image,
     battery_label: gtk::Label,
+    suspend: gtk::Button,
+    question: gtk::Box,
+    confirmation: Confirmation,
+    power: Cell<PowerMenu<Sleep>>,
+}
+
+impl Screen {
+    fn asking(&self) -> bool {
+        matches!(self.power.get(), PowerMenu::Confirming(..))
+    }
+
+    fn change_power<T>(&self, change: impl FnOnce(&mut PowerMenu<Sleep>) -> T) -> T {
+        let mut state = self.power.get();
+        let result = change(&mut state);
+        self.power.set(state);
+        self.question.set_visible(self.asking());
+        result
+    }
+
+    /// The Suspend button: asks, and does nothing yet.
+    fn ask_to_suspend(&self) {
+        self.change_power(|menu| {
+            *menu = PowerMenu::Open;
+            menu.choose(Sleep, Instant::now())
+        });
+        self.confirmation.ask(SUSPEND_QUESTION, "Suspend");
+        self.confirmation.confirm.grab_focus();
+        self.window.announce(
+            SUSPEND_QUESTION,
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
+    }
+
+    /// Takes the question away, if it is up, and goes back to the entry.
+    fn stop_asking(&self) {
+        if self.asking() {
+            self.change_power(|menu| *menu = PowerMenu::Closed);
+            self.entry.grab_focus();
+        }
+    }
 }
 
 pub struct Ui {
@@ -151,6 +233,19 @@ impl Ui {
         suspend.set_tooltip_text(None);
         suspend.update_property(&[gtk::accessible::Property::Label("Suspend")]);
 
+        // In the window itself: a session lock surface cannot have popups.
+        let confirmation = Confirmation::new();
+        confirmation.root.add_css_class("halfling-confirm");
+        let question = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        question.add_css_class("background");
+        question.add_css_class("card");
+        question.append(&confirmation.root);
+        question.set_halign(gtk::Align::End);
+        question.set_valign(gtk::Align::End);
+        question.set_margin_end(24);
+        question.set_margin_bottom(72);
+        question.set_visible(false);
+
         let corner = gtk::Box::new(gtk::Orientation::Horizontal, 18);
         corner.set_halign(gtk::Align::End);
         corner.set_valign(gtk::Align::End);
@@ -167,6 +262,7 @@ impl Ui {
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
+        overlay.add_overlay(&question);
         window.set_child(Some(&overlay));
 
         let screen = Rc::new(Screen {
@@ -183,14 +279,18 @@ impl Ui {
             battery,
             battery_icon,
             battery_label,
+            suspend,
+            question,
+            confirmation,
+            power: Cell::default(),
         });
-        self.connect(&screen, &suspend);
+        self.connect(&screen);
         self.screens.borrow_mut().push(screen.clone());
         self.draw(&screen);
         window
     }
 
-    fn connect(self: &Rc<Self>, screen: &Rc<Screen>, suspend: &gtk::Button) {
+    fn connect(self: &Rc<Self>, screen: &Rc<Screen>) {
         let ui = Rc::downgrade(self);
         screen.window.connect_destroy(move |window| {
             if let Some(ui) = ui.upgrade() {
@@ -211,6 +311,7 @@ impl Ui {
         let ui = Rc::downgrade(self);
         screen.entry.connect_activate(move |entry| {
             let Some(ui) = ui.upgrade() else { return };
+            ui.stop_asking();
             if ui.view.borrow().password.checking {
                 return;
             }
@@ -230,9 +331,29 @@ impl Ui {
                 (ui.send)(Input::Confirm);
             }
         });
+        let weak = Rc::downgrade(screen);
+        screen.suspend.connect_clicked(move |_| {
+            if let Some(screen) = weak.upgrade() {
+                screen.ask_to_suspend();
+            }
+        });
+        let weak = Rc::downgrade(screen);
+        screen.confirmation.cancel.connect_clicked(move |_| {
+            if let Some(screen) = weak.upgrade() {
+                screen.stop_asking();
+            }
+        });
         let ui = Rc::downgrade(self);
-        suspend.connect_clicked(move |_| {
-            if let Some(ui) = ui.upgrade() {
+        let weak = Rc::downgrade(screen);
+        screen.confirmation.confirm.connect_clicked(move |_| {
+            let (Some(ui), Some(screen)) = (ui.upgrade(), weak.upgrade()) else {
+                return;
+            };
+            if screen
+                .change_power(|menu| menu.confirm(Instant::now()))
+                .is_some()
+            {
+                screen.entry.grab_focus();
                 (ui.send)(Input::Suspend);
             }
         });
@@ -246,6 +367,17 @@ impl Ui {
                 return glib::Propagation::Proceed;
             };
             ui.input();
+            if screen.asking() {
+                match while_asking(key, state) {
+                    WhileAsking::Cancel => {
+                        screen.stop_asking();
+                        return glib::Propagation::Stop;
+                    }
+                    // On to the entry, as below.
+                    WhileAsking::Typing(_) => screen.stop_asking(),
+                    WhileAsking::Button => return glib::Propagation::Proceed,
+                }
+            }
             if key == gdk::Key::Escape {
                 screen.entry.set_text("");
                 ui.hide_prompt();
@@ -254,12 +386,7 @@ impl Ui {
             }
             ui.show_prompt(&screen);
             // Typed while something else has the focus: into the entry.
-            let typed = key.to_unicode().filter(|c| {
-                !c.is_control()
-                    && *c != ' '
-                    && !state
-                        .intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
-            });
+            let typed = typed(key, state);
             let in_entry = gtk::prelude::GtkWindowExt::focus(&screen.window)
                 .is_some_and(|focus| focus.is_ancestor(&screen.entry));
             if let Some(typed) = typed
@@ -282,8 +409,16 @@ impl Ui {
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ui = Rc::downgrade(self);
         let weak = Rc::downgrade(screen);
-        click.connect_pressed(move |_, _, _, _| {
+        click.connect_pressed(move |_, _, x, y| {
             if let (Some(ui), Some(screen)) = (ui.upgrade(), weak.upgrade()) {
+                // A click anywhere else takes the question away.
+                let inside = screen
+                    .window
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|at| at == screen.question || at.is_ancestor(&screen.question));
+                if !inside {
+                    screen.stop_asking();
+                }
                 ui.input();
                 ui.show_prompt(&screen);
             }
@@ -338,7 +473,15 @@ impl Ui {
         }
     }
 
+    /// Takes any question about suspending away.
+    pub fn stop_asking(&self) {
+        for screen in self.screens.borrow().iter() {
+            screen.stop_asking();
+        }
+    }
+
     fn hide_prompt(&self) {
+        self.stop_asking();
         for screen in self.screens.borrow().iter() {
             screen.prompt.set_opacity(0.0);
         }
@@ -505,5 +648,43 @@ impl Ui {
                     "Battery {percent}%"
                 ))]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: gdk::ModifierType = gdk::ModifierType::empty();
+
+    #[test]
+    fn escape_cancels_and_typing_goes_to_the_entry() {
+        assert_eq!(while_asking(gdk::Key::Escape, NONE), WhileAsking::Cancel);
+        assert_eq!(while_asking(gdk::Key::a, NONE), WhileAsking::Typing('a'));
+        assert_eq!(
+            while_asking(gdk::Key::_7, gdk::ModifierType::SHIFT_MASK),
+            WhileAsking::Typing('7')
+        );
+        for key in [
+            gdk::Key::Return,
+            gdk::Key::KP_Enter,
+            gdk::Key::space,
+            gdk::Key::Tab,
+            gdk::Key::Shift_L,
+        ] {
+            assert_eq!(while_asking(key, NONE), WhileAsking::Button, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn suspending_takes_the_button_and_then_the_question() {
+        let start = Instant::now();
+        let mut menu = PowerMenu::Open;
+        assert_eq!(menu.choose(Sleep, start), None);
+        // A second Enter right after the one that asked.
+        assert_eq!(menu.confirm(start), None);
+        let later = start + halfling_screen::power::ARMING;
+        assert_eq!(menu.confirm(later), Some(Sleep));
+        assert_eq!(menu.confirm(later), None);
     }
 }

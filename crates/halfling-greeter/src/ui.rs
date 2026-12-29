@@ -14,7 +14,7 @@ use halfling_greeter::accounts::{Account, usable_name};
 use halfling_greeter::machine::View;
 use halfling_greeter::sessions::Session;
 use halfling_screen::power::{Confirmable, PowerMenu};
-use halfling_screen::{Clock, IndicatorRow, seal, take_secret};
+use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, take_secret};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)] // "Power Off" is what it is called.
@@ -84,10 +84,7 @@ struct PowerSection {
     button: gtk::MenuButton,
     menu: gtk::Box,
     rows: Vec<(Power, gtk::Button)>,
-    confirmation: gtk::Box,
-    question: gtk::Label,
-    confirm: gtk::Button,
-    cancel: gtk::Button,
+    confirmation: Confirmation,
     state: Cell<PowerMenu<Power>>,
 }
 
@@ -146,23 +143,12 @@ fn power_section() -> PowerSection {
             (power, row)
         })
         .collect();
-    let confirmation = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let question = gtk::Label::new(None);
-    question.add_css_class("heading");
-    confirmation.append(&question);
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    buttons.set_homogeneous(true);
-    let cancel = gtk::Button::with_label("Cancel");
-    let confirm = gtk::Button::new();
-    confirm.add_css_class("destructive-action");
-    buttons.append(&cancel);
-    buttons.append(&confirm);
-    confirmation.append(&buttons);
-    confirmation.set_visible(false);
+    let confirmation = Confirmation::new();
+    confirmation.root.set_visible(false);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&menu);
-    content.append(&confirmation);
+    content.append(&confirmation.root);
     let popover = gtk::Popover::new();
     popover.set_child(Some(&content));
     button.set_popover(Some(&popover));
@@ -171,9 +157,6 @@ fn power_section() -> PowerSection {
         menu,
         rows,
         confirmation,
-        question,
-        confirm,
-        cancel,
         state: Cell::default(),
     }
 }
@@ -482,13 +465,13 @@ impl Ui {
                     }
                     // The safe answer is the one Enter gives.
                     None => {
-                        ui.power.cancel.grab_focus();
+                        ui.power.confirmation.cancel.grab_focus();
                     }
                 }
             });
         }
         let ui = Rc::downgrade(self);
-        self.power.cancel.connect_clicked(move |_| {
+        self.power.confirmation.cancel.connect_clicked(move |_| {
             let Some(ui) = ui.upgrade() else { return };
             let asked = ui.change_power(PowerMenu::cancel);
             if let Some((_, row)) = ui.power.rows.iter().find(|(p, _)| Some(*p) == asked) {
@@ -496,7 +479,7 @@ impl Ui {
             }
         });
         let ui = Rc::downgrade(self);
-        self.power.confirm.connect_clicked(move |_| {
+        self.power.confirmation.confirm.connect_clicked(move |_| {
             let Some(ui) = ui.upgrade() else { return };
             if let Some(power) = ui.change_power(|menu| menu.confirm(Instant::now())) {
                 ui.power.button.popdown();
@@ -528,13 +511,12 @@ impl Ui {
         self.power.state.set(state);
         match state {
             PowerMenu::Confirming(power, _) => {
-                self.power.question.set_label(power.question());
-                self.power.confirm.set_label(power.name());
+                self.power.confirmation.ask(power.question(), power.name());
                 self.power.menu.set_visible(false);
-                self.power.confirmation.set_visible(true);
+                self.power.confirmation.root.set_visible(true);
             }
             PowerMenu::Open | PowerMenu::Closed => {
-                self.power.confirmation.set_visible(false);
+                self.power.confirmation.root.set_visible(false);
                 self.power.menu.set_visible(true);
             }
         }

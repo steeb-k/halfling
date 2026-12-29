@@ -102,6 +102,8 @@ impl Locker {
             Msg::Input(Input::TooLong) => self.step(Event::TooLong),
             Msg::Input(Input::Suspend) => self.suspend(),
             Msg::Sleep(true) => {
+                // Not to be found still asking after the wake.
+                self.ui.stop_asking();
                 self.step(Event::Suspending);
                 // The helpers have been stopped: let it sleep.
                 self.sleep.replace(None);
