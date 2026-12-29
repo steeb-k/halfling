@@ -159,6 +159,10 @@ impl ItemButton {
 
         let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         frame.set_halign(gtk::Align::Center);
+        // Said outright, or a menu with a section title, which expands, would
+        // make the frame expand too and move the button while it is open.
+        frame.set_hexpand(false);
+        frame.set_vexpand(false);
         frame.append(&button);
 
         let parts = Rc::new(Parts {
