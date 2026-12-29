@@ -1,0 +1,6 @@
+#%PAM-1.0
+# Face unlock for halfling's lock screen, with Gaze (AUR: gaze-bin). Install as
+# /etc/pam.d/halfling-lock-face. Do not add Gaze's simultaneous or retry
+# options: halfling runs the factors side by side itself.
+auth [success=done default=die] pam_gaze.so
+auth required pam_deny.so

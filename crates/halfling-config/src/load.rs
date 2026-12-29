@@ -346,7 +346,13 @@ mod tests {
             defaults.bar.end,
             [Module::Tray, Module::Notifications, Module::Status]
         );
-        assert_eq!(defaults.session.lock_command, "swaylock -f -c 1b1a22");
+        assert_eq!(defaults.session.lock_command, "halfling-lock");
+        assert_eq!(
+            (defaults.idle.lock_after, defaults.idle.display_off_after),
+            (0, 0)
+        );
+        assert!(defaults.idle.lock_before_sleep);
+        assert_eq!(defaults.lock.fingerprint_max_attempts, 5);
 
         let loaded = layers(&[
             "[audio]\nmax = 150\n[osd]\nenabled = false",

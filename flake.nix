@@ -80,6 +80,7 @@
             ibm-plex
             json-glib
             libadwaita
+            linux-pam
             networkmanager
           ])
           ++ (with astalPkgs; [

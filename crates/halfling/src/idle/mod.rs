@@ -1,0 +1,196 @@
+//! What happens when nobody is at the machine. [`Policy`] is the rules, plain
+//! Rust; [`wayland`] asks niri to say when the input has stopped, which also
+//! takes idle inhibitors (video players) into account.
+
+pub mod wayland;
+
+use halfling_config::Idle;
+
+/// One thing waited for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Lock,
+    DisplayOff,
+    /// The shorter wait that counts while the screen is locked.
+    LockedDisplayOff,
+    Suspend,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Do {
+    Lock,
+    DisplaysOff,
+    /// Turn them on again, and tell the lock screen.
+    DisplaysOn,
+    Suspend,
+}
+
+/// The waits the config asks for, in seconds.
+pub fn plan(idle: &Idle) -> Vec<(Kind, u32)> {
+    let locked_off = match (idle.display_off_after, idle.locked_display_off_after) {
+        (0, _) | (_, 0) => 0,
+        (off, locked) => off.min(locked),
+    };
+    [
+        (Kind::Lock, idle.lock_after),
+        (Kind::DisplayOff, idle.display_off_after),
+        (Kind::LockedDisplayOff, locked_off),
+        (Kind::Suspend, idle.suspend_after),
+    ]
+    .into_iter()
+    .filter(|&(_, seconds)| seconds > 0)
+    .collect()
+}
+
+#[derive(Debug, Default)]
+pub struct Policy {
+    keep_awake: bool,
+    /// The locked wait is over, whether or not the screen is locked yet.
+    locked_wait_over: bool,
+    displays_off: bool,
+}
+
+impl Policy {
+    pub fn keep_awake(&self) -> bool {
+        self.keep_awake
+    }
+
+    fn off(&mut self) -> Vec<Do> {
+        if std::mem::replace(&mut self.displays_off, true) {
+            Vec::new()
+        } else {
+            vec![Do::DisplaysOff]
+        }
+    }
+
+    /// No input for the time of `kind`.
+    pub fn idled(&mut self, kind: Kind, locked: bool) -> Vec<Do> {
+        if self.keep_awake {
+            return Vec::new();
+        }
+        match kind {
+            Kind::Lock if !locked => vec![Do::Lock],
+            Kind::Lock => Vec::new(),
+            Kind::DisplayOff => self.off(),
+            Kind::LockedDisplayOff => {
+                self.locked_wait_over = true;
+                if locked { self.off() } else { Vec::new() }
+            }
+            Kind::Suspend => vec![Do::Suspend],
+        }
+    }
+
+    /// Somebody is there.
+    pub fn resumed(&mut self) -> Vec<Do> {
+        self.locked_wait_over = false;
+        if std::mem::take(&mut self.displays_off) {
+            vec![Do::DisplaysOn]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The screen was locked, by hand or otherwise.
+    pub fn locked(&mut self) -> Vec<Do> {
+        if self.locked_wait_over && !self.keep_awake {
+            self.off()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The waits start over, as after a change of the config or a sleep.
+    pub fn restart(&mut self) -> Vec<Do> {
+        self.resumed()
+    }
+
+    pub fn set_keep_awake(&mut self, on: bool) -> Vec<Do> {
+        self.keep_awake = on;
+        self.restart()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idle(lock: u32, off: u32, suspend: u32) -> Idle {
+        Idle {
+            lock_after: lock,
+            display_off_after: off,
+            suspend_after: suspend,
+            ..Idle::default()
+        }
+    }
+
+    #[test]
+    fn the_defaults_wait_for_nothing() {
+        assert!(plan(&Idle::default()).is_empty());
+    }
+
+    #[test]
+    fn the_locked_wait_is_the_shorter_one_and_only_with_display_off() {
+        assert_eq!(plan(&idle(20, 0, 0)), [(Kind::Lock, 20)]);
+        assert_eq!(
+            plan(&idle(0, 300, 900)),
+            [
+                (Kind::DisplayOff, 300),
+                (Kind::LockedDisplayOff, 30),
+                (Kind::Suspend, 900)
+            ]
+        );
+        assert_eq!(
+            plan(&idle(0, 10, 0)),
+            [(Kind::DisplayOff, 10), (Kind::LockedDisplayOff, 10)]
+        );
+    }
+
+    #[test]
+    fn displays_go_off_once_and_come_back_with_input() {
+        let mut policy = Policy::default();
+        assert_eq!(policy.idled(Kind::DisplayOff, false), [Do::DisplaysOff]);
+        assert!(policy.idled(Kind::DisplayOff, false).is_empty());
+        assert_eq!(policy.resumed(), [Do::DisplaysOn]);
+        assert!(policy.resumed().is_empty());
+    }
+
+    #[test]
+    fn the_locked_wait_counts_only_while_locked() {
+        let mut policy = Policy::default();
+        assert!(policy.idled(Kind::LockedDisplayOff, false).is_empty());
+        // Locked after it ran out, as by the idle lock itself.
+        assert_eq!(policy.locked(), [Do::DisplaysOff]);
+        assert_eq!(policy.resumed(), [Do::DisplaysOn]);
+        assert!(policy.locked().is_empty());
+        assert_eq!(
+            policy.idled(Kind::LockedDisplayOff, true),
+            [Do::DisplaysOff]
+        );
+    }
+
+    #[test]
+    fn locking_and_suspending() {
+        let mut policy = Policy::default();
+        assert_eq!(policy.idled(Kind::Lock, false), [Do::Lock]);
+        assert!(policy.idled(Kind::Lock, true).is_empty());
+        assert_eq!(policy.idled(Kind::Suspend, true), [Do::Suspend]);
+    }
+
+    #[test]
+    fn keep_awake_holds_everything_off() {
+        let mut policy = Policy::default();
+        policy.idled(Kind::DisplayOff, false);
+        assert_eq!(policy.set_keep_awake(true), [Do::DisplaysOn]);
+        for kind in [
+            Kind::Lock,
+            Kind::DisplayOff,
+            Kind::LockedDisplayOff,
+            Kind::Suspend,
+        ] {
+            assert!(policy.idled(kind, false).is_empty(), "{kind:?}");
+        }
+        assert!(policy.locked().is_empty());
+        assert!(policy.set_keep_awake(false).is_empty());
+        assert_eq!(policy.idled(Kind::Lock, false), [Do::Lock]);
+    }
+}

@@ -67,6 +67,10 @@ pub enum Request {
     },
     /// Lock the screen.
     Lock,
+    /// Keep the machine awake, or stop doing so.
+    Idle {
+        action: IdleAction,
+    },
     Brightness {
         action: BrightnessAction,
     },
@@ -103,6 +107,15 @@ pub enum Request {
     Quit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdleAction {
+    /// Nothing happens when idle, until [`IdleAction::Allow`].
+    Inhibit,
+    Allow,
+    Status,
+}
+
 /// A page of the settings application.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -113,16 +126,18 @@ pub enum SettingsPage {
     Bar,
     Notifications,
     Launcher,
+    Idle,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Displays,
         Self::Appearance,
         Self::Bar,
         Self::Notifications,
         Self::Launcher,
+        Self::Idle,
         Self::About,
     ];
 
@@ -134,6 +149,7 @@ impl SettingsPage {
             Self::Bar => "bar",
             Self::Notifications => "notifications",
             Self::Launcher => "launcher",
+            Self::Idle => "idle",
             Self::About => "about",
         }
     }
@@ -209,6 +225,10 @@ pub enum Response {
     },
     Bar {
         visible: bool,
+    },
+    /// Whether halfling is kept from acting on idleness.
+    Idle {
+        inhibited: bool,
     },
     Error {
         message: String,

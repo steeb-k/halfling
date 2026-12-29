@@ -11,8 +11,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use halfling_config::{Loaded, Paths, edit};
 use halfling_ipc::state::{NetworkKind, Status};
 use halfling_ipc::{
-    BarAction, BrightnessAction, ClientError, Page, ProfileAction, QuickSettingsAction, Request,
-    Response, SettingsPage, VolumeAction,
+    BarAction, BrightnessAction, ClientError, IdleAction, Page, ProfileAction, QuickSettingsAction,
+    Request, Response, SettingsPage, VolumeAction,
     apps::{AppEntry, LauncherAction},
     notification::{DndAction, Entry, NotificationAction, Urgency},
 };
@@ -77,6 +77,9 @@ enum Command {
     Apps(AppsCommand),
     /// Lock the screen, with `session.lock_command`.
     Lock,
+    /// Keep the machine from locking, blanking or suspending when idle.
+    #[command(subcommand)]
+    Idle(IdleCommand),
     /// Open the settings application, or raise it; works without the shell.
     Settings { page: Option<SettingsName> },
     /// Show the displays as niri reports them; works without the shell.
@@ -152,6 +155,16 @@ enum NotificationCommand {
 }
 
 #[derive(Subcommand)]
+enum IdleCommand {
+    /// Keep Awake: nothing happens when idle.
+    Inhibit,
+    /// Act on idleness again.
+    Allow,
+    /// Print which it is.
+    Status,
+}
+
+#[derive(Subcommand)]
 enum DndCommand {
     On,
     Off,
@@ -205,6 +218,7 @@ enum SettingsName {
     Bar,
     Notifications,
     Launcher,
+    Idle,
     About,
 }
 
@@ -216,6 +230,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Bar => Self::Bar,
             SettingsName::Notifications => Self::Notifications,
             SettingsName::Launcher => Self::Launcher,
+            SettingsName::Idle => Self::Idle,
             SettingsName::About => Self::About,
         }
     }
@@ -267,6 +282,13 @@ fn main() -> ExitCode {
         },
         Command::Quit => Request::Quit,
         Command::Lock => Request::Lock,
+        Command::Idle(command) => Request::Idle {
+            action: match command {
+                IdleCommand::Inhibit => IdleAction::Inhibit,
+                IdleCommand::Allow => IdleAction::Allow,
+                IdleCommand::Status => IdleAction::Status,
+            },
+        },
         Command::Launcher(command) => Request::Launcher {
             action: match command {
                 LauncherCommand::Toggle => LauncherAction::Toggle,
@@ -421,6 +443,9 @@ fn send(request: &Request, json: bool) -> ExitCode {
                 print!("{}", list(&notifications));
             }
             Response::DoNotDisturb { on } => println!("{}", if on { "on" } else { "off" }),
+            Response::Idle { inhibited } => {
+                println!("{}", if inhibited { "inhibited" } else { "allowed" });
+            }
             Response::Apps { apps } => print!("{}", applications(&apps)),
         }
     }
@@ -639,6 +664,10 @@ mod tests {
     fn the_commands_parse() {
         for line in [
             "halflingctl lock",
+            "halflingctl idle inhibit",
+            "halflingctl idle allow",
+            "halflingctl idle status",
+            "halflingctl settings idle",
             "halflingctl quick-settings toggle",
             "halflingctl quick-settings show --page power",
             "halflingctl quick-settings hide",

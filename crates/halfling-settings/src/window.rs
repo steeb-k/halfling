@@ -13,7 +13,7 @@ use halfling_niri::Niri;
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::bind::Group;
-use crate::pages::{about, appearance, bar, displays, launcher, notifications};
+use crate::pages::{about, appearance, bar, displays, idle, launcher, notifications};
 use crate::store::Store;
 use crate::{APP_ID, shell};
 
@@ -49,6 +49,7 @@ fn title(page: SettingsPage) -> (&'static str, &'static str) {
             ("Notifications", "preferences-system-notifications-symbolic")
         }
         SettingsPage::Launcher => ("Launcher", "view-app-grid-symbolic"),
+        SettingsPage::Idle => ("Idle and Lock", "system-lock-screen-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
     }
 }
@@ -65,6 +66,7 @@ pub struct Window {
     groups: Vec<Rc<Group>>,
     displays: Rc<displays::Displays>,
     about: about::About,
+    factors: idle::Factors,
     page: SettingsPage,
     font: gtk::CssProvider,
     /// The window has been up: showing it again must ask niri to focus it.
@@ -108,8 +110,10 @@ impl SimpleComponent for Window {
         groups.extend(bar_groups);
         let (notifications, notification_groups) = notifications::build(&store, written.clone());
         groups.extend(notification_groups);
-        let (launcher, launcher_groups) = launcher::build(&store, written);
+        let (launcher, launcher_groups) = launcher::build(&store, written.clone());
         groups.extend(launcher_groups);
+        let (idle, idle_groups, factors) = idle::build(&store, written);
+        groups.extend(idle_groups);
         let displays = displays::Displays::new(&store);
         let about = about::About::new(&store);
 
@@ -127,6 +131,7 @@ impl SimpleComponent for Window {
                 SettingsPage::Bar => bar.clone().upcast(),
                 SettingsPage::Notifications => notifications.clone().upcast(),
                 SettingsPage::Launcher => launcher.clone().upcast(),
+                SettingsPage::Idle => idle.clone().upcast(),
                 SettingsPage::About => about.widget.clone().upcast(),
             };
             stack.add_named(&widget, Some(page.name()));
@@ -233,6 +238,7 @@ impl SimpleComponent for Window {
             groups,
             displays,
             about,
+            factors,
             page: SettingsPage::default(),
             font,
             shown: Cell::default(),
@@ -312,6 +318,7 @@ impl Window {
         match self.page {
             SettingsPage::Displays => self.displays.fetch(),
             SettingsPage::About => self.about.refresh(),
+            SettingsPage::Idle => self.factors.refresh(),
             SettingsPage::Appearance
             | SettingsPage::Bar
             | SettingsPage::Notifications

@@ -1,0 +1,6 @@
+#%PAM-1.0
+# Fingerprint unlock for halfling's lock screen (package: fprintd). Install as
+# /etc/pam.d/halfling-lock-fingerprint. halfling counts the attempts, so each
+# run gets one. Do not add other modules.
+auth [success=done default=die] pam_fprintd.so max-tries=1 timeout=300
+auth required pam_deny.so

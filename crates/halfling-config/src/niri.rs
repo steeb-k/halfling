@@ -621,7 +621,7 @@ fn binds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, 
     Ok(binds)
 }
 
-/// The built-in bind set. Terminal and lock are stand-ins
+/// The built-in bind set. The terminal is a stand-in
 /// until halfling has its own.
 fn default_binds() -> BTreeMap<String, Bind> {
     let mut binds = BTreeMap::new();

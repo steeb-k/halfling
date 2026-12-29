@@ -1,4 +1,4 @@
-# The halfling shell, its settings application and halflingctl.
+# The halfling shell, its lock screen, its settings application and halflingctl.
 {
   lib,
   rustPlatform,
@@ -8,6 +8,7 @@
   gtk4,
   gtk4-layer-shell,
   libadwaita,
+  linux-pam,
   gsettings-desktop-schemas,
   networkmanager,
   niri,
@@ -40,6 +41,7 @@ rustPlatform.buildRustPackage {
     gtk4
     gtk4-layer-shell
     libadwaita
+    linux-pam
     astalPkgs.io
     astalPkgs.astal4
     astalPkgs.battery
@@ -56,12 +58,13 @@ rustPlatform.buildRustPackage {
   # The tests check the generated config with the real niri.
   nativeCheckInputs = [ niri ];
 
-  # The shell and the settings application are the GTK programs. halflingctl
+  # The shell, the lock screen and the settings application are the GTK programs. halflingctl
   # stays an unwrapped binary so that it starts instantly from a keybind.
   dontWrapGApps = true;
   postFixup = ''
     wrapGApp $out/bin/halfling
     wrapGApp $out/bin/halfling-settings
+    wrapGApp $out/bin/halfling-lock
   '';
 
   postInstall = ''

@@ -47,6 +47,7 @@ pub enum PanelMsg {
     CycleProfile,
     DarkStyle,
     DoNotDisturb(bool),
+    KeepAwake(bool),
     Session(SessionAction),
     /// Open the settings application.
     Settings,
@@ -64,6 +65,7 @@ const BLUETOOTH: usize = 2;
 const POWER_MODE: usize = 3;
 const DARK: usize = 4;
 const DND: usize = 5;
+const KEEP_AWAKE: usize = 6;
 
 pub struct QuickSettings {
     window: astal4::Window,
@@ -77,10 +79,10 @@ pub struct QuickSettings {
     volume: SliderRow,
     brightness: SliderRow,
     grid: gtk::Grid,
-    pills: Rc<[PillButton; 6]>,
+    pills: Rc<[PillButton; 7]>,
     /// Which switches the grid holds now.
-    placed: Cell<[bool; 6]>,
-    shown: RefCell<[bool; 6]>,
+    placed: Cell<[bool; 7]>,
+    shown: RefCell<[bool; 7]>,
     /// Whether the window has had the keyboard since it was shown.
     had_focus: Rc<Cell<bool>>,
     audio: audio::State,
@@ -173,11 +175,12 @@ impl QuickSettings {
         grid.set_column_homogeneous(true);
         grid.set_row_spacing(8);
         grid.set_column_spacing(8);
-        let pills: Rc<[PillButton; 6]> = Rc::new([
+        let pills: Rc<[PillButton; 7]> = Rc::new([
             PillButton::toggle(),
             PillButton::fixed(),
             PillButton::toggle(),
             PillButton::button(),
+            PillButton::toggle(),
             PillButton::toggle(),
             PillButton::toggle(),
         ]);
@@ -186,6 +189,7 @@ impl QuickSettings {
         pills[POWER_MODE].on_click(shell, PanelMsg::CycleProfile);
         pills[DARK].on_click(shell, PanelMsg::DarkStyle);
         pills[DND].on_toggle(shell, PanelMsg::DoNotDisturb);
+        pills[KEEP_AWAKE].on_toggle(shell, PanelMsg::KeepAwake);
         content.append(&grid);
         let message = gtk::Label::new(None);
         message.add_css_class("error");
@@ -282,6 +286,10 @@ impl QuickSettings {
         self.brightness_min = config.brightness.min;
         self.show_volume();
         self.show_brightness();
+    }
+
+    pub fn show_keep_awake(&self, on: bool) {
+        self.set_pill(KEEP_AWAKE, Some(model::keep_awake(on)));
     }
 
     /// Also puts the switch right after a click that changed nothing.

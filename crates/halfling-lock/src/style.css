@@ -1,0 +1,19 @@
+/* Sizes and motion only: the colors are libadwaita's. */
+.halfling-lock-time {
+    font-size: 96px;
+    font-weight: 300;
+    font-feature-settings: "tnum";
+}
+
+@keyframes halfling-shake {
+    0% { transform: translateX(0); }
+    20% { transform: translateX(-10px); }
+    40% { transform: translateX(10px); }
+    60% { transform: translateX(-6px); }
+    80% { transform: translateX(6px); }
+    100% { transform: translateX(0); }
+}
+
+.shake {
+    animation: halfling-shake 400ms ease-in-out;
+}

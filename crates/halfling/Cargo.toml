@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 halfling-config.workspace = true
 halfling-ipc.workspace = true
+halfling-lockinfo.workspace = true
 halfling-niri.workspace = true
 halfling-services.workspace = true
 adw.workspace = true
@@ -16,6 +17,8 @@ astal-tray.workspace = true
 astal4.workspace = true
 chrono.workspace = true
 env_logger.workspace = true
+gio.workspace = true
+glib.workspace = true
 gtk = { workspace = true, features = ["v4_14"] }
 libc.workspace = true
 log.workspace = true
@@ -23,3 +26,5 @@ notify.workspace = true
 relm4.workspace = true
 rustix.workspace = true
 serde_json.workspace = true
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }

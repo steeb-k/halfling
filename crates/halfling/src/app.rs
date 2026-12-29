@@ -5,6 +5,7 @@ mod displays;
 mod launcher;
 
 use std::cell::RefCell;
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -17,8 +18,8 @@ use halfling_config::edit;
 use halfling_config::{ColorScheme, Config, Loaded, Module, Paths, niri::Niri as NiriConfig};
 use halfling_ipc::display::Display;
 use halfling_ipc::{
-    BarAction, BrightnessAction, Page, ProfileAction, QuickSettingsAction, Request, Response,
-    SettingsPage, VolumeAction,
+    BarAction, BrightnessAction, IdleAction, Page, ProfileAction, QuickSettingsAction, Request,
+    Response, SettingsPage, VolumeAction,
     notification::{DndAction, NotificationAction},
 };
 use halfling_niri::{Niri, Outcome, OutputState, Snapshot, Verdict};
@@ -29,6 +30,7 @@ use relm4::{SimpleComponent, adw};
 
 use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator, tray};
 use crate::display_change::Pending;
+use crate::idle;
 use crate::launcher::{Launcher, LauncherMsg};
 use crate::notifications::{NotificationCenter, NotificationMsg, Popups};
 use crate::osd::{self, Osd};
@@ -36,11 +38,16 @@ use crate::panels::{self, Panel};
 use crate::quick_settings::{PanelMsg, QuickSettings, StatusClick};
 use crate::server::Server;
 use crate::session::{self, RealSystem, SessionAction};
+use crate::session_lock::{BEFORE_SLEEP, SessionLock};
 use crate::style::Styles;
 use crate::watch;
 
 /// The settings application's program.
 const SETTINGS: &str = "halfling-settings";
+
+const LOCKED: &str = "the session is locked";
+/// How often a lock that sleep waits for is looked for.
+const SLEEP_LOOK: Duration = Duration::from_millis(50);
 
 /// How long after starting a volume key waits for PipeWire rather than fail.
 const STARTUP_GRACE: Duration = Duration::from_secs(3);
@@ -98,6 +105,20 @@ pub enum Msg {
     /// A request from the control socket, the connection it came over, and
     /// where to send the answer.
     Ipc(Request, u64, mpsc::Sender<Response>),
+    /// A second has passed: look at the lock.
+    LockCheck,
+    /// The system bus is there.
+    SystemBus(gio::DBusConnection),
+    /// logind asks for the session to be locked.
+    LogindLock,
+    /// The machine is about to sleep, or has woken.
+    Sleep(bool),
+    /// logind will now wait for us before sleeping.
+    SleepInhibitor(OwnedFd),
+    /// Is the lock screen up yet, so that the machine may sleep?
+    LookBeforeSleep,
+    /// The input has stopped or come back.
+    Idle(idle::wayland::Notice),
     /// A connection that asked for a display change closed.
     Disconnected(u64),
     /// What niri showed before display change `.0`.
@@ -151,6 +172,7 @@ pub struct Shell {
     usage: Rc<RefCell<Usage>>,
     environment: Environment,
     system: RealSystem,
+    session_lock: SessionLock,
     started: Instant,
     _subscriptions: [Subscription; 7],
 }
@@ -239,6 +261,7 @@ impl SimpleComponent for Shell {
             apps: None,
             usage,
             environment,
+            session_lock: SessionLock::new(&input),
             system: RealSystem {
                 niri: niri.clone(),
                 state: paths.state.clone(),
@@ -248,6 +271,8 @@ impl SimpleComponent for Shell {
             paths,
         };
         model.sync_niri(&initial, true);
+        model.configure_idle();
+        model.check_lock();
         model.apply_appearance();
         model.panel.configure(&model.config);
         model.configure_notifications();
@@ -372,6 +397,16 @@ impl SimpleComponent for Shell {
             Msg::DisplaysRead(id, displays) => self.displays_read(id, displays),
             Msg::DisplaysChecked(id, verdict) => self.displays_checked(id, verdict),
             Msg::DisplayCountdown(id) => self.countdown(id),
+            Msg::LockCheck => self.check_lock(),
+            Msg::SystemBus(bus) => self.session_lock.connected(bus, &self.input),
+            Msg::LogindLock => self.lock(),
+            Msg::Sleep(sleeping) => self.sleep(sleeping),
+            Msg::SleepInhibitor(fd) => self.session_lock.inhibited(fd),
+            Msg::LookBeforeSleep => self.look_before_sleep(),
+            Msg::Idle(notice) => {
+                let todo = self.session_lock.notice(notice);
+                self.idle_asked(todo);
+            }
             Msg::Quit => {
                 self.revert_before_quitting();
                 self.server = None;
@@ -424,6 +459,18 @@ impl Shell {
                 Response::Ok
             })),
             Request::PowerProfile { action } => answer(self.power_profile(action)),
+            Request::QuickSettings { .. }
+            | Request::Notifications {
+                action: NotificationAction::Toggle | NotificationAction::Show,
+            }
+            | Request::Launcher { .. }
+            | Request::Settings { .. }
+                if self.session_lock.is_locked() =>
+            {
+                Response::Error {
+                    message: LOCKED.into(),
+                }
+            }
             Request::QuickSettings { action } => {
                 match action {
                     QuickSettingsAction::Toggle if self.panel.visible() => self.panel.hide(),
@@ -455,6 +502,16 @@ impl Shell {
             Request::Lock => {
                 self.session(SessionAction::Lock);
                 Response::Ok
+            }
+            Request::Idle { action } => {
+                match action {
+                    IdleAction::Inhibit => self.set_keep_awake(true),
+                    IdleAction::Allow => self.set_keep_awake(false),
+                    IdleAction::Status => {}
+                }
+                Response::Idle {
+                    inhibited: self.session_lock.policy.keep_awake(),
+                }
             }
             Request::Settings { page } => {
                 self.panel.hide();
@@ -510,6 +567,94 @@ impl Shell {
         session::perform(&self.system, action, &self.config.session.lock_command);
     }
 
+    fn lock(&mut self) {
+        self.session(SessionAction::Lock);
+    }
+
+    /// Takes note of who is locking the session, and starts a locker again for
+    /// a session that lost its own.
+    fn check_lock(&mut self) {
+        let (start, changed) = self.session_lock.check();
+        if start {
+            log::warn!("the session is locked and the lock screen is gone; starting it again");
+            session::start_locker_again(&self.config.session.lock_command);
+        }
+        if changed {
+            if self.session_lock.locked {
+                self.panel.hide();
+                self.center.hide();
+                self.launcher.hide();
+                let todo = self.session_lock.policy.locked();
+                self.idle_asked(todo);
+            }
+            self.sync_panels();
+            self.notifications_changed();
+        }
+    }
+
+    fn configure_idle(&mut self) {
+        let todo = self.session_lock.configure(&self.config.idle);
+        self.idle_asked(todo);
+        self.session_lock.hold_sleep(&self.input);
+    }
+
+    fn set_keep_awake(&mut self, on: bool) {
+        let todo = self.session_lock.set_keep_awake(on);
+        self.idle_asked(todo);
+        self.panel.show_keep_awake(on);
+    }
+
+    fn idle_asked(&mut self, todo: Vec<idle::Do>) {
+        for task in todo {
+            match task {
+                idle::Do::Lock => self.lock(),
+                idle::Do::DisplaysOff => self.niri.power_off_displays(),
+                idle::Do::DisplaysOn => {
+                    self.niri.power_on_displays();
+                    self.session_lock.tell_locker_woke();
+                }
+                idle::Do::Suspend => self.session(SessionAction::Suspend),
+            }
+        }
+    }
+
+    /// With `lock_before_sleep`, sleep waits until the lock screen is up.
+    fn sleep(&mut self, sleeping: bool) {
+        if !sleeping {
+            self.session_lock.release_sleep();
+            let todo = self.session_lock.restart_waits();
+            self.idle_asked(todo);
+            self.session_lock.hold_sleep(&self.input);
+            return;
+        }
+        if !self.session_lock.lock_before_sleep() {
+            return;
+        }
+        if !self.session_lock.is_locked() {
+            self.lock();
+        }
+        self.session_lock.sleeping = Some(Instant::now());
+        self.look_before_sleep();
+    }
+
+    fn look_before_sleep(&mut self) {
+        let Some(since) = self.session_lock.sleeping else {
+            return;
+        };
+        let shown = self.session_lock.shown();
+        if shown || since.elapsed() >= BEFORE_SLEEP {
+            if !shown {
+                log::warn!("sleeping without having seen the lock screen come up");
+            }
+            self.session_lock.release_sleep();
+            return;
+        }
+        let input = self.input.clone();
+        glib::timeout_add_local_once(SLEEP_LOOK, move || {
+            let _ = input.send(Msg::LookBeforeSleep);
+        });
+    }
+
     /// Carries out what a control in the panel asked for.
     fn panel_asked(&mut self, message: PanelMsg) {
         let services = &self.services;
@@ -543,6 +688,10 @@ impl Shell {
             }
             PanelMsg::DoNotDisturb(on) => {
                 services.notifications.set_do_not_disturb(on);
+                Ok(())
+            }
+            PanelMsg::KeepAwake(on) => {
+                self.set_keep_awake(on);
                 Ok(())
             }
             PanelMsg::Session(action) => {
@@ -585,11 +734,17 @@ impl Shell {
 
     /// Opens quick settings; the list is in the same corner and gives way.
     fn show_panel(&mut self, power: bool) {
+        if self.session_lock.is_locked() {
+            return;
+        }
         self.close_others(Panel::QuickSettings);
         self.panel.show(power);
     }
 
     fn show_center(&mut self) {
+        if self.session_lock.is_locked() {
+            return;
+        }
         self.close_others(Panel::Notifications);
         self.center.show(&self.services.notifications.state());
     }
@@ -616,7 +771,7 @@ impl Shell {
     }
 
     /// While a panel is open only critical popups show, clear of it; and what
-    /// is in an open list counts as seen.
+    /// is in an open list counts as seen. While locked there are none at all.
     fn sync_panels(&mut self) {
         let open = self.open_panel();
         self.popups.set_position(panels::popup_position(
@@ -626,7 +781,7 @@ impl Shell {
         ));
         let notifications = &self.services.notifications;
         notifications.set_list_open(self.center.visible());
-        notifications.set_held(open.is_some());
+        notifications.set_held(open.is_some() || self.session_lock.locked);
     }
 
     fn configure_launcher(&self) {
@@ -658,7 +813,13 @@ impl Shell {
 
     fn notifications_changed(&mut self) {
         let state = self.services.notifications.state();
-        self.popups.show(&state.popups);
+        // Behind a lock screen there is nobody to show them to; they are in
+        // the list.
+        if self.session_lock.locked {
+            self.popups.show(&[]);
+        } else {
+            self.popups.show(&state.popups);
+        }
         self.center.update(&state);
         let update = self.notification_indicator();
         self.panel.update(&update);
@@ -752,6 +913,8 @@ impl Shell {
             self.panel.update(&update);
         }
         self.panel.show_dark_style();
+        self.panel
+            .show_keep_awake(self.session_lock.policy.keep_awake());
     }
 
     /// Becomes the tray host if the bar is to have a tray.
@@ -979,6 +1142,7 @@ impl Shell {
             self.panel.configure(&self.config);
             self.configure_notifications();
             self.configure_launcher();
+            self.configure_idle();
             self.sync_tray();
             if old.bar != self.config.bar {
                 if old.bar.enabled != self.config.bar.enabled {

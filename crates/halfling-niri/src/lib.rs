@@ -98,6 +98,17 @@ impl Niri {
         self.socket.is_some()
     }
 
+    /// Turns every display off, until input or [`Self::power_on_displays`].
+    /// Does not block.
+    pub fn power_off_displays(&self) {
+        watch::send_action(self.socket.clone(), niri_ipc::Action::PowerOffMonitors {});
+    }
+
+    /// Does not block.
+    pub fn power_on_displays(&self) {
+        watch::send_action(self.socket.clone(), niri_ipc::Action::PowerOnMonitors {});
+    }
+
     /// Every connected output, by connector name. Blocks: not for a main loop.
     pub fn displays(&self) -> io::Result<Vec<Display>> {
         match self.ask(niri_ipc::Request::Outputs)? {

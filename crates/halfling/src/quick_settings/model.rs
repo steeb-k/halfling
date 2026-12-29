@@ -122,6 +122,15 @@ pub fn dark_style(dark: bool) -> Pill {
     }
 }
 
+pub fn keep_awake(on: bool) -> Pill {
+    Pill {
+        icon: "view-reveal-symbolic".into(),
+        title: "Keep Awake",
+        subtitle: if on { "On" } else { "Off" }.into(),
+        on,
+    }
+}
+
 pub fn do_not_disturb(on: bool) -> Pill {
     Pill {
         icon: "notifications-disabled-symbolic".into(),

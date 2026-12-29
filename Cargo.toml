@@ -4,6 +4,8 @@ members = [
     "crates/halfling",
     "crates/halfling-config",
     "crates/halfling-ipc",
+    "crates/halfling-lock",
+    "crates/halfling-lockinfo",
     "crates/halfling-niri",
     "crates/halfling-services",
     "crates/halfling-settings",
@@ -19,6 +21,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 halfling-config = { path = "crates/halfling-config" }
 halfling-ipc = { path = "crates/halfling-ipc" }
+halfling-lockinfo = { path = "crates/halfling-lockinfo" }
 halfling-niri = { path = "crates/halfling-niri" }
 halfling-services = { path = "crates/halfling-services" }
 

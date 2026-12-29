@@ -23,6 +23,8 @@ pub struct Config {
     pub brightness: Brightness,
     pub osd: Osd,
     pub session: Session,
+    pub lock: Lock,
+    pub idle: Idle,
     pub notifications: Notifications,
     pub launcher: Launcher,
     pub niri: Niri,
@@ -200,8 +202,62 @@ pub struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            // A stand-in until halfling has a lock screen.
-            lock_command: "swaylock -f -c 1b1a22".into(),
+            lock_command: "halfling-lock".into(),
+        }
+    }
+}
+
+/// How often the lock screen lets a biometric factor fail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lock {
+    /// Fingerprints in a row that do not match before the reader is left
+    /// alone.
+    #[serde(deserialize_with = "attempts")]
+    pub fingerprint_max_attempts: u32,
+    /// Faces not recognized before the camera is left alone until the screen
+    /// wakes again.
+    #[serde(deserialize_with = "attempts")]
+    pub face_max_attempts: u32,
+}
+
+impl Default for Lock {
+    fn default() -> Self {
+        Self {
+            fingerprint_max_attempts: 5,
+            face_max_attempts: 2,
+        }
+    }
+}
+
+/// What happens when nobody is at the machine. Times are in seconds since the
+/// last input; 0 means never.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Idle {
+    #[serde(deserialize_with = "idle_time")]
+    pub lock_after: u32,
+    #[serde(deserialize_with = "idle_time")]
+    pub display_off_after: u32,
+    #[serde(deserialize_with = "idle_time")]
+    pub suspend_after: u32,
+    /// The screen is locked before the machine suspends.
+    pub lock_before_sleep: bool,
+    /// Turns the displays off sooner while the screen is locked. Applies only
+    /// when `display_off_after` is set; 0 uses that alone.
+    #[serde(deserialize_with = "idle_time")]
+    pub locked_display_off_after: u32,
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        Self {
+            // Off for now. To turn them on by default, set the times here.
+            lock_after: 0,
+            display_off_after: 0,
+            suspend_after: 0,
+            lock_before_sleep: true,
+            locked_display_off_after: 30,
         }
     }
 }
@@ -284,6 +340,14 @@ fn max_visible<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Err
 
 fn history_max<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     number_in(deserializer, "history size", 0..=500)
+}
+
+fn attempts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "number of attempts", 1..=10)
+}
+
+fn idle_time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "idle time", 0..=86400)
 }
 
 fn command_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {

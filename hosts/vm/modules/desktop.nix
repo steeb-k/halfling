@@ -35,7 +35,8 @@ in
     };
   };
   security.pam.services.greetd.enableGnomeKeyring = true;
-  security.pam.services.swaylock = { };
+  # programs.niri declares this for the lock screen halfling replaces.
+  security.pam.services.swaylock.enable = false;
 
   programs.halfling = {
     enable = true;
@@ -86,7 +87,6 @@ in
     kitty
     libnotify
     nautilus
-    swaylock
     wdisplays
     wl-clipboard
     xwayland-satellite

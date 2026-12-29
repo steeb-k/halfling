@@ -378,7 +378,9 @@ mod tests {
             .chain(pages::bar::SETTINGS)
             .chain(pages::bar::CLOCK)
             .chain(pages::notifications::SETTINGS)
-            .chain(pages::launcher::SETTINGS);
+            .chain(pages::launcher::SETTINGS)
+            .chain(pages::idle::SETTINGS)
+            .chain(pages::idle::ATTEMPTS);
         for setting in all {
             let samples: Vec<Scalar> = match setting.kind {
                 Kind::Switch { .. } => vec![Scalar::Bool(false), Scalar::Bool(true)],
