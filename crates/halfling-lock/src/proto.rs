@@ -5,7 +5,7 @@
 
 use std::io::{self, Read, Write};
 
-use crate::secret::{self, Secret};
+use halfling_auth::secret::{self, Secret};
 
 /// Longest message from a PAM module that is passed on.
 const LONGEST_TEXT: usize = 16 * 1024;

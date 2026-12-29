@@ -11,10 +11,13 @@
 
 use std::time::{Duration, Instant};
 
-use crate::messages::{self, Finger};
-use crate::pam;
 use crate::proto::FromHelper;
+use halfling_auth::indicator;
+use halfling_auth::messages::{self, Finger};
+use halfling_auth::pam;
 use halfling_lockinfo::marker::Tries;
+
+pub use halfling_auth::indicator::{Indicator, Look};
 
 /// After a lock the face factor waits for this long without input, so that the
 /// person who locked the screen is not let straight back in.
@@ -109,30 +112,6 @@ pub enum Action {
     ClearEntry,
     Shake(Factor),
     Unlock,
-}
-
-/// What an indicator looks like.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Look {
-    Ready,
-    Busy,
-    Retry,
-    Failed,
-    /// Not trying any more.
-    Stopped,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Indicator {
-    pub look: Look,
-    pub text: String,
-}
-
-fn indicator(look: Look, text: impl Into<String>) -> Indicator {
-    Indicator {
-        look,
-        text: text.into(),
-    }
 }
 
 /// What the password entry and its status line show.
@@ -402,13 +381,13 @@ impl Machine {
             self.finger
                 .note
                 .clone()
-                .unwrap_or_else(|| indicator(Look::Ready, "Touch the fingerprint reader"))
+                .unwrap_or_else(|| Indicator::new(Look::Ready, "Touch the fingerprint reader"))
         });
         let face = (self.face.present == Some(true)).then(|| {
             self.face
                 .note
                 .clone()
-                .unwrap_or_else(|| indicator(Look::Ready, "Face unlock"))
+                .unwrap_or_else(|| Indicator::new(Look::Ready, "Face unlock"))
         });
         View {
             password: PasswordView {
@@ -659,7 +638,7 @@ impl Machine {
 
     fn finger_exhausted(&mut self) {
         self.finger.state = Reader::Exhausted;
-        self.finger.note = Some(indicator(Look::Stopped, "Use your password"));
+        self.finger.note = Some(Indicator::new(Look::Stopped, "Use your password"));
     }
 
     /// One finger that did not match. True if that was the last one.
@@ -672,7 +651,7 @@ impl Machine {
             self.finger_exhausted();
             true
         } else {
-            self.finger.note = Some(indicator(Look::Failed, "Fingerprint not recognized"));
+            self.finger.note = Some(Indicator::new(Look::Failed, "Fingerprint not recognized"));
             false
         }
     }
@@ -686,12 +665,15 @@ impl Machine {
             self.finger.state = Reader::Broken {
                 until: now + FINGER_REST,
             };
-            self.finger.note = Some(indicator(Look::Stopped, "Fingerprint unavailable"));
+            self.finger.note = Some(Indicator::new(Look::Stopped, "Fingerprint unavailable"));
         } else {
             self.finger.state = Reader::Pausing {
                 until: now + Duration::from_secs(1 << (self.finger.failures - 1)),
             };
-            self.finger.note = Some(indicator(Look::Busy, "Waiting for the fingerprint reader"));
+            self.finger.note = Some(Indicator::new(
+                Look::Busy,
+                "Waiting for the fingerprint reader",
+            ));
         }
     }
 
@@ -717,13 +699,13 @@ impl Machine {
         let ran = now.saturating_duration_since(since);
         match message {
             Some(FromHelper::Info(text) | FromHelper::Error(text)) => {
-                match messages::finger(&text) {
-                    Finger::Ready => {
-                        // After a miss the reader is ready again at once;
-                        // leave the verdict up until the next run.
-                        self.finger.note = Some(indicator(Look::Ready, text));
+                let said = messages::finger(&text);
+                match said {
+                    // After a miss the reader is ready again at once; leave
+                    // the verdict up until the next run.
+                    Finger::Ready | Finger::Retry | Finger::Other => {
+                        self.finger.note = indicator::finger(said, &text);
                     }
-                    Finger::Retry => self.finger.note = Some(indicator(Look::Retry, text)),
                     Finger::NoMatch => {
                         missed = true;
                         if self.finger_miss(out) {
@@ -731,7 +713,6 @@ impl Machine {
                         }
                     }
                     Finger::TimedOut => timed_out = true,
-                    Finger::Other => self.finger.note = Some(indicator(Look::Busy, text)),
                 }
                 self.finger.state = Reader::Scanning {
                     run,
@@ -780,7 +761,7 @@ impl Machine {
             confirmation: None,
         };
         self.face.wanted = None;
-        self.face.note = Some(indicator(Look::Busy, "Looking for your face"));
+        self.face.note = Some(Indicator::new(Look::Busy, "Looking for your face"));
         out.push(Action::Start(Factor::Face, run));
         true
     }
@@ -870,7 +851,7 @@ impl Machine {
 
     fn face_exhausted(&mut self) {
         self.face.state = Camera::Spent;
-        self.face.note = Some(indicator(Look::Stopped, "Use your password"));
+        self.face.note = Some(Indicator::new(Look::Stopped, "Use your password"));
     }
 
     fn face_failure(&mut self, now: Instant) {
@@ -882,7 +863,7 @@ impl Machine {
                 after: now + FACE_PAUSE,
             };
         }
-        self.face.note = Some(indicator(Look::Stopped, "Face unlock unavailable"));
+        self.face.note = Some(Indicator::new(Look::Stopped, "Face unlock unavailable"));
     }
 
     fn face_heard(
@@ -909,16 +890,7 @@ impl Machine {
             Some(FromHelper::Info(text) | FromHelper::Error(text)) => {
                 let said = messages::face(&text);
                 heard = Some(said);
-                self.face.note = Some(match said {
-                    Said::Looking => indicator(Look::Busy, "Looking for your face"),
-                    Said::Verified => indicator(Look::Ready, "Face recognized"),
-                    Said::NotRecognized => indicator(Look::Failed, "Face not recognized"),
-                    Said::TooDark => indicator(Look::Retry, "Too dark for face unlock"),
-                    Said::NotDetected => indicator(Look::Retry, "No face detected"),
-                    Said::TimedOut => indicator(Look::Retry, "Face unlock timed out"),
-                    Said::Unavailable => indicator(Look::Stopped, "Face unlock unavailable"),
-                    Said::Other => indicator(Look::Busy, text),
-                });
+                self.face.note = Some(indicator::face(said, &text));
                 self.face.state = Camera::Scanning {
                     run,
                     since,
@@ -930,10 +902,7 @@ impl Machine {
                 confirmation = messages::confirmation(&text);
                 // An unknown question is shown and left unanswered; the
                 // watchdog ends it.
-                self.face.note = Some(match confirmation {
-                    Some(_) => indicator(Look::Ready, "Face recognized. Press Enter to confirm"),
-                    None => indicator(Look::Busy, text),
-                });
+                self.face.note = Some(indicator::face_prompt(&text));
                 self.face.state = Camera::Scanning {
                     run,
                     since,
@@ -953,7 +922,7 @@ impl Machine {
                     self.face.state = Camera::OnActivity {
                         after: now + FACE_PAUSE,
                     };
-                    self.face.note = Some(indicator(Look::Failed, "Face not recognized"));
+                    self.face.note = Some(Indicator::new(Look::Failed, "Face not recognized"));
                 }
             }
             // Gaze could not decide.
@@ -970,13 +939,13 @@ impl Machine {
                     self.face.state = Camera::Spent;
                 }
                 if matches!(heard, None | Some(Said::Looking | Said::Other)) {
-                    self.face.note = Some(indicator(Look::Stopped, "Face unlock unavailable"));
+                    self.face.note = Some(Indicator::new(Look::Stopped, "Face unlock unavailable"));
                 }
             }
             // The module did not apply: not enrolled, or out of scope.
             Some(FromHelper::Result(pam::PERM_DENIED)) => {
                 self.face.state = Camera::Spent;
-                self.face.note = Some(indicator(Look::Stopped, "Face unlock unavailable"));
+                self.face.note = Some(Indicator::new(Look::Stopped, "Face unlock unavailable"));
             }
             Some(FromHelper::Result(_)) | None => self.face_failure(now),
         }
@@ -1017,7 +986,7 @@ impl Machine {
         {
             out.push(Action::Stop(Factor::Face));
             self.face.state = Camera::Spent;
-            self.face.note = Some(indicator(Look::Stopped, "Face unlock timed out"));
+            self.face.note = Some(Indicator::new(Look::Stopped, "Face unlock timed out"));
         }
     }
 }

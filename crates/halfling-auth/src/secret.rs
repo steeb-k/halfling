@@ -8,6 +8,12 @@ pub const LONGEST: usize = 1024;
 /// Never grows, so that no unwiped copy is left behind by a reallocation.
 pub struct Secret(Vec<u8>);
 
+impl Default for Secret {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Secret {
     /// Empty, with room for [`LONGEST`] bytes.
     pub fn new() -> Self {

@@ -6,11 +6,12 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+halfling-auth.workspace = true
 halfling-config.workspace = true
 halfling-lockinfo.workspace = true
 halfling-niri.workspace = true
+halfling-screen.workspace = true
 adw.workspace = true
-chrono.workspace = true
 env_logger.workspace = true
 gio.workspace = true
 glib.workspace = true

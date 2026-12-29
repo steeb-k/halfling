@@ -11,9 +11,10 @@ use std::process::{ChildStdin, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use crate::pam;
 use crate::proto::{self, FromHelper};
-use crate::secret::Secret;
-use crate::{pam, process};
+use halfling_auth::process;
+use halfling_auth::secret::Secret;
 
 /// The first argument of the helper mode.
 pub const MODE: &str = "--pam-helper";
@@ -56,7 +57,7 @@ pub fn run(service: &str, user: &str) -> ExitCode {
         from_locker: &mut *from_locker,
         to_locker: &mut to_locker,
     };
-    let status = pam::authenticate(&service, &user, &mut channel);
+    let status = halfling_auth::pam::authenticate(&service, &user, &mut channel);
     match proto::send(&mut to_locker, &FromHelper::Result(status)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,

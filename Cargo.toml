@@ -2,11 +2,15 @@
 resolver = "2"
 members = [
     "crates/halfling",
+    "crates/halfling-auth",
     "crates/halfling-config",
+    "crates/halfling-greeter",
+    "crates/halfling-greeter-auth",
     "crates/halfling-ipc",
     "crates/halfling-lock",
     "crates/halfling-lockinfo",
     "crates/halfling-niri",
+    "crates/halfling-screen",
     "crates/halfling-services",
     "crates/halfling-settings",
     "crates/halflingctl",
@@ -19,10 +23,12 @@ publish = false
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+halfling-auth = { path = "crates/halfling-auth" }
 halfling-config = { path = "crates/halfling-config" }
 halfling-ipc = { path = "crates/halfling-ipc" }
 halfling-lockinfo = { path = "crates/halfling-lockinfo" }
 halfling-niri = { path = "crates/halfling-niri" }
+halfling-screen = { path = "crates/halfling-screen" }
 halfling-services = { path = "crates/halfling-services" }
 
 adw = { package = "libadwaita", version = "0.9", features = ["gtk_v4_10"] }

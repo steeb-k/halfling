@@ -1,0 +1,90 @@
+//! The config of the niri the login screen runs in: nothing but the screen
+//! itself, with the keyboard and displays of the system's settings so that a
+//! password types as it does in the session and the scale matches.
+
+use halfling_config::{Config, Origin, Origins};
+
+/// niri's side of the login screen, without the program it runs.
+pub const BASE: &str = include_str!("greeter.kdl");
+
+/// The whole config. `program` is the login screen itself; niri quits when it
+/// ends, so that greetd can go on.
+pub fn config(system: &Config, origins: &Origins, program: &str) -> String {
+    let mut niri = system.niri.clone();
+    // Without a layout of the system file's own, niri takes the system's
+    // (localectl), which halfling's compiled "us" would hide.
+    if origins.of(&["niri", "input", "keyboard", "layout"]) == Origin::Default {
+        niri.input.keyboard.layout = String::new();
+    }
+    let mut text = BASE.to_owned();
+    niri.binds.clear();
+    if let Ok(files) = halfling_niri::render(&niri) {
+        for name in ["halfling/input.kdl", "halfling/outputs.kdl"] {
+            if let Some(file) = files.get(name) {
+                text.push('\n');
+                text.push_str(file);
+            }
+        }
+    }
+    text.push_str(&format!(
+        "\nspawn-sh-at-startup {}\n",
+        kdl_string(&format!(
+            "{} ; niri msg action quit --skip-confirmation",
+            shell_word(program)
+        ))
+    ));
+    text
+}
+
+fn shell_word(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+fn kdl_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validate(text: &str) {
+        let dir = std::env::temp_dir().join(format!("halfling-kdl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("greeter-{}.kdl", text.len()));
+        std::fs::write(&path, text).unwrap();
+        // Only reads the file: no compositor is started.
+        let done = std::process::Command::new("niri")
+            .arg("validate")
+            .arg("-c")
+            .arg(&path)
+            .output()
+            .expect("niri, from the dev shell");
+        assert!(
+            done.status.success(),
+            "{}\n{text}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn niri_accepts_it_with_the_compiled_defaults() {
+        let text = config(&Config::default(), &Origins::default(), "/x/bin/it's");
+        assert!(!text.contains("layout \"us\""), "{text}");
+        assert!(text.contains("numlock"));
+        validate(&text);
+        validate(BASE);
+    }
+
+    #[test]
+    fn the_system_files_displays_are_used() {
+        let loaded = halfling_config::load_layers([(
+            "system".into(),
+            Ok("[niri.outputs.\"Virtual-1\"]\nscale = 2.0\n".to_owned()),
+        )]);
+        let text = config(&loaded.config, &Origins::default(), "/x");
+        assert!(text.contains("output \"Virtual-1\""), "{text}");
+        validate(&text);
+    }
+}

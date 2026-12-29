@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use futures_channel::mpsc::{self, UnboundedSender};
 use futures_util::StreamExt;
-use gtk::{gdk, gio, glib};
+use gtk::{gio, glib};
 
-use halfling_config::{ColorScheme, Config, Paths};
+use halfling_auth::secret::Secret;
+use halfling_config::Paths;
 use halfling_lockinfo::factors::{Availability, Cause};
 use halfling_lockinfo::marker::{Files, Marker, niri_instance};
 use halfling_lockinfo::user::{self, User};
@@ -22,7 +23,6 @@ use halfling_lockinfo::{factors, logind, pam_service};
 
 use crate::helper::Helper;
 use crate::machine::{Action, Event, Factor, Limits, Machine, Probe};
-use crate::secret::Secret;
 use crate::ui::{Input, Surroundings, Ui};
 
 /// How often a reader is looked for, and the camera.
@@ -482,56 +482,13 @@ impl Around {
 }
 
 fn watch_keyboard(around: &Rc<Around>) {
-    let Some(keyboard) = gdk::Display::default()
-        .and_then(|display| display.default_seat())
-        .and_then(|seat| seat.keyboard())
-    else {
-        return;
-    };
-    let read = {
-        let around = around.clone();
-        move |keyboard: &gdk::Device| {
-            around.change(|around| {
-                around.caps_lock = keyboard.is_caps_locked();
-                let names = keyboard.layout_names();
-                around.layout = (names.len() > 1)
-                    .then(|| usize::try_from(keyboard.active_layout_index()).ok())
-                    .flatten()
-                    .and_then(|at| names.get(at))
-                    .map(|name| name.to_string());
-            });
-        }
-    };
-    read(&keyboard);
-    for property in ["caps-lock-state", "active-layout-index", "layout-names"] {
-        let read = read.clone();
-        keyboard.connect_notify_local(Some(property), move |keyboard, _| read(keyboard));
-    }
-}
-
-fn style(config: &Config) {
-    let scheme = match config.appearance.color_scheme {
-        ColorScheme::System => adw::ColorScheme::Default,
-        ColorScheme::Light => adw::ColorScheme::ForceLight,
-        ColorScheme::Dark => adw::ColorScheme::ForceDark,
-    };
-    adw::StyleManager::default().set_color_scheme(scheme);
-    let Some(display) = gdk::Display::default() else {
-        return;
-    };
-    // The config check keeps quotes and backslashes out of the name.
-    let font = &config.appearance.font;
-    let css = format!(
-        "window.halfling-lock {{ font-family: \"{font}\"; }}\n{}",
-        include_str!("style.css")
-    );
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(&css);
-    gtk::style_context_add_provider_for_display(
-        &display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    let around = around.clone();
+    halfling_screen::watch_keyboard(move |caps_lock, layout| {
+        around.change(|around| {
+            around.caps_lock = caps_lock;
+            around.layout = layout;
+        });
+    });
 }
 
 pub fn run() -> ExitCode {
@@ -595,7 +552,7 @@ pub fn run() -> ExitCode {
         settings.set_gtk_enable_primary_paste(false);
     }
     let config = halfling_config::load(&Paths::from_env()).config;
-    style(&config);
+    halfling_screen::style(&config, "halfling-lock");
 
     let ui = Ui::new(user.clone(), {
         let sender = sender.clone();

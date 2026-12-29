@@ -16,7 +16,7 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-pub use exec::ExecError;
+pub use exec::{ExecError, Fields, expand};
 pub use launch::{
     ActivationError, Activator, Plan, SessionBus, Spawner, Started, find_program, launch, plan,
 };

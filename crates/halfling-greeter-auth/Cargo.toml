@@ -1,0 +1,10 @@
+[package]
+name = "halfling-greeter-auth"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+halfling-auth.workspace = true
+libc.workspace = true

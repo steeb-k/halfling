@@ -5,14 +5,13 @@
 mod app;
 mod helper;
 mod machine;
-mod messages;
 mod pam;
-mod process;
 mod proto;
-mod secret;
 mod ui;
 
 use std::process::ExitCode;
+
+use halfling_auth::process;
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();

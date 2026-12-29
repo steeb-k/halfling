@@ -25,6 +25,7 @@ pub struct Config {
     pub session: Session,
     pub lock: Lock,
     pub idle: Idle,
+    pub greeter: Greeter,
     pub notifications: Notifications,
     pub launcher: Launcher,
     pub niri: Niri,
@@ -260,6 +261,35 @@ impl Default for Idle {
             locked_display_off_after: 30,
         }
     }
+}
+
+/// The login screen. Only the system file is read there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Greeter {
+    /// Whether the accounts are listed, or the name has to be typed.
+    pub show_user_list: bool,
+    /// The session offered to a user who has not chosen one, by the name of
+    /// its `.desktop` file without the ending. Empty is halfling.
+    #[serde(deserialize_with = "session_id")]
+    pub default_session: String,
+}
+
+impl Default for Greeter {
+    fn default() -> Self {
+        Self {
+            show_user_list: true,
+            default_session: String::new(),
+        }
+    }
+}
+
+fn session_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    if id.contains(['/', '\0']) {
+        return Err(D::Error::custom(format!("invalid session name {id:?}")));
+    }
+    Ok(id)
 }
 
 /// The notification popups and list.

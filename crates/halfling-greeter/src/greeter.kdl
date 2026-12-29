@@ -1,0 +1,23 @@
+// niri for halfling's login screen: one window, no bar, no key binds.
+prefer-no-csd
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+gestures {
+    hot-corners {
+        off
+    }
+}
+
+recent-windows {
+    off
+}
+
+binds {
+}
+
+window-rule {
+    open-fullscreen true
+}

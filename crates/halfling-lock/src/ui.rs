@@ -11,17 +11,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use gtk::glib::translate::ToGlibPtr;
 use gtk::{gdk, glib};
 
+use halfling_auth::secret::Secret;
 use halfling_lockinfo::user::User;
+use halfling_screen::{Clock, IndicatorRow, seal, speaks_up, take_secret};
 
-use crate::machine::{Factor, Indicator, Look, View};
-use crate::secret::Secret;
+use crate::machine::{Factor, View};
 
 /// The prompt goes away again after this long without input.
 const PROMPT_PATIENCE: Duration = Duration::from_secs(30);
-const AVATAR: i32 = 96;
 
 /// What the screen tells the rest.
 pub enum Input {
@@ -42,60 +41,9 @@ pub struct Surroundings {
     pub battery: Option<(u32, String)>,
 }
 
-/// Whether an indicator now answers something the person did.
-fn speaks_up(before: &Option<Indicator>, now: &Option<Indicator>) -> bool {
-    before.is_some()
-        && before != now
-        && now
-            .as_ref()
-            .is_some_and(|now| matches!(now.look, Look::Retry | Look::Failed))
-}
-
-struct IndicatorRow {
-    row: gtk::Box,
-    icon: gtk::Image,
-    label: gtk::Label,
-}
-
-impl IndicatorRow {
-    fn new(icon_name: &str) -> Self {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.set_halign(gtk::Align::Center);
-        row.set_visible(false);
-        let icon = gtk::Image::from_icon_name(icon_name);
-        icon.set_accessible_role(gtk::AccessibleRole::Presentation);
-        let label = gtk::Label::new(None);
-        label.set_wrap(true);
-        label.set_max_width_chars(40);
-        row.append(&icon);
-        row.append(&label);
-        Self { row, icon, label }
-    }
-
-    fn show(&self, indicator: Option<&Indicator>) {
-        self.row.set_visible(indicator.is_some());
-        let Some(indicator) = indicator else { return };
-        self.label.set_text(&indicator.text);
-        for (class, on) in [
-            ("dim-label", indicator.look == Look::Stopped),
-            ("success", false),
-            ("warning", indicator.look == Look::Retry),
-            ("error", indicator.look == Look::Failed),
-            ("accent", indicator.look == Look::Busy),
-        ] {
-            if on {
-                self.icon.add_css_class(class);
-            } else {
-                self.icon.remove_css_class(class);
-            }
-        }
-    }
-}
-
 struct Screen {
     window: gtk::Window,
-    date: gtk::Label,
-    time: gtk::Label,
+    clock: Clock,
     prompt: gtk::Box,
     entry: gtk::PasswordEntry,
     confirm: gtk::Button,
@@ -118,58 +66,12 @@ pub struct Ui {
     last_input: Cell<Instant>,
 }
 
-/// The entry's text, copied straight from GTK's buffer (which is wiped by GTK)
-/// into one of ours, with no other copy made. `None` if it is too long.
-fn take_secret(entry: &gtk::PasswordEntry) -> Option<Secret> {
-    let editable: &gtk::Editable = entry.upcast_ref();
-    let pointer: *mut gtk::ffi::GtkEditable = editable.to_glib_none().0;
-    // SAFETY: the pointer is valid while `entry` is, and the string it returns
-    // until the entry changes, which cannot happen in between.
-    unsafe {
-        let text = gtk::ffi::gtk_editable_get_text(pointer);
-        if text.is_null() {
-            return Some(Secret::new());
-        }
-        Secret::copy_of(std::ffi::CStr::from_ptr(text).to_bytes())
-    }
-}
-
-/// Nobody has said who they are yet. Pasting into the entry and showing it
-/// would let anybody read the session's clipboard, copying would leave a
-/// password there, and GTK's inspector opens with a key.
-fn seal(window: &gtk::Window, entry: &gtk::PasswordEntry) {
-    window.connect_enable_debugging(|window, _| {
-        glib::signal::signal_stop_emission_by_name(window, "enable-debugging");
-        true
-    });
-    let Some(text) = entry.first_child().and_downcast::<gtk::Text>() else {
-        log::error!("the password entry is not built as expected; pasting works in it");
-        return;
-    };
-    text.connect_paste_clipboard(|text| {
-        glib::signal::signal_stop_emission_by_name(text, "paste-clipboard");
-    });
-    text.connect_copy_clipboard(|text| {
-        glib::signal::signal_stop_emission_by_name(text, "copy-clipboard");
-    });
-    text.connect_cut_clipboard(|text| {
-        glib::signal::signal_stop_emission_by_name(text, "cut-clipboard");
-    });
-}
-
 /// The picture AccountsService or the home directory has of the user.
 fn picture(user: &User) -> Option<gdk::Texture> {
-    let paths = [
+    halfling_screen::picture(&[
         PathBuf::from("/var/lib/AccountsService/icons").join(&user.name),
         user.home.join(".face"),
-    ];
-    paths.iter().find_map(|path| {
-        let small = std::fs::metadata(path)
-            .is_ok_and(|found| found.is_file() && found.len() < 4 * 1024 * 1024);
-        small
-            .then(|| gdk::Texture::from_filename(path).ok())
-            .flatten()
-    })
+    ])
 }
 
 impl Ui {
@@ -190,24 +92,14 @@ impl Ui {
         window.add_css_class("halfling-lock");
         window.set_title(Some("Screen locked"));
 
-        let date = gtk::Label::new(None);
-        date.add_css_class("title-2");
-        let time = gtk::Label::new(None);
-        time.add_css_class("halfling-lock-time");
+        let clock = Clock::new();
 
-        let avatar = adw::Avatar::new(AVATAR, Some(&self.user.real_name), true);
-        avatar.set_custom_image(picture(&self.user).as_ref());
-        avatar.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let avatar = halfling_screen::avatar(&self.user.real_name, picture(&self.user).as_ref());
         let name = gtk::Label::new(Some(&self.user.real_name));
         name.add_css_class("title-3");
         name.set_wrap(true);
 
-        let entry = gtk::PasswordEntry::new();
-        entry.set_show_peek_icon(true);
-        entry.set_width_request(320);
-        entry.set_halign(gtk::Align::Center);
-        entry.set_placeholder_text(Some("Password"));
-        entry.update_property(&[gtk::accessible::Property::Label("Password")]);
+        let entry = halfling_screen::password_entry();
 
         seal(&window, &entry);
 
@@ -217,15 +109,8 @@ impl Ui {
         confirm.set_halign(gtk::Align::Center);
         confirm.set_visible(false);
 
-        let status = gtk::Label::builder()
-            .wrap(true)
-            .max_width_chars(48)
-            .justify(gtk::Justification::Center)
-            .accessible_role(gtk::AccessibleRole::Status)
-            .build();
-        let caps = gtk::Label::new(Some("Caps Lock is on"));
-        caps.add_css_class("warning");
-        caps.set_visible(false);
+        let status = halfling_screen::status_label();
+        let caps = halfling_screen::caps_lock_warning();
 
         let finger = IndicatorRow::new("auth-fingerprint-symbolic");
         let face = IndicatorRow::new("camera-web-symbolic");
@@ -248,8 +133,8 @@ impl Ui {
         middle.set_halign(gtk::Align::Center);
         middle.set_margin_top(24);
         middle.set_margin_bottom(72);
-        middle.append(&date);
-        middle.append(&time);
+        middle.append(&clock.date);
+        middle.append(&clock.time);
         middle.append(&prompt);
 
         let layout = gtk::Label::new(None);
@@ -282,8 +167,7 @@ impl Ui {
 
         let screen = Rc::new(Screen {
             window: window.clone(),
-            date,
-            time,
+            clock,
             prompt,
             entry,
             confirm,
@@ -464,20 +348,11 @@ impl Ui {
 
     pub fn shake(&self, factor: Factor) {
         for screen in self.screens.borrow().iter() {
-            let widget: gtk::Widget = match factor {
-                Factor::Password => screen.entry.clone().upcast(),
-                Factor::Fingerprint => screen.finger.row.clone().upcast(),
-                Factor::Face => screen.face.row.clone().upcast(),
-            };
-            widget.remove_css_class("shake");
-            // Added again on a later turn, so that the animation restarts.
-            glib::idle_add_local_once({
-                let widget = widget.clone();
-                move || widget.add_css_class("shake")
-            });
-            glib::timeout_add_local_once(Duration::from_millis(600), move || {
-                widget.remove_css_class("shake");
-            });
+            match factor {
+                Factor::Password => halfling_screen::shake(&screen.entry),
+                Factor::Fingerprint => halfling_screen::shake(&screen.finger.row),
+                Factor::Face => halfling_screen::shake(&screen.face.row),
+            }
         }
     }
 
@@ -571,16 +446,8 @@ impl Ui {
             self.clear_entry();
             self.hide_prompt();
         }
-        let now = chrono::Local::now();
-        let date = now.format("%A, %B %-d").to_string();
-        let time = now.format("%H:%M").to_string();
         for screen in self.screens.borrow().iter() {
-            if screen.date.text() != date {
-                screen.date.set_text(&date);
-            }
-            if screen.time.text() != time {
-                screen.time.set_text(&time);
-            }
+            screen.clock.tick("%H:%M");
         }
     }
 

@@ -15,8 +15,8 @@ pub use load::{ConfigError, Loaded, Warning, load, load_layers};
 pub use origin::{Origin, Origins};
 pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
 pub use schema::{
-    Appearance, Audio, Bar, Brightness, Clock, ColorScheme, Config, Idle, Launcher, Lock, Module,
-    Notifications, Osd, PopupPosition, Position, Session,
+    Appearance, Audio, Bar, Brightness, Clock, ColorScheme, Config, Greeter, Idle, Launcher, Lock,
+    Module, Notifications, Osd, PopupPosition, Position, Session,
 };
 
 impl Config {

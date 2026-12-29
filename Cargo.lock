@@ -796,6 +796,7 @@ dependencies = [
  "halfling-ipc",
  "halfling-lockinfo",
  "halfling-niri",
+ "halfling-screen",
  "halfling-services",
  "libadwaita",
  "libc",
@@ -806,6 +807,13 @@ dependencies = [
  "serde_json",
  "wayland-client",
  "wayland-protocols",
+]
+
+[[package]]
+name = "halfling-auth"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -822,6 +830,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "halfling-greeter"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "futures-channel",
+ "futures-util",
+ "gio",
+ "glib",
+ "gtk4",
+ "halfling-auth",
+ "halfling-config",
+ "halfling-niri",
+ "halfling-screen",
+ "halfling-services",
+ "libadwaita",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "halfling-greeter-auth"
+version = "0.1.0"
+dependencies = [
+ "halfling-auth",
+ "libc",
+]
+
+[[package]]
 name = "halfling-ipc"
 version = "0.1.0"
 dependencies = [
@@ -833,7 +871,6 @@ dependencies = [
 name = "halfling-lock"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "env_logger",
  "futures-channel",
  "futures-util",
@@ -842,9 +879,11 @@ dependencies = [
  "glib-unix",
  "gtk4",
  "gtk4-session-lock",
+ "halfling-auth",
  "halfling-config",
  "halfling-lockinfo",
  "halfling-niri",
+ "halfling-screen",
  "libadwaita",
  "libc",
  "log",
@@ -872,6 +911,19 @@ dependencies = [
  "niri-ipc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "halfling-screen"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "glib",
+ "gtk4",
+ "halfling-auth",
+ "halfling-config",
+ "libadwaita",
+ "log",
 ]
 
 [[package]]
