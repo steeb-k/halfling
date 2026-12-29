@@ -281,6 +281,10 @@ impl Item {
     fn follow_menu(self: &Rc<Self>) {
         let path = self.properties.borrow().menu_path().map(str::to_owned);
         if self.menu.borrow().as_ref().map(|menu| menu.path()) == path.as_deref() {
+            // One that could not be read gets another chance.
+            if let Some(menu) = self.menu.borrow().as_ref().filter(|menu| !menu.loaded()) {
+                menu.read();
+            }
             return;
         }
         let menu = path.map(|path| {

@@ -500,7 +500,7 @@ impl Menu {
     }
 
     /// Reads the whole menu. Replies arrive in the order asked.
-    fn read(self: &Rc<Self>) {
+    pub(super) fn read(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let every_property: &[&str] = &[];
         call(
@@ -559,6 +559,7 @@ impl Menu {
         for entry in entries.iter().filter(|entry| entry.opens()) {
             let id = entry.id;
             if self.filled.borrow_mut().insert(id) {
+                self.address.event(id, "opened");
                 self.about_to_show(id, -1, || {});
             }
         }

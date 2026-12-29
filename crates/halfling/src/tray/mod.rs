@@ -153,10 +153,7 @@ fn register(bus: &str, path: &str) {
         return;
     };
     let id = format!("{bus}{path}");
-    if known(&host.items, &id).is_some() {
-        return;
-    }
-    if let Some(item) = known(&host.pending, &id) {
+    if let Some(item) = known(&host.items, &id).or_else(|| known(&host.pending, &id)) {
         item.fetch_later();
         return;
     }
