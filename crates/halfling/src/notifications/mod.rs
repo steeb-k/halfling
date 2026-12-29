@@ -3,7 +3,7 @@
 
 mod card;
 mod center;
-mod picture;
+pub mod picture;
 mod popups;
 
 pub use center::NotificationCenter;

@@ -83,7 +83,6 @@ in
     adwaita-icon-theme
     # `dconf read`, to see the color scheme halfling sets.
     dconf
-    fuzzel
     kitty
     libnotify
     nautilus

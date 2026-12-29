@@ -322,6 +322,20 @@ mod tests {
     }
 
     #[test]
+    fn the_launcher_settings_are_checked() {
+        let defaults = layers(&[]).config.launcher;
+        assert_eq!(
+            (defaults.terminal.as_str(), defaults.max_results),
+            ("kitty", 50)
+        );
+        assert!(defaults.show_actions);
+        for line in ["terminal = ' '", "max_results = 0", "max_results = 501"] {
+            let loaded = layers(&[&format!("[launcher]\n{line}")]);
+            assert_eq!(loaded.errors.len(), 1, "{line}");
+        }
+    }
+
+    #[test]
     fn service_sections_default_and_merge() {
         let defaults = layers(&[]).config;
         assert_eq!((defaults.audio.step, defaults.audio.max), (5, 100));

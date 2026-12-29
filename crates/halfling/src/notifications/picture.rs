@@ -28,7 +28,9 @@ pub fn show_data(widget: &gtk::Image, image: &Image) {
     widget.set_paintable(Some(&texture));
 }
 
-fn from_file(path: &str) -> Option<gdk::Texture> {
+/// A picture file, if it is a sensible one, no larger than `side` a side.
+/// Blocks: not for the main loop.
+pub fn from_file(path: &str, side: i32) -> Option<gdk::Texture> {
     // Not a pipe or a device, which could be read for ever.
     let metadata = fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > FILE_BYTES {
@@ -38,7 +40,7 @@ fn from_file(path: &str) -> Option<gdk::Texture> {
     if width > FILE_SIDE || height > FILE_SIDE {
         return None;
     }
-    let pixbuf = Pixbuf::from_file_at_scale(path, SIDE, SIDE, true).ok()?;
+    let pixbuf = Pixbuf::from_file_at_scale(path, side, side, true).ok()?;
     Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
@@ -72,7 +74,7 @@ impl Files {
         let (path, shown, widget) = (source.to_owned(), self.0.clone(), widget.downgrade());
         glib::spawn_future_local(async move {
             let read = path.clone();
-            let texture = gio::spawn_blocking(move || from_file(&read)).await;
+            let texture = gio::spawn_blocking(move || from_file(&read, SIDE)).await;
             // The card may have been filled in with something else since.
             let Some(widget) = widget.upgrade() else {
                 return;

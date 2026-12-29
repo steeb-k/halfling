@@ -84,6 +84,14 @@ impl Popups {
         popups
     }
 
+    /// Puts the popups above surfaces mapped since they were.
+    pub fn raise(&self) {
+        if self.window.is_visible() {
+            self.window.set_visible(false);
+            self.window.set_visible(true);
+        }
+    }
+
     pub fn set_position(&mut self, position: PopupPosition) {
         if self.position != position {
             self.position = position;
@@ -160,7 +168,14 @@ fn only_cards_take_input(window: &astal4::Window, column: &gtk::Box) {
     };
     // The clock belongs to the surface, so none of these may keep it alive.
     let (surface, window, column) = (surface.downgrade(), window.downgrade(), column.downgrade());
-    let last = RefCell::new(None);
+    let last = Rc::new(RefCell::new(None));
+    // A surface that is mapped again is told anew.
+    let forget = last.clone();
+    window.upgrade().inspect(|window| {
+        window.connect_map(move |_| {
+            forget.replace(None);
+        });
+    });
     // Once per frame drawn, after the cards have been given their places.
     clock.connect_layout(move |_| {
         let (Some(surface), Some(window), Some(column)) =

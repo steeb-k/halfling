@@ -165,6 +165,23 @@ fn held_popups_are_out_of_sight_and_keep_their_time() {
 }
 
 #[test]
+fn critical_ones_show_while_others_are_held() {
+    let mut scene = Scene::new();
+    let normal = scene.send(note());
+    let before = scene.send(critical());
+    scene.center.set_held(true, scene.now);
+    assert_eq!(scene.popups(), [before]);
+    // Also one that arrives then, even with every place taken.
+    let others: Vec<_> = (0..3).map(|_| scene.send(note())).collect();
+    let during = scene.send(critical());
+    assert_eq!(scene.popups(), [during, before]);
+    assert_eq!(scene.at(100_000), []);
+    scene.center.set_held(false, scene.now);
+    assert_eq!(scene.popups(), [during, before, normal]);
+    assert!(!others.is_empty());
+}
+
+#[test]
 fn only_so_many_are_up_and_the_rest_follow_in_order() {
     let mut scene = Scene::new();
     let ids: Vec<_> = (0..20).map(|_| scene.send(note())).collect();

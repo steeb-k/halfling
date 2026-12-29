@@ -10,10 +10,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub mod apps;
 pub mod display;
 pub mod notification;
 pub mod state;
 
+use apps::{AppEntry, LauncherAction};
 use display::{ChangeEnd, OutputChange};
 use notification::{DndAction, Entry, NotificationAction};
 
@@ -90,6 +92,14 @@ pub enum Request {
     DoNotDisturb {
         action: DndAction,
     },
+    Launcher {
+        action: LauncherAction,
+    },
+    /// The applications the launcher lists: all of them, in the order it shows
+    /// them in before anything is typed, or those a search finds.
+    Apps {
+        query: Option<String>,
+    },
     Quit,
 }
 
@@ -102,15 +112,17 @@ pub enum SettingsPage {
     Appearance,
     Bar,
     Notifications,
+    Launcher,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Displays,
         Self::Appearance,
         Self::Bar,
         Self::Notifications,
+        Self::Launcher,
         Self::About,
     ];
 
@@ -121,6 +133,7 @@ impl SettingsPage {
             Self::Appearance => "appearance",
             Self::Bar => "bar",
             Self::Notifications => "notifications",
+            Self::Launcher => "launcher",
             Self::About => "about",
         }
     }
@@ -231,6 +244,9 @@ pub enum Response {
     },
     DoNotDisturb {
         on: bool,
+    },
+    Apps {
+        apps: Vec<AppEntry>,
     },
 }
 
@@ -399,6 +415,45 @@ mod tests {
                 &format!(r#"{{"request":"power-profile","action":{wire}}}"#),
             );
         }
+    }
+
+    #[test]
+    fn launcher_requests_on_the_wire() {
+        for (action, wire) in [
+            (LauncherAction::Toggle, "toggle"),
+            (LauncherAction::Show, "show"),
+            (LauncherAction::Hide, "hide"),
+        ] {
+            round_trip(
+                Request::Launcher { action },
+                &format!(r#"{{"request":"launcher","action":"{wire}"}}"#),
+            );
+        }
+        round_trip(
+            Request::Apps { query: None },
+            r#"{"request":"apps","query":null}"#,
+        );
+        round_trip(
+            Request::Apps {
+                query: Some("fil".into()),
+            },
+            r#"{"request":"apps","query":"fil"}"#,
+        );
+        round_trip(
+            Response::Apps {
+                apps: vec![AppEntry {
+                    id: "a.desktop".into(),
+                    name: "A".into(),
+                    description: None,
+                    terminal: false,
+                    actions: vec![apps::ActionEntry {
+                        id: "new".into(),
+                        name: "New".into(),
+                    }],
+                }],
+            },
+            r#"{"response":"apps","apps":[{"id":"a.desktop","name":"A","description":null,"terminal":false,"actions":[{"id":"new","name":"New"}]}]}"#,
+        );
     }
 
     #[test]

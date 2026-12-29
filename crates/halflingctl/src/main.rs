@@ -13,6 +13,7 @@ use halfling_ipc::state::{NetworkKind, Status};
 use halfling_ipc::{
     BarAction, BrightnessAction, ClientError, Page, ProfileAction, QuickSettingsAction, Request,
     Response, SettingsPage, VolumeAction,
+    apps::{AppEntry, LauncherAction},
     notification::{DndAction, Entry, NotificationAction, Urgency},
 };
 
@@ -68,6 +69,12 @@ enum Command {
     /// Do Not Disturb: popups only for critical notifications.
     #[command(subcommand)]
     Dnd(DndCommand),
+    /// Open or close the application launcher.
+    #[command(subcommand)]
+    Launcher(LauncherCommand),
+    /// The applications the launcher lists.
+    #[command(subcommand)]
+    Apps(AppsCommand),
     /// Lock the screen, with `session.lock_command`.
     Lock,
     /// Open the settings application, or raise it; works without the shell.
@@ -154,6 +161,24 @@ enum DndCommand {
 }
 
 #[derive(Subcommand)]
+enum LauncherCommand {
+    /// Open it, or close it if it is open.
+    Toggle,
+    /// Open it.
+    Show,
+    /// Close it.
+    Hide,
+}
+
+#[derive(Subcommand)]
+enum AppsCommand {
+    /// Print all of them, in the launcher's order.
+    List,
+    /// Print what a search finds, the best first.
+    Search { query: String },
+}
+
+#[derive(Subcommand)]
 enum PanelCommand {
     /// Open it, or close it if it is open.
     Toggle,
@@ -179,6 +204,7 @@ enum SettingsName {
     Appearance,
     Bar,
     Notifications,
+    Launcher,
     About,
 }
 
@@ -189,6 +215,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Appearance => Self::Appearance,
             SettingsName::Bar => Self::Bar,
             SettingsName::Notifications => Self::Notifications,
+            SettingsName::Launcher => Self::Launcher,
             SettingsName::About => Self::About,
         }
     }
@@ -240,6 +267,19 @@ fn main() -> ExitCode {
         },
         Command::Quit => Request::Quit,
         Command::Lock => Request::Lock,
+        Command::Launcher(command) => Request::Launcher {
+            action: match command {
+                LauncherCommand::Toggle => LauncherAction::Toggle,
+                LauncherCommand::Show => LauncherAction::Show,
+                LauncherCommand::Hide => LauncherAction::Hide,
+            },
+        },
+        Command::Apps(command) => Request::Apps {
+            query: match command {
+                AppsCommand::List => None,
+                AppsCommand::Search { query } => Some(query),
+            },
+        },
         Command::Notifications(command) => Request::Notifications {
             action: match command {
                 NotificationCommand::Toggle => NotificationAction::Toggle,
@@ -381,6 +421,7 @@ fn send(request: &Request, json: bool) -> ExitCode {
                 print!("{}", list(&notifications));
             }
             Response::DoNotDisturb { on } => println!("{}", if on { "on" } else { "off" }),
+            Response::Apps { apps } => print!("{}", applications(&apps)),
         }
     }
     code
@@ -414,6 +455,17 @@ fn list(entries: &[Entry]) -> String {
         }
     }
     text
+}
+
+/// `apps list` and `apps search` for people: a line each, id and name. What a
+/// desktop file says cannot add lines or control the terminal.
+fn applications(apps: &[AppEntry]) -> String {
+    let clean = |text: &str| text.replace(char::is_control, " ");
+    let mut out = String::new();
+    for app in apps {
+        out += &format!("{}\t{}\n", clean(&app.id), clean(&app.name));
+    }
+    out
 }
 
 /// `status` for people; `--json` has every field.
@@ -602,6 +654,12 @@ mod tests {
             "halflingctl notifications clear",
             "halflingctl notifications dismiss 3",
             "halflingctl dnd status",
+            "halflingctl launcher toggle",
+            "halflingctl launcher show",
+            "halflingctl launcher hide",
+            "halflingctl apps list --json",
+            "halflingctl apps search fil",
+            "halflingctl settings launcher",
         ] {
             Cli::try_parse_from(line.split(' ')).unwrap_or_else(|error| panic!("{line}: {error}"));
         }
@@ -621,6 +679,18 @@ mod tests {
         };
         assert_eq!(list(&[entry]), "4  mail: Hello (critical)\n    one two\n");
         assert_eq!(list(&[]), "");
+    }
+
+    #[test]
+    fn applications_are_listed_a_line_each() {
+        let app = AppEntry {
+            id: "a.desktop".into(),
+            name: "A\n\u{1b}[31mB".into(),
+            description: None,
+            terminal: false,
+            actions: Vec::new(),
+        };
+        assert_eq!(applications(&[app]), "a.desktop\tA  [31mB\n");
     }
 
     #[test]

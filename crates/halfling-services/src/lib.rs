@@ -6,6 +6,7 @@
 //! Handles are cheap to clone and belong to the thread that runs the GLib main
 //! loop: create them on it, and only use them there.
 
+pub mod apps;
 pub mod audio;
 pub mod battery;
 pub mod bluetooth;

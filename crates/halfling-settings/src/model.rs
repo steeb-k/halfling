@@ -196,7 +196,13 @@ pub fn override_note(
     display: &Display,
     outputs: &BTreeMap<String, Output>,
     user_blocks: &[String],
+    revert_waiting: bool,
 ) -> Option<String> {
+    // What differs then is the change that is still to be taken back, which
+    // nothing overrides.
+    if revert_waiting {
+        return Some("Waiting to revert the last change.".into());
+    }
     if halfling_niri::named(user_blocks, display) {
         return Some(
             "Overridden: user.kdl has an output block for this display, \
@@ -360,17 +366,22 @@ mod tests {
                 ..Output::default()
             },
         )]);
-        assert_eq!(override_note(&shown, &outputs, &[]), None);
-        assert!(override_note(&shown, &outputs, &["virtual-1".into()]).is_some());
+        assert_eq!(override_note(&shown, &outputs, &[], false), None);
+        assert!(override_note(&shown, &outputs, &["virtual-1".into()], false).is_some());
         let other = Display {
             scale: Some(1.25),
             ..shown.clone()
         };
         assert!(
-            override_note(&other, &outputs, &[])
+            override_note(&other, &outputs, &[], false)
                 .unwrap()
                 .contains("scale")
         );
-        assert_eq!(override_note(&other, &BTreeMap::new(), &[]), None);
+        assert_eq!(override_note(&other, &BTreeMap::new(), &[], false), None);
+        assert!(
+            override_note(&shown, &outputs, &["virtual-1".into()], true)
+                .unwrap()
+                .starts_with("Waiting")
+        );
     }
 }

@@ -621,7 +621,7 @@ fn binds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, 
     Ok(binds)
 }
 
-/// The built-in bind set. Terminal, launcher, lock and volume are stand-ins
+/// The built-in bind set. Terminal and lock are stand-ins
 /// until halfling has its own.
 fn default_binds() -> BTreeMap<String, Bind> {
     let mut binds = BTreeMap::new();
@@ -643,9 +643,16 @@ fn default_binds() -> BTreeMap<String, Bind> {
     };
 
     let spawn = |line: &str| strings(&line.split(' ').collect::<Vec<_>>());
-    add("Mod+Space", "spawn", &spawn("fuzzel"), |bind| {
-        bind.title = Some("Application Launcher".into());
-    });
+    add(
+        "Mod+Space",
+        "spawn",
+        &spawn("halflingctl launcher toggle"),
+        |bind| {
+            bind.title = Some("Application Launcher".into());
+            // Held down, it would open and close by turns.
+            bind.repeat = false;
+        },
+    );
     add("Mod+Alt+L", "spawn", &spawn("halflingctl lock"), |bind| {
         bind.title = Some("Lock Screen".into());
     });

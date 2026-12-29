@@ -13,7 +13,7 @@ use halfling_niri::Niri;
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::bind::Group;
-use crate::pages::{about, appearance, bar, displays, notifications};
+use crate::pages::{about, appearance, bar, displays, launcher, notifications};
 use crate::store::Store;
 use crate::{APP_ID, shell};
 
@@ -44,10 +44,11 @@ fn title(page: SettingsPage) -> (&'static str, &'static str) {
     match page {
         SettingsPage::Displays => ("Displays", "video-display-symbolic"),
         SettingsPage::Appearance => ("Appearance", "preferences-desktop-appearance-symbolic"),
-        SettingsPage::Bar => ("Bar", "view-app-grid-symbolic"),
+        SettingsPage::Bar => ("Bar", "view-continuous-symbolic"),
         SettingsPage::Notifications => {
             ("Notifications", "preferences-system-notifications-symbolic")
         }
+        SettingsPage::Launcher => ("Launcher", "view-app-grid-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
     }
 }
@@ -105,8 +106,10 @@ impl SimpleComponent for Window {
         let (appearance, mut groups) = appearance::build(&store, written.clone());
         let (bar, bar_groups) = bar::build(&store, written.clone());
         groups.extend(bar_groups);
-        let (notifications, notification_groups) = notifications::build(&store, written);
+        let (notifications, notification_groups) = notifications::build(&store, written.clone());
         groups.extend(notification_groups);
+        let (launcher, launcher_groups) = launcher::build(&store, written);
+        groups.extend(launcher_groups);
         let displays = displays::Displays::new(&store);
         let about = about::About::new(&store);
 
@@ -123,6 +126,7 @@ impl SimpleComponent for Window {
                 SettingsPage::Appearance => appearance.clone().upcast(),
                 SettingsPage::Bar => bar.clone().upcast(),
                 SettingsPage::Notifications => notifications.clone().upcast(),
+                SettingsPage::Launcher => launcher.clone().upcast(),
                 SettingsPage::About => about.widget.clone().upcast(),
             };
             stack.add_named(&widget, Some(page.name()));
@@ -308,7 +312,10 @@ impl Window {
         match self.page {
             SettingsPage::Displays => self.displays.fetch(),
             SettingsPage::About => self.about.refresh(),
-            SettingsPage::Appearance | SettingsPage::Bar | SettingsPage::Notifications => {}
+            SettingsPage::Appearance
+            | SettingsPage::Bar
+            | SettingsPage::Notifications
+            | SettingsPage::Launcher => {}
         }
     }
 

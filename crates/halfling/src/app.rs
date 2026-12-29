@@ -2,8 +2,11 @@
 //! keeps one bar per monitor.
 
 mod displays;
+mod launcher;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,14 +22,17 @@ use halfling_ipc::{
     notification::{DndAction, NotificationAction},
 };
 use halfling_niri::{Niri, Outcome, OutputState, Snapshot, Verdict};
+use halfling_services::apps::{App, Environment, Usage};
 use halfling_services::{Error, Services, Subscription, audio, notifications, step};
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
 
 use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator, tray};
 use crate::display_change::Pending;
+use crate::launcher::{Launcher, LauncherMsg};
 use crate::notifications::{NotificationCenter, NotificationMsg, Popups};
 use crate::osd::{self, Osd};
+use crate::panels::{self, Panel};
 use crate::quick_settings::{PanelMsg, QuickSettings, StatusClick};
 use crate::server::Server;
 use crate::session::{self, RealSystem, SessionAction};
@@ -77,6 +83,18 @@ pub enum Msg {
     MonitorsChanged,
     /// A new monitor's connector name arrived.
     MonitorNamed,
+    /// Something was asked for in the launcher.
+    Launcher(LauncherMsg),
+    /// The bar's launcher button.
+    LauncherClicked,
+    /// The applications, as just read.
+    Apps(Vec<App>),
+    /// What came of a launch that took a while.
+    Launched {
+        id: String,
+        name: String,
+        result: Result<(), String>,
+    },
     /// A request from the control socket, the connection it came over, and
     /// where to send the answer.
     Ipc(Request, u64, mpsc::Sender<Response>),
@@ -127,6 +145,11 @@ pub struct Shell {
     popups: Popups,
     center: NotificationCenter,
     center_click: StatusClick,
+    launcher: Launcher,
+    /// `None` until first read.
+    apps: Option<Rc<Vec<App>>>,
+    usage: Rc<RefCell<Usage>>,
+    environment: Environment,
     system: RealSystem,
     started: Instant,
     _subscriptions: [Subscription; 7],
@@ -186,6 +209,8 @@ impl SimpleComponent for Shell {
         let subscriptions = subscribe(&services, &input);
         let niri = Niri::from_env();
         let initial = loaded.clone();
+        let usage = Rc::new(RefCell::new(Usage::load(paths.state.as_deref())));
+        let environment = Environment::from_env();
         let mut model = Shell {
             input: input.clone(),
             styles: Styles::new(paths.style.clone()),
@@ -210,6 +235,10 @@ impl SimpleComponent for Shell {
             popups: Popups::new(&input),
             center: NotificationCenter::new(&input),
             center_click: StatusClick::default(),
+            launcher: Launcher::new(&input, usage.clone()),
+            apps: None,
+            usage,
+            environment,
             system: RealSystem {
                 niri: niri.clone(),
                 state: paths.state.clone(),
@@ -222,8 +251,11 @@ impl SimpleComponent for Shell {
         model.apply_appearance();
         model.panel.configure(&model.config);
         model.configure_notifications();
+        model.configure_launcher();
+        launcher::watch_applications(model.environment.clone(), input.clone());
         model.refresh_panel();
         model.sync_tray();
+        model.sync_panels();
         model.sync_bars();
 
         let niri_input = input.clone();
@@ -299,6 +331,10 @@ impl SimpleComponent for Shell {
                 }
             }
             Msg::Panel(message) => self.panel_asked(message),
+            Msg::Launcher(message) => self.launcher_asked(message),
+            Msg::LauncherClicked => self.show_launcher(),
+            Msg::Apps(apps) => self.set_apps(apps),
+            Msg::Launched { id, name, result } => self.launched(&id, &name, result),
             Msg::Generated(outcome) => self.generated(outcome),
             Msg::FilesChanged => {
                 self.retry_revert();
@@ -414,6 +450,8 @@ impl Shell {
                 }
                 Response::DoNotDisturb { on }
             }
+            Request::Launcher { action } => self.launcher_request(action),
+            Request::Apps { query } => self.list_apps(query.as_deref()),
             Request::Lock => {
                 self.session(SessionAction::Lock);
                 Response::Ok
@@ -421,6 +459,7 @@ impl Shell {
             Request::Settings { page } => {
                 self.panel.hide();
                 self.center.hide();
+                self.launcher.hide();
                 self.open_settings(page)
             }
             // Answered when the change is on screen, in `update`.
@@ -467,6 +506,7 @@ impl Shell {
         // Out of the way first; it may be what is on screen after unlocking.
         self.panel.hide();
         self.center.hide();
+        self.launcher.hide();
         session::perform(&self.system, action, &self.config.session.lock_command);
     }
 
@@ -545,21 +585,54 @@ impl Shell {
 
     /// Opens quick settings; the list is in the same corner and gives way.
     fn show_panel(&mut self, power: bool) {
-        self.center.hide();
+        self.close_others(Panel::QuickSettings);
         self.panel.show(power);
     }
 
     fn show_center(&mut self) {
-        self.panel.hide();
+        self.close_others(Panel::Notifications);
         self.center.show(&self.services.notifications.state());
     }
 
-    /// Popups stay out of the way while either panel is open, and what is in an
-    /// open list counts as seen.
-    fn sync_panels(&self) {
+    /// Only one panel is open at a time.
+    fn close_others(&mut self, opening: Panel) {
+        for panel in panels::others(opening) {
+            match panel {
+                Panel::QuickSettings => self.panel.hide(),
+                Panel::Notifications => self.center.hide(),
+                Panel::Launcher => self.launcher.hide(),
+            }
+        }
+    }
+
+    fn open_panel(&self) -> Option<Panel> {
+        [
+            (self.panel.visible(), Panel::QuickSettings),
+            (self.center.visible(), Panel::Notifications),
+            (self.launcher.visible(), Panel::Launcher),
+        ]
+        .into_iter()
+        .find_map(|(visible, panel)| visible.then_some(panel))
+    }
+
+    /// While a panel is open only critical popups show, clear of it; and what
+    /// is in an open list counts as seen.
+    fn sync_panels(&mut self) {
+        let open = self.open_panel();
+        self.popups.set_position(panels::popup_position(
+            self.config.notifications.position,
+            open,
+            self.config.bar.position,
+        ));
         let notifications = &self.services.notifications;
         notifications.set_list_open(self.center.visible());
-        notifications.set_held(self.panel.visible() || self.center.visible());
+        notifications.set_held(open.is_some());
+    }
+
+    fn configure_launcher(&self) {
+        let config = &self.config.launcher;
+        self.launcher
+            .configure(config.max_results as usize, config.show_actions);
     }
 
     fn configure_notifications(&mut self) {
@@ -571,7 +644,6 @@ impl Shell {
                 max_visible: config.max_visible as usize,
                 history_max: config.history_max as usize,
             });
-        self.popups.set_position(config.position);
         self.center.set_bar(self.config.bar.position);
     }
 
@@ -906,6 +978,7 @@ impl Shell {
             // Placement and slider ranges. The panel stays open through this.
             self.panel.configure(&self.config);
             self.configure_notifications();
+            self.configure_launcher();
             self.sync_tray();
             if old.bar != self.config.bar {
                 if old.bar.enabled != self.config.bar.enabled {

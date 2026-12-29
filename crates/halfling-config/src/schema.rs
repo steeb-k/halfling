@@ -24,6 +24,7 @@ pub struct Config {
     pub osd: Osd,
     pub session: Session,
     pub notifications: Notifications,
+    pub launcher: Launcher,
     pub niri: Niri,
 }
 
@@ -111,6 +112,8 @@ pub enum Module {
     Tray,
     /// Whether there are unread notifications; opens the list.
     Notifications,
+    /// A button that opens the launcher.
+    Launcher,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +243,35 @@ pub enum PopupPosition {
     BottomRight,
     BottomLeft,
     BottomCenter,
+}
+
+/// The application launcher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Launcher {
+    /// Runs programs that need a terminal; the program and its arguments are
+    /// appended. Split as an `Exec` line is, and not by a shell.
+    #[serde(deserialize_with = "command_line")]
+    pub terminal: String,
+    /// The most results listed for a search.
+    #[serde(deserialize_with = "max_results")]
+    pub max_results: u32,
+    /// Whether the further actions of an application are offered.
+    pub show_actions: bool,
+}
+
+impl Default for Launcher {
+    fn default() -> Self {
+        Self {
+            terminal: "kitty".into(),
+            max_results: 50,
+            show_actions: true,
+        }
+    }
+}
+
+fn max_results<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "number of results", 1..=500)
 }
 
 fn notification_timeout<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

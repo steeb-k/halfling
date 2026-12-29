@@ -429,6 +429,10 @@ impl Displays {
         self.banner.set_visible(waiting.is_some());
         self.banner.set_revealed(waiting.is_some());
         self.state.borrow_mut().revert_waiting = waiting;
+        // The displays' notes depend on it.
+        if self.state.borrow().fetched {
+            self.fill();
+        }
     }
 
     fn fetched(
@@ -482,8 +486,12 @@ impl Displays {
             // While a change is being tried, niri and the files differ.
             if !state.busy
                 && !state.settling
-                && let Some(note) =
-                    model::override_note(&panel.display, &state.configured, &state.user_blocks)
+                && let Some(note) = model::override_note(
+                    &panel.display,
+                    &state.configured,
+                    &state.user_blocks,
+                    state.revert_waiting.is_some(),
+                )
             {
                 description = format!("{description}\n⚠ {note}");
             }
@@ -816,6 +824,6 @@ fn ended(last: Option<ChangeEnd>) -> Option<String> {
         ChangeEnd::Reverted => Some("The change was reverted.".into()),
         ChangeEnd::TimedOut => Some("The change was not kept in time and was reverted.".into()),
         ChangeEnd::Disconnected => Some("The change was reverted.".into()),
-        ChangeEnd::RevertFailed(reason) => Some(format!("Could not revert yet: {reason}")),
+        ChangeEnd::RevertFailed(reason) => Some(format!("Waiting to revert: {reason}")),
     }
 }

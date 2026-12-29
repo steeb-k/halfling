@@ -147,7 +147,8 @@ pub struct Center {
     last_id: u32,
     count: u64,
     do_not_disturb: bool,
-    /// Popups are out of the way, and their time stands still.
+    /// A panel is open: popups that are not critical are out of the way, and
+    /// their time stands still.
     held: bool,
     list_open: bool,
 }
@@ -321,13 +322,13 @@ impl Center {
         }
     }
 
-    /// Takes all popups out of the way, their time standing still, or brings
-    /// them back.
+    /// Takes all popups but critical ones out of the way, their time standing
+    /// still, or brings them back.
     pub fn set_held(&mut self, held: bool, now: Instant) {
         if self.held != held {
             self.held = held;
             // What is not on screen is not under the pointer.
-            for entry in &mut self.entries {
+            for entry in self.entries.iter_mut().filter(|e| !e.critical()) {
                 entry.hovered = false;
             }
             self.run_clocks(now);
@@ -338,7 +339,7 @@ impl Center {
     fn run_clocks(&mut self, now: Instant) {
         let held = self.held;
         for entry in &mut self.entries {
-            let paused = held || entry.hovered;
+            let paused = (held && !entry.critical()) || entry.hovered;
             if let Popup::Shown { left, since } = &mut entry.popup {
                 match (*since, paused) {
                     (Some(started), true) => {
@@ -554,12 +555,13 @@ impl Center {
         }
     }
 
-    /// The popups on screen, the newest first. None while held.
+    /// The popups on screen, the newest first. Only critical ones while held.
     pub fn popups(&self) -> Vec<Shown> {
-        if self.held {
-            return Vec::new();
-        }
-        let mut shown: Vec<_> = self.entries.iter().filter(|e| e.shown()).collect();
+        let mut shown: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| e.shown() && (!self.held || e.critical()))
+            .collect();
         shown.sort_by_key(|e| std::cmp::Reverse(e.born));
         shown.into_iter().map(|e| self.describe(e)).collect()
     }

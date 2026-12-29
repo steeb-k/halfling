@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -31,6 +32,133 @@ pub fn spawn(
         .name("files".into())
         .spawn(move || run(&files, watcher, &events, on_change))?;
     Ok(())
+}
+
+/// How deep below a root directories are watched.
+const DEPTH: usize = 5;
+
+/// Calls `on_change` from a new thread, once when watching has started and then
+/// whenever something in or below the directories `roots` may have changed,
+/// appeared or gone. Stops when `on_change` returns false. If nothing can be
+/// watched, `on_change` is still called once.
+pub fn spawn_tree(
+    roots: Vec<PathBuf>,
+    mut on_change: impl FnMut() -> bool + Send + 'static,
+) -> io::Result<()> {
+    let (send, events) = mpsc::channel();
+    let watcher = notify::recommended_watcher(send);
+    thread::Builder::new()
+        .name("directories".into())
+        .spawn(move || match watcher {
+            Ok(watcher) => run_tree(&roots, watcher, &events, on_change),
+            Err(error) => {
+                log::error!("changes to {roots:?} will not be seen: {error}");
+                on_change();
+            }
+        })?;
+    Ok(())
+}
+
+/// `directory` and those below it, as far as they exist.
+fn tree(directory: &Path, depth: usize, into: &mut BTreeSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    into.insert(directory.to_owned());
+    if depth > 0 && into.len() < 1000 {
+        for entry in entries.filter_map(Result::ok) {
+            if entry.path().is_dir() {
+                tree(&entry.path(), depth - 1, into);
+            }
+        }
+    }
+}
+
+fn run_tree(
+    roots: &[PathBuf],
+    mut watcher: RecommendedWatcher,
+    events: &Events,
+    mut on_change: impl FnMut() -> bool,
+) {
+    let mut watched: BTreeSet<PathBuf> = BTreeSet::new();
+    loop {
+        // The links and missing parts on the way to each root.
+        let entries: BTreeSet<PathBuf> = roots.iter().flat_map(|root| chain(root)).collect();
+        let mut inside = BTreeSet::new();
+        for root in roots {
+            tree(root, DEPTH, &mut inside);
+        }
+        // Watch afresh: a directory may have been replaced under the same name.
+        for dir in &watched {
+            let _ = watcher.unwatch(dir);
+        }
+        watched = entries
+            .iter()
+            .filter_map(|entry| entry.parent().map(PathBuf::from))
+            .chain(inside.iter().cloned())
+            .collect();
+        for dir in &watched {
+            if let Err(error) = watcher.watch(dir, RecursiveMode::NonRecursive) {
+                log::warn!("cannot watch {}: {error}", dir.display());
+            }
+        }
+        // Read only after watching, so that no change slips between.
+        if !on_change() {
+            return;
+        }
+        let relevant = |path: &Path| {
+            entries.contains(path)
+                || inside.contains(path)
+                || path.parent().is_some_and(|dir| inside.contains(dir))
+        };
+        if !wait(events, relevant) {
+            return;
+        }
+    }
+}
+
+/// Waits for a change to a path that is `relevant`, and then for quiet. False
+/// if there will be no more.
+fn wait(events: &Events, relevant: impl Fn(&Path) -> bool) -> bool {
+    let relevant = |event: notify::Result<notify::Event>| match event {
+        // Reading a file is an event too.
+        Ok(event) => {
+            let read_only = matches!(event.kind, EventKind::Access(kind)
+                if kind != AccessKind::Close(AccessMode::Write));
+            event.need_rescan() || (!read_only && event.paths.iter().any(|path| relevant(path)))
+        }
+        Err(error) => {
+            log::warn!("watching files: {error}");
+            true
+        }
+    };
+    loop {
+        let Ok(event) = events.recv() else {
+            return false;
+        };
+        if relevant(event) {
+            break;
+        }
+    }
+    let deadline = Instant::now() + PATIENCE;
+    let mut quiet_at = Instant::now() + QUIET;
+    loop {
+        let wait = quiet_at
+            .min(deadline)
+            .saturating_duration_since(Instant::now());
+        match events.recv_timeout(wait) {
+            Ok(event) => {
+                if relevant(event) {
+                    quiet_at = Instant::now() + QUIET;
+                }
+                if Instant::now() >= deadline {
+                    return true;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => return true,
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
 }
 
 fn run(
@@ -67,47 +195,8 @@ fn run(
             }
         }
 
-        let relevant = |event: notify::Result<notify::Event>| match event {
-            // Reading a file is an event too.
-            Ok(event) => {
-                let read_only = matches!(event.kind, EventKind::Access(kind)
-                    if kind != AccessKind::Close(AccessMode::Write));
-                event.need_rescan()
-                    || (!read_only
-                        && event
-                            .paths
-                            .iter()
-                            .any(|path| entries.contains(path) || dirs.contains(path)))
-            }
-            Err(error) => {
-                log::warn!("watching files: {error}");
-                true
-            }
-        };
-        loop {
-            let Ok(event) = events.recv() else { return };
-            if relevant(event) {
-                break;
-            }
-        }
-        let deadline = Instant::now() + PATIENCE;
-        let mut quiet_at = Instant::now() + QUIET;
-        loop {
-            let wait = quiet_at
-                .min(deadline)
-                .saturating_duration_since(Instant::now());
-            match events.recv_timeout(wait) {
-                Ok(event) => {
-                    if relevant(event) {
-                        quiet_at = Instant::now() + QUIET;
-                    }
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
+        if !wait(events, |path| entries.contains(path) || dirs.contains(path)) {
+            return;
         }
     }
 }
@@ -230,6 +319,32 @@ mod tests {
         fs::create_dir(dir.join("sub")).unwrap();
         fs::write(&file, "three").unwrap();
         assert_eq!(next(&seen).as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn follows_the_directories_below_roots() {
+        let dir = scratch("tree");
+        let root = dir.join("share/applications");
+        let (send, seen) = mpsc::channel();
+        spawn_tree(vec![root.clone()], move || send.send(()).is_ok()).unwrap();
+        let next = || {
+            seen.recv_timeout(Duration::from_secs(5)).expect("a change");
+        };
+        next();
+        // Not there yet, then there, then something in a directory below it.
+        fs::create_dir_all(&root).unwrap();
+        next();
+        fs::create_dir(root.join("sub")).unwrap();
+        next();
+        fs::write(root.join("sub/a.desktop"), "x").unwrap();
+        next();
+        fs::remove_file(root.join("sub/a.desktop")).unwrap();
+        next();
+        // Something beside the way there is nothing to it.
+        while seen.recv_timeout(Duration::from_millis(500)).is_ok() {}
+        fs::write(dir.join("unrelated"), "x").unwrap();
+        assert!(seen.recv_timeout(Duration::from_millis(500)).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

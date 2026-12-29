@@ -19,6 +19,8 @@ use halfling_ipc::display::{ChangeEnd, Display, OutputChange};
 pub const COUNTDOWN: Duration = Duration::from_secs(15);
 
 const JOURNAL: &str = "display-pending.json";
+/// What a journal says once its change is over, should it not go away.
+const OVER: &[u8] = br#"{"over":true}"#;
 
 /// The writes that make `changes`, given what is connected and what `[niri]`
 /// already configures.
@@ -144,6 +146,11 @@ impl Pending {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
             Err(error) => return Some(Err(format!("{}: {error}", journal.display()))),
         };
+        // Kept, or already taken back, by a shell that could not delete it.
+        if text.starts_with(OVER) {
+            remove_synced(&journal);
+            return None;
+        }
         let saved = match serde_json::from_slice::<Saved>(&text) {
             Ok(saved) => saved,
             // Nothing can be done with it, now or later.
@@ -318,6 +325,11 @@ impl Pending {
         self.state = State::Idle;
         self.end = Some(end);
         if let Some(journal) = self.journal() {
+            // First say so in the file itself: that takes only the file being
+            // writable, where deleting it takes the directory.
+            if let Err(error) = mark_over(&journal) {
+                log::warn!("{}: {error}", journal.display());
+            }
             remove_synced(&journal);
         }
     }
@@ -395,6 +407,22 @@ fn remove_synced(journal: &Path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => log::warn!("{}: {error}", journal.display()),
     }
+}
+
+/// Records in the journal that there is nothing to take back, so that a journal
+/// that stays behind cannot undo a change that was kept.
+fn mark_over(journal: &Path) -> io::Result<()> {
+    use std::io::Write as _;
+
+    let mut file = match fs::OpenOptions::new().write(true).open(journal) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // Overwritten from the start: a half done write is not a journal either.
+    file.write_all(OVER)?;
+    file.set_len(OVER.len() as u64)?;
+    file.sync_all()
 }
 
 /// Written whole and to the disk, before the change it is the way back from.
@@ -499,6 +527,42 @@ mod tests {
         assert_eq!(pending.status(now), (None, Some(ChangeEnd::Kept)));
         assert!(pending.keep(now).is_err());
         assert!(!pending.revert(ChangeEnd::Reverted));
+    }
+
+    #[test]
+    fn a_kept_change_stays_when_the_journal_cannot_be_deleted() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let scratch = Scratch::new("stuck");
+        let mut pending = scratch.pending();
+        let now = Instant::now();
+        scratch.counting(&mut pending, 1, now);
+        let state = scratch.dir.join("state");
+        // Nothing can be removed from it; the journal can still be written.
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap();
+        pending.keep(now).unwrap();
+        assert!(scratch.pending().recover().is_none());
+        assert!(scratch.text().contains("scale = 1.5"));
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        // Gone at the next start that can.
+        assert!(scratch.pending().recover().is_none());
+        assert!(!scratch.journal());
+        assert!(scratch.text().contains("scale = 1.5"));
+    }
+
+    #[test]
+    fn a_half_overwritten_journal_takes_nothing_back() {
+        let scratch = Scratch::new("torn");
+        let mut pending = scratch.pending();
+        scratch.counting(&mut pending, 1, Instant::now());
+        let journal = scratch.dir.join("state").join(JOURNAL);
+        // As a power cut between the writing and the shortening would leave it.
+        let mut text = fs::read(&journal).unwrap();
+        text[..OVER.len()].copy_from_slice(OVER);
+        fs::write(&journal, text).unwrap();
+        assert!(scratch.pending().recover().is_none());
+        assert!(scratch.text().contains("scale = 1.5"));
+        assert!(!scratch.journal());
     }
 
     #[test]

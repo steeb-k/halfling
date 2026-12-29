@@ -3,8 +3,10 @@
 mod app;
 mod bar;
 mod display_change;
+mod launcher;
 mod notifications;
 mod osd;
+mod panels;
 mod quick_settings;
 mod server;
 mod session;

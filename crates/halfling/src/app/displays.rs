@@ -224,7 +224,7 @@ impl Shell {
             return;
         }
         if self.pending.expire(now) {
-            log::info!("display change not kept in time; reverted");
+            log::info!("display change not kept in time; {}", self.revert_outcome());
             self.reverted();
         } else if let Some(left) = self.pending.remaining(id, now) {
             self.schedule(id, left);
@@ -242,17 +242,20 @@ impl Shell {
         if !self.pending.revert(ChangeEnd::Reverted) {
             return error("no display change is waiting");
         }
-        self.answer(error("the change was reverted"));
+        self.answer(error(format!("the change is {}", self.revert_outcome())));
         self.reverted();
-        match self.pending.status(Instant::now()).1 {
-            Some(ChangeEnd::RevertFailed(reason)) => error(format!("cannot revert: {reason}")),
-            _ => Response::Ok,
+        match self.pending.waiting() {
+            Some(reason) => error(format!("waiting to revert: {reason}")),
+            None => Response::Ok,
         }
     }
 
     pub(super) fn lease_lost(&mut self, connection: u64) {
         if self.pending.lease_lost(connection) {
-            log::info!("whoever changed the displays went away; reverted");
+            log::info!(
+                "whoever changed the displays went away; {}",
+                self.revert_outcome()
+            );
             self.applying = None;
             self.reverted();
         }
@@ -262,8 +265,21 @@ impl Shell {
     fn abandon(&mut self, reason: String) {
         log::warn!("display change: {reason}");
         self.pending.revert(ChangeEnd::Reverted);
+        let reason = match self.pending.waiting() {
+            Some(problem) => format!("{reason}\nWaiting to revert the file: {problem}"),
+            None => reason,
+        };
         self.answer(error(reason));
         self.reverted();
+    }
+
+    /// What became of a change that was just to be taken back.
+    fn revert_outcome(&self) -> &'static str {
+        if self.pending.waiting().is_some() {
+            "waiting to be reverted"
+        } else {
+            "reverted"
+        }
     }
 
     fn answer(&mut self, response: Response) {
@@ -283,10 +299,8 @@ impl Shell {
 
     /// Brings niri's files back in line with a restored user file.
     fn reverted(&mut self) {
-        if let Some(ChangeEnd::RevertFailed(reason)) = self.pending.status(Instant::now()).1 {
-            log::error!(
-                "cannot revert the display change yet; trying again when the file changes: {reason}"
-            );
+        if let Some(reason) = self.pending.waiting() {
+            log::error!("waiting to revert the display change until the file changes: {reason}");
         }
         if let Err(reason) = self.reload(false) {
             log::warn!("{reason}");
