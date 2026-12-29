@@ -1,7 +1,7 @@
 //! Which formats of an offer are worth keeping, and what becomes of their
 //! bytes.
 
-use super::model::{Format, HTML, IMAGES, TEXT, URIS};
+use super::model::{Format, HTML, IMAGES, TEXT, URIS, uris};
 
 /// The type password managers mark secrets with: KeePassXC, Bitwarden (through
 /// arboard) and `wl-copy --sensitive`.
@@ -93,6 +93,9 @@ pub fn build(parts: Vec<(Want, Vec<u8>)>) -> Option<Vec<Format>> {
                 _ => continue,
             }
         }
+        if want.role == Role::Uris && uris(&data).next().is_none() {
+            continue;
+        }
         if !data.is_empty() {
             formats.push(Format {
                 mime: want.mime,
@@ -170,5 +173,6 @@ mod tests {
         assert_eq!(&*built[0].data.0, b"a");
         assert_eq!(build(parts(&[(TEXT, b"  "), (HTML, b"<p>")])), None);
         assert_eq!(build(parts(&[("image/png", b"")])), None);
+        assert_eq!(build(parts(&[(URIS, b"# nothing\r\n\r\n")])), None);
     }
 }

@@ -8,7 +8,7 @@
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use wayland_client::backend::WaylandError;
@@ -31,6 +31,10 @@ use super::offer::SECRET_HINT;
 /// The most types of one offer looked at, and the longest name of one.
 const TYPES: usize = 100;
 const NAME: usize = 200;
+/// How long after a connection was lost another is tried, doubled each time it
+/// fails up to the longest.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
 /// The types an offer has, as they are announced.
 #[derive(Default)]
@@ -175,9 +179,14 @@ fn flush(connection: &Connection) -> Result<bool, String> {
     }
 }
 
-/// Waits for the compositor, a pipe, the shell or a deadline, and reads what
-/// the compositor sent.
-fn wait(link: Option<(&mut Link, bool)>, engine: &Engine, wake: &OwnedFd) -> Result<(), String> {
+/// Waits for the compositor, a pipe, the shell or a deadline (`until`, or one of
+/// the engine's), and reads what the compositor sent.
+fn wait(
+    link: Option<(&mut Link, bool)>,
+    engine: &Engine,
+    wake: &OwnedFd,
+    until: Option<Instant>,
+) -> Result<(), String> {
     let mut guard = None;
     let mut full = false;
     if let Some((link, unsent)) = link {
@@ -189,7 +198,8 @@ fn wait(link: Option<(&mut Link, bool)>, engine: &Engine, wake: &OwnedFd) -> Res
         }
     }
 
-    let timeout = engine.deadline().and_then(|deadline| {
+    let deadline = engine.deadline().into_iter().chain(until).min();
+    let timeout = deadline.and_then(|deadline| {
         Timespec::try_from(deadline.saturating_duration_since(Instant::now())).ok()
     });
     let compositor = guard.as_ref().map(|guard| guard.connection_fd());
@@ -233,6 +243,7 @@ fn turn(
     link: Option<&mut Link>,
     state: &mut Wayland,
     wake: &OwnedFd,
+    until: Option<Instant>,
     publish: &impl Fn(State),
 ) -> Result<(), String> {
     let link = match link {
@@ -256,11 +267,11 @@ fn turn(
             None
         }
     };
-    state.engine.save();
+    state.engine.save(Instant::now());
     if let Some(new) = state.engine.take_state() {
         publish(new);
     }
-    wait(link, &state.engine, wake)
+    wait(link, &state.engine, wake, until)
 }
 
 /// Runs until the shell drops its end of `commands`. `publish` is told each new
@@ -272,7 +283,10 @@ pub fn run(engine: Engine, commands: &Receiver<Command>, wake: &OwnedFd, publish
         finished: false,
     };
     let mut link = None;
-    let mut connected = false;
+    // The first time as soon as possible; after that only to replace one lost.
+    let mut connect_at = Some(Instant::now());
+    let mut pause = FIRST_PAUSE;
+    let mut connected = None;
     loop {
         let mut woken = [0; 64];
         while rustix::io::read(wake.as_fd(), &mut woken).is_ok_and(|n| n > 0) {}
@@ -284,22 +298,37 @@ pub fn run(engine: Engine, commands: &Receiver<Command>, wake: &OwnedFd, publish
             }
         }
         // Not before the history is read and it is known what is to be kept.
-        if !connected && state.engine.configured() {
-            connected = true;
+        let now = Instant::now();
+        if connect_at.is_some_and(|at| now >= at) && state.engine.configured() {
+            connect_at = None;
             match Link::new() {
                 Ok(new) => {
                     link = Some(new);
+                    connected = Some(now);
                     state.engine.set_available(true);
                 }
-                Err(error) => log::warn!("the clipboard is not watched: {error}"),
+                Err(error) => {
+                    log::warn!("the clipboard is not watched: {error}");
+                    // A compositor without data control will not get it.
+                    if connected.is_some() {
+                        connect_at = Some(now + pause);
+                        pause = (pause * 2).min(LONGEST_PAUSE);
+                    }
+                }
             }
         }
-        if let Err(error) = turn(link.as_mut(), &mut state, wake, &publish) {
+        let until = connect_at.filter(|_| state.engine.configured());
+        if let Err(error) = turn(link.as_mut(), &mut state, wake, until, &publish) {
             log::warn!("the clipboard is no longer watched: {error}");
             link = None;
             state.source = None;
             state.finished = false;
             state.engine.set_available(false);
+            if connected.is_some_and(|since| since.elapsed() > LONGEST_PAUSE) {
+                pause = FIRST_PAUSE;
+            }
+            connect_at = Some(Instant::now() + pause);
+            pause = (pause * 2).min(LONGEST_PAUSE);
         }
     }
 }

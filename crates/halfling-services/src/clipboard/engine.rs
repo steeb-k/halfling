@@ -25,6 +25,8 @@ const CAPTURES: usize = 8;
 const SENDS: usize = 32;
 /// The most that all unpinned entries together may take.
 const BUDGET: usize = 256 * 1024 * 1024;
+/// How long after the files could not be written that is tried again.
+const SAVE_AGAIN: Duration = Duration::from_secs(60);
 /// A type of our own on each offer, to know it by when it comes back.
 const MARKER: &str = "application/x-halfling-clipboard;offer=";
 
@@ -77,6 +79,8 @@ pub struct Engine {
     available: bool,
     /// The files are behind the history.
     unsaved: bool,
+    /// They could not be brought up to it, and that is tried again then.
+    save_again_at: Option<Instant>,
     /// The shell is behind.
     untold: bool,
 }
@@ -96,6 +100,7 @@ impl Engine {
             nonce,
             available: false,
             unsaved: false,
+            save_again_at: None,
             untold: true,
         }
     }
@@ -110,6 +115,8 @@ impl Engine {
         self.untold = true;
         if !available {
             self.captures.clear();
+            self.offers.clear();
+            self.keeper.lost();
             self.restore_at = None;
         }
     }
@@ -133,24 +140,26 @@ impl Engine {
         self.untold = true;
     }
 
-    /// Writes the history, if it is to be kept and has changed.
-    pub fn save(&mut self) {
-        let persist = self.settings.as_ref().is_some_and(|s| s.persist);
-        if !std::mem::take(&mut self.unsaved) || !persist {
+    /// Brings the files up to the history if it has changed: writes them, or
+    /// sees to it that there are none if it is not to be kept.
+    pub fn save(&mut self, now: Instant) {
+        let (Some(settings), Some(disk)) = (&self.settings, &mut self.disk) else {
+            return;
+        };
+        if !std::mem::take(&mut self.unsaved) {
             return;
         }
-        if let Some(disk) = &mut self.disk
-            && let Err(error) = disk.save(&self.history)
-        {
-            log::warn!("the clipboard history was not saved: {error}");
-        }
-    }
-
-    fn wipe(&mut self) {
-        if let Some(disk) = &mut self.disk
-            && let Err(error) = disk.wipe()
-        {
-            log::warn!("the clipboard history was not removed from disk: {error}");
+        let (result, failure) = if settings.persist {
+            (disk.save(&self.history), "not saved")
+        } else {
+            (disk.wipe(), "not removed from disk")
+        };
+        let again = self.save_again_at.take().is_some();
+        if let Err(error) = result {
+            if !again {
+                log::warn!("the clipboard history was {failure}: {error}");
+            }
+            self.save_again_at = Some(now + SAVE_AGAIN);
         }
     }
 
@@ -190,21 +199,15 @@ impl Engine {
     fn configure(&mut self, settings: Settings) {
         match &self.settings {
             None => {
-                if !settings.persist {
-                    self.wipe();
-                } else if let Some(disk) = &mut self.disk {
+                if settings.persist
+                    && let Some(disk) = &mut self.disk
+                {
                     self.history = disk.load(BUDGET);
-                    // Rids the directory of what nothing names.
-                    self.unsaved = true;
                 }
+                // Rids the directory of what nothing names, or of everything.
+                self.unsaved = true;
             }
-            Some(old) if old.persist != settings.persist => {
-                if settings.persist {
-                    self.unsaved = true;
-                } else {
-                    self.wipe();
-                }
-            }
+            Some(old) if old.persist != settings.persist => self.unsaved = true,
             Some(_) => {}
         }
         if !settings.enabled {
@@ -252,6 +255,9 @@ impl Engine {
             }
         }
         mimes.push(format!("{MARKER}{}.{serial}", self.nonce));
+        // The one before is destroyed when this one is set, and asks for nothing
+        // more. Nor is it told that it was canceled.
+        self.offers.clear();
         self.offers.insert(serial, entry);
         self.actions.push(Action::Offer { serial, mimes });
     }
@@ -394,7 +400,11 @@ impl Engine {
             .filter_map(|part| part.reading.as_ref())
             .map(Incoming::deadline);
         let writes = self.sends.iter().map(Outgoing::deadline);
-        reads.chain(writes).chain(self.restore_at).min()
+        reads
+            .chain(writes)
+            .chain(self.restore_at)
+            .chain(self.save_again_at)
+            .min()
     }
 
     /// Moves what can be moved and does what has come due.
@@ -423,6 +433,9 @@ impl Engine {
         {
             let capture = self.captures.remove(at);
             self.record(capture, now);
+        }
+        if self.save_again_at.is_some_and(|at| now >= at) {
+            self.unsaved = true;
         }
         if self.restore_at.is_some_and(|at| now >= at) {
             self.restore_at = None;

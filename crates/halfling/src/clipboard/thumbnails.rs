@@ -13,6 +13,8 @@ use halfling_services::clipboard::{Data, Entry, dimensions};
 /// A thumbnail fits in this.
 pub const WIDTH: i32 = 160;
 pub const HEIGHT: i32 = 90;
+/// Made this much larger, to be sharp on displays with a scale.
+const SHARP: i32 = 2;
 /// Larger pictures are not decoded at all.
 const SIDE: u32 = 16384;
 const PIXELS: u64 = 40_000_000;
@@ -41,8 +43,8 @@ fn decode(data: &[u8]) -> Option<gdk::Texture> {
             loader.set_size(0, 0);
             return;
         }
-        let scale = (f64::from(WIDTH) / f64::from(width))
-            .min(f64::from(HEIGHT) / f64::from(height))
+        let scale = (f64::from(WIDTH * SHARP) / f64::from(width))
+            .min(f64::from(HEIGHT * SHARP) / f64::from(height))
             .min(1.0);
         let side = |side: i32| ((f64::from(side) * scale).round() as i32).max(1);
         loader.set_size(side(width), side(height));
@@ -53,6 +55,20 @@ fn decode(data: &[u8]) -> Option<gdk::Texture> {
     written.ok()?;
     closed.ok()?;
     Some(gdk::Texture::for_pixbuf(&loader.pixbuf()?))
+}
+
+/// The picture at the size it is shown at, which is less than it has pixels.
+pub fn sized(texture: &gdk::Texture) -> Option<gdk::Paintable> {
+    let (width, height) = (texture.width() as f32, texture.height() as f32);
+    let scale = (WIDTH as f32 / width).min(HEIGHT as f32 / height).min(1.0);
+    let (width, height) = (width * scale, height * scale);
+    let snapshot = gtk::Snapshot::new();
+    snapshot.append_scaled_texture(
+        texture,
+        gtk::gsk::ScalingFilter::Trilinear,
+        &gtk::graphene::Rect::new(0.0, 0.0, width, height),
+    );
+    snapshot.to_paintable(Some(&gtk::graphene::Size::new(width, height)))
 }
 
 /// Told when a picture has been made, or could not be.

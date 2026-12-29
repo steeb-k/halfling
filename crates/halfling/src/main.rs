@@ -25,7 +25,19 @@ const APP_ID: &str = "dev.halfling.Shell";
 /// Sets the log level, for example `debug` or `halfling=debug`.
 const LOG_ENV: &str = "HALFLING_LOG";
 
+/// Gives memory for anything large back to the system as soon as it is free.
+/// Left to itself, glibc stops doing so after the first few large copies on the
+/// clipboard, and a cleared history would still take up its size.
+fn return_large_memory() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: called before there are other threads.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
 fn main() {
+    return_large_memory();
     let env = env_logger::Env::new().filter_or(LOG_ENV, "info");
     let mut logger = env_logger::Builder::from_env(env);
     // The journal already records the time.

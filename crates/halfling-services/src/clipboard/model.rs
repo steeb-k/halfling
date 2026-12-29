@@ -118,15 +118,9 @@ impl Entry {
     }
 
     fn uris(&self) -> Vec<&str> {
-        let Some(list) = self.format(URIS) else {
-            return Vec::new();
-        };
-        std::str::from_utf8(&list.data.0)
+        self.format(URIS)
+            .map(|list| uris(&list.data.0).collect())
             .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .collect()
     }
 
     pub fn kind(&self) -> Kind {
@@ -180,6 +174,26 @@ impl Entry {
     }
 }
 
+/// The addresses in a `text/uri-list`.
+pub fn uris(list: &[u8]) -> impl Iterator<Item = &str> {
+    std::str::from_utf8(list)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+/// Characters that make what follows run the other way, which could make a
+/// preview say something else than the text does.
+fn turns_direction(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Starts a new line where one is shown, though `lines` does not split there.
+fn breaks_line(c: char) -> bool {
+    matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 /// How far into a text a search looks, in bytes.
 const SEARCHED: usize = 64 * 1024;
 
@@ -187,7 +201,11 @@ fn clip(line: &str, width: usize) -> String {
     let mut clipped: String = line
         .chars()
         .take(width)
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|&c| !turns_direction(c))
+        .map(|c| match c {
+            c if c.is_control() || breaks_line(c) => ' ',
+            c => c,
+        })
         .collect();
     if line.chars().nth(width).is_some() {
         clipped.push('…');
@@ -535,6 +553,8 @@ mod tests {
         let preview = text.preview(2, 80);
         assert_eq!((preview.text.as_str(), preview.more), ("one [31m\ntwo", 2));
         assert_eq!(text.preview(1, 2).text, "on…");
+        let tricky = entry(formats(TEXT, "a\u{202e}cod\u{2029}b\u{2066}c".as_bytes()));
+        assert_eq!(tricky.preview(3, 80).text, "acod bc");
 
         let link = entry(formats(TEXT, b" https://example.org/a \n"));
         assert_eq!(link.kind(), Kind::Link);

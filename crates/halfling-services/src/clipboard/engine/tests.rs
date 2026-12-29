@@ -43,19 +43,19 @@ impl Test {
         let now = Instant::now();
         engine.command(Command::Configure(settings), now);
         engine.set_available(true);
-        engine.save();
+        engine.save(now);
         Self { engine, now }
     }
 
     fn command(&mut self, command: Command) {
         self.engine.command(command, self.now);
-        self.engine.save();
+        self.engine.save(self.now);
     }
 
     fn pass(&mut self, time: Duration) {
         self.now += time;
         self.engine.run(self.now);
-        self.engine.save();
+        self.engine.save(self.now);
     }
 
     /// A program copies these. Returns the types that were asked for.
@@ -229,6 +229,34 @@ fn emptying_our_offer_is_respected() {
     test.empty();
     test.pass(SETTLE * 2);
     assert!(test.engine.take_actions().is_empty());
+}
+
+#[test]
+fn replaced_offers_are_not_held_on_to() {
+    let mut test = Test::new(None, settings());
+    test.text("a");
+    test.text("b");
+    for text in ["a", "b", "a"] {
+        test.command(Command::Choose(test.id(text)));
+    }
+    assert_eq!(test.engine.offers.len(), 1);
+}
+
+#[test]
+fn after_a_lost_connection_it_starts_afresh() {
+    let mut test = Test::new(None, settings());
+    test.text("a");
+    test.command(Command::Choose(test.id("a")));
+    let (_, mimes) = offered(&test.engine.take_actions());
+    test.engine.set_available(false);
+    test.engine.set_available(true);
+    test.empty();
+    test.pass(SETTLE * 2);
+    assert!(test.engine.take_actions().is_empty());
+    // Nothing of before is taken for an offer of ours.
+    assert!(test.engine.offers.is_empty());
+    test.engine.selection(Some(&mimes), |_, _| {}, test.now);
+    assert_eq!(test.engine.captures.len(), 1);
 }
 
 #[test]
@@ -497,5 +525,44 @@ fn a_broken_or_hostile_index_loses_only_what_is_broken() {
     assert!(!clipboard.join("9-9-0.blob").exists());
     test.text("new");
     assert_eq!(test.texts(), ["new", "good"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn what_cannot_be_written_does_not_keep_the_rest_from_disk() {
+    let dir = scratch("unwritable");
+    let clipboard = dir.join("clipboard");
+    let mut test = Test::new(Some(&dir), settings());
+    test.text("old");
+    let old = clipboard.join("1-1-0.blob");
+    assert!(old.is_file());
+    // Neither the index nor the next entry can be put in place, which is what
+    // a full disk comes to.
+    fs::remove_file(clipboard.join("index.json")).unwrap();
+    fs::create_dir_all(clipboard.join("index.json/x")).unwrap();
+    fs::create_dir_all(clipboard.join("2-2-0.blob/x")).unwrap();
+    test.text("new");
+    test.command(Command::Clear);
+    assert!(!old.exists(), "removed all the same");
+    assert!(test.engine.deadline().is_some());
+
+    test.text("newer");
+    test.text("newest");
+    fs::remove_dir_all(clipboard.join("index.json")).unwrap();
+    test.pass(SAVE_AGAIN);
+    assert!(test.engine.deadline().is_none());
+    assert_eq!(
+        Test::new(Some(&dir), settings()).texts(),
+        ["newest", "newer"]
+    );
+    // Not halfling's, whatever they are called.
+    for name in ["notes.tmp", "a-b-c.blob", "1-2.blob"] {
+        fs::write(clipboard.join(name), "").unwrap();
+    }
+    test.command(Command::Configure(Settings {
+        persist: false,
+        ..settings()
+    }));
+    assert_eq!(fs::read_dir(&clipboard).unwrap().count(), 4);
     fs::remove_dir_all(dir).unwrap();
 }

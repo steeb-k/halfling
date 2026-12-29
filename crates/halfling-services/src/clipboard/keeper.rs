@@ -108,6 +108,12 @@ impl Keeper {
         }
     }
 
+    /// The compositor is gone, and our offer with it.
+    pub fn lost(&mut self) {
+        self.live = None;
+        self.holder = Self::default().holder;
+    }
+
     /// The offer numbered `token` has been read.
     pub fn read(&mut self, token: u64, entry: Option<u64>) {
         let made = entry.map_or(Kept::Nothing, Kept::Entry);

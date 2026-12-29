@@ -199,7 +199,8 @@ impl RowWidgets {
 
     /// The image's thumbnail, or the icon if there is none to be had.
     fn set_picture(&self, texture: Option<&gdk::Texture>) {
-        self.picture.set_paintable(texture);
+        self.picture
+            .set_paintable(texture.and_then(thumbnails::sized).as_ref());
         self.picture.set_visible(texture.is_some());
         self.icon.set_visible(texture.is_none());
     }
@@ -349,6 +350,8 @@ impl Picker {
         scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scrolled.set_vexpand(true);
         scrolled.set_child(Some(&list));
+        // It would be a stop for Tab at which nothing can be done.
+        scrolled.set_focusable(false);
         card.append(&scrolled);
 
         // Asked in the card itself: a dialog may not have a layer surface as

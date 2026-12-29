@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::model::{Entry, Format, History, IMAGES, known_mime};
+use super::model::{Entry, Format, History, IMAGES, TEXT, known_mime};
 
 const DIRECTORY: &str = "clipboard";
 const INDEX: &str = "index.json";
@@ -49,9 +49,14 @@ fn blob(id: u64, content: u64, at: usize) -> String {
     format!("{id}-{content}-{at}{BLOB}")
 }
 
-/// Whether halfling made a file of this name.
+/// Whether halfling makes files of this name.
 fn ours(name: &str) -> bool {
-    name == INDEX || name.ends_with(BLOB) || name.ends_with(PARTIAL)
+    let name = name.strip_suffix(PARTIAL).unwrap_or(name);
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    name == INDEX
+        || name
+            .strip_suffix(BLOB)
+            .is_some_and(|name| name.split('-').count() == 3 && name.split('-').all(number))
 }
 
 /// A regular file no larger than `most`. Not a link, a pipe or a device.
@@ -142,9 +147,13 @@ impl Disk {
                     LARGEST_TEXT
                 };
                 let path = self.directory.join(blob(record.id, record.content, at));
+                let data = read_file(&path, most)?;
+                if mime == TEXT && std::str::from_utf8(&data).is_err() {
+                    return Err(io::Error::other("its text is damaged"));
+                }
                 Ok(Format {
                     mime,
-                    data: read_file(&path, most)?.into(),
+                    data: data.into(),
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -174,33 +183,55 @@ impl Disk {
         // One left by a shell that was killed is not reused: its mode and what
         // it may be a link to are unknown.
         let _ = fs::remove_file(&partial);
-        let mut file = OpenOptions::new()
+        let written = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&partial)?;
-        file.set_permissions(Permissions::from_mode(0o600))?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(partial, self.directory.join(name))
+            .open(&partial)
+            .and_then(|mut file| {
+                file.set_permissions(Permissions::from_mode(0o600))?;
+                file.write_all(bytes)?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&partial, self.directory.join(name)));
+        if written.is_err() {
+            // On a full disk it would be in the way of the next one.
+            let _ = fs::remove_file(&partial);
+        }
+        written
     }
 
     /// Brings the directory in line with the history: new files first, then the
-    /// index, then what nothing names any longer goes.
+    /// index, then what nothing names any longer goes. That goes even if the
+    /// rest cannot be written: what was removed must not outlive a full disk.
     pub fn save(&mut self, history: &History) -> io::Result<()> {
         self.make_directory()?;
-        let mut named = HashSet::new();
+        let mut named: HashSet<String> = history
+            .entries()
+            .iter()
+            .flat_map(|entry| (0..entry.formats.len()).map(|at| blob(entry.id, entry.content, at)))
+            .collect();
+        named.insert(INDEX.to_owned());
+        let written = self.write_history(history);
+        let removed = self.remove_files(|name| !named.contains(name));
+        self.known.retain(|name| named.contains(name));
+        if written.is_err() {
+            // There may be room now.
+            self.write_history(history)?;
+        }
+        removed?;
+        File::open(&self.directory)?.sync_all()
+    }
+
+    /// Writes the files that are not there yet, and the index. An entry that
+    /// cannot be written is left out, and does not keep the others from it.
+    fn write_history(&mut self, history: &History) -> io::Result<()> {
+        let mut failed = None;
         let mut records = Vec::new();
         for entry in history.entries() {
-            for (at, format) in entry.formats.iter().enumerate() {
-                let name = blob(entry.id, entry.content, at);
-                let there = self.known.contains(&name)
-                    && fs::symlink_metadata(self.directory.join(&name))
-                        .is_ok_and(|m| m.is_file() && m.len() == format.data.0.len() as u64);
-                if !there {
-                    self.write(&name, &format.data.0)?;
-                }
-                named.insert(name);
+            if let Err(error) = self.write_entry(entry) {
+                failed = failed.or(Some(error));
+                continue;
             }
             records.push(Record {
                 id: entry.id,
@@ -216,29 +247,42 @@ impl Disk {
             "entries": records,
         });
         self.write(INDEX, &serde_json::to_vec(&index)?)?;
-        named.insert(INDEX.to_owned());
-        self.remove_files(|name| !named.contains(name))?;
-        self.known = named;
-        File::open(&self.directory)?.sync_all()
+        failed.map_or(Ok(()), Err)
     }
 
+    fn write_entry(&mut self, entry: &Entry) -> io::Result<()> {
+        for (at, format) in entry.formats.iter().enumerate() {
+            let name = blob(entry.id, entry.content, at);
+            let there = self.known.contains(&name)
+                && fs::symlink_metadata(self.directory.join(&name))
+                    .is_ok_and(|m| m.is_file() && m.len() == format.data.0.len() as u64);
+            if !there {
+                self.write(&name, &format.data.0)?;
+                self.known.insert(name);
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes those of our files that are `gone`, as many as it can.
     fn remove_files(&self, gone: impl Fn(&str) -> bool) -> io::Result<()> {
         let listing = match fs::read_dir(&self.directory) {
             Ok(listing) => listing,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
+        let mut failed = None;
         for file in listing {
             let file = file?;
-            if file
-                .file_name()
-                .to_str()
-                .is_some_and(|name| ours(name) && gone(name))
-            {
-                fs::remove_file(file.path())?;
+            let name = file.file_name();
+            // A link counts as itself. A directory was not made by halfling.
+            let doomed = name.to_str().is_some_and(|name| ours(name) && gone(name))
+                && !file.file_type().is_ok_and(|kind| kind.is_dir());
+            if doomed && let Err(error) = fs::remove_file(file.path()) {
+                failed = failed.or(Some(error));
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// Removes the history from disk.
