@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -59,16 +60,26 @@ pub fn spawn_tree(
     Ok(())
 }
 
-/// `directory` and those below it, as far as they exist.
-fn tree(directory: &Path, depth: usize, into: &mut BTreeSet<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+/// `directory` and those below it, as far as they exist. Each once, whatever
+/// links lead to it.
+fn tree(
+    directory: &Path,
+    depth: usize,
+    visited: &mut BTreeSet<(u64, u64)>,
+    into: &mut BTreeSet<PathBuf>,
+) {
+    let (Ok(entries), Ok(metadata)) = (std::fs::read_dir(directory), std::fs::metadata(directory))
+    else {
         return;
     };
+    if visited.len() >= 1000 || !visited.insert((metadata.dev(), metadata.ino())) {
+        return;
+    }
     into.insert(directory.to_owned());
-    if depth > 0 && into.len() < 1000 {
+    if depth > 0 {
         for entry in entries.filter_map(Result::ok) {
             if entry.path().is_dir() {
-                tree(&entry.path(), depth - 1, into);
+                tree(&entry.path(), depth - 1, visited, into);
             }
         }
     }
@@ -86,7 +97,7 @@ fn run_tree(
         let entries: BTreeSet<PathBuf> = roots.iter().flat_map(|root| chain(root)).collect();
         let mut inside = BTreeSet::new();
         for root in roots {
-            tree(root, DEPTH, &mut inside);
+            tree(root, DEPTH, &mut BTreeSet::new(), &mut inside);
         }
         // Watch afresh: a directory may have been replaced under the same name.
         for dir in &watched {
@@ -340,6 +351,12 @@ mod tests {
         next();
         fs::remove_file(root.join("sub/a.desktop")).unwrap();
         next();
+        // A link back up is no new place.
+        symlink(".", root.join("loop")).unwrap();
+        next();
+        let mut inside = BTreeSet::new();
+        tree(&root, DEPTH, &mut BTreeSet::new(), &mut inside);
+        assert_eq!(inside, BTreeSet::from([root.clone(), root.join("sub")]));
         // Something beside the way there is nothing to it.
         while seen.recv_timeout(Duration::from_millis(500)).is_ok() {}
         fs::write(dir.join("unrelated"), "x").unwrap();

@@ -65,10 +65,12 @@ fn show_named(image: &gtk::Image, name: Option<&str>) {
         })
         .filter(|name| theme.has_icon(name))
         .unwrap_or(GENERIC);
-    // Preloading decodes on a thread of GTK's.
+    // Preloading decodes on a thread of GTK's. No fallback is named: GTK prefers
+    // one from the desktop's theme to an application's own icon, which is in
+    // `hicolor`.
     let paintable = theme.lookup_icon(
         name,
-        &[GENERIC],
+        &[],
         SIZE,
         image.scale_factor(),
         image.direction(),

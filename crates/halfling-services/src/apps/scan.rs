@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use super::{App, Environment, entry, launch::find_program, search::fold};
@@ -12,6 +14,10 @@ const LARGEST: u64 = 512 * 1024;
 const DEPTH: usize = 5;
 /// The most files looked at.
 const MOST: usize = 10_000;
+/// The most directories looked in below one of the `applications`.
+const MOST_DIRECTORIES: usize = 1000;
+/// `O_NONBLOCK`: opening a pipe does not wait for its other end.
+const NO_WAITING: i32 = 0o4000;
 
 /// Every application to show, by name. An entry in an earlier directory stands
 /// for all those of the same id after it, also when it says not to show it.
@@ -21,7 +27,7 @@ pub fn scan(environment: &Environment) -> Vec<App> {
     let installed = |program: &str| find_program(program, &environment.path, None).is_some();
     for directory in &environment.directories {
         let mut files = Vec::new();
-        collect(directory, "", DEPTH, &mut files);
+        collect(directory, "", DEPTH, &mut HashSet::new(), &mut files);
         for (id, file) in files {
             if seen.len() >= MOST || !seen.insert(id.clone()) {
                 continue;
@@ -41,8 +47,24 @@ pub fn scan(environment: &Environment) -> Vec<App> {
 }
 
 /// The desktop files below `directory`, with their ids: the path below
-/// `applications` with `-` for `/`.
-fn collect(directory: &Path, prefix: &str, depth: usize, files: &mut Vec<(String, PathBuf)>) {
+/// `applications` with `-` for `/`. Each directory counts once, whatever links
+/// lead to it, so that links back up do not list everything again and again.
+fn collect(
+    directory: &Path,
+    prefix: &str,
+    depth: usize,
+    visited: &mut HashSet<(u64, u64)>,
+    files: &mut Vec<(String, PathBuf)>,
+) {
+    let Ok(metadata) = fs::metadata(directory) else {
+        return;
+    };
+    if visited.len() >= MOST_DIRECTORIES
+        || files.len() >= MOST
+        || !visited.insert((metadata.dev(), metadata.ino()))
+    {
+        return;
+    }
     let Ok(entries) = fs::read_dir(directory) else {
         return;
     };
@@ -54,8 +76,14 @@ fn collect(directory: &Path, prefix: &str, depth: usize, files: &mut Vec<(String
         };
         let path = entry.path();
         if path.is_dir() {
-            if depth > 0 && files.len() < MOST {
-                collect(&path, &format!("{prefix}{name}-"), depth - 1, files);
+            if depth > 0 {
+                collect(
+                    &path,
+                    &format!("{prefix}{name}-"),
+                    depth - 1,
+                    visited,
+                    files,
+                );
             }
         } else if name.ends_with(".desktop") {
             files.push((format!("{prefix}{name}"), path));
@@ -64,13 +92,20 @@ fn collect(directory: &Path, prefix: &str, depth: usize, files: &mut Vec<(String
 }
 
 /// Only a regular file of a sensible size: not a pipe or a device, which could
-/// be read for ever.
+/// be read for ever. A translation in another encoding does not cost the entry.
 fn read(file: &Path) -> Option<String> {
-    let metadata = fs::metadata(file).ok()?;
-    if !metadata.is_file() || metadata.len() > LARGEST {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(NO_WAITING)
+        .open(file)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
-    fs::read_to_string(file).ok()
+    // Not what the metadata says, which need not be true of the contents.
+    let mut bytes = Vec::new();
+    file.take(LARGEST + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= LARGEST).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]
@@ -136,6 +171,12 @@ mod tests {
         symlink("/dev/zero", apps.join("zero.desktop")).unwrap();
         symlink("nowhere", apps.join("broken.desktop")).unwrap();
         symlink(".", apps.join("loop")).unwrap();
+        // A few links back up are thousands of directories deeper down.
+        for n in 0..30 {
+            symlink("..", dir.join("store").join(format!("up{n}"))).unwrap();
+        }
+        symlink("../store", apps.join("store")).unwrap();
+        write(&apps.join("nul.desktop"), "\0\0\u{1}garbage\0");
         write(
             &apps.join("huge.desktop"),
             &entry("Huge", &"#".repeat(LARGEST as usize)),
@@ -145,8 +186,31 @@ mod tests {
             ..Environment::default()
         };
         let found = scan(&environment);
-        assert!(found.iter().all(|app| app.name == "Linked"));
-        assert!(found.iter().any(|app| app.id == "a.desktop"));
+        let ids: Vec<_> = found.iter().map(|app| app.id.as_str()).collect();
+        // Once at each place it is, not at each way there.
+        assert_eq!(ids, ["a.desktop", "store-a.desktop"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn other_encodings_and_line_ends_are_read() {
+        let dir = scratch("encodings");
+        fs::create_dir_all(&dir).unwrap();
+        let mut latin = entry("Editor", "Name[fr]=").into_bytes();
+        latin.extend(b"\xc9diteur\n");
+        fs::write(dir.join("latin.desktop"), latin).unwrap();
+        write(
+            &dir.join("dos.desktop"),
+            &entry("Dos", "").replace('\n', "\r\n"),
+        );
+        let environment = Environment {
+            directories: vec![dir.clone()],
+            ..Environment::default()
+        };
+        let found = scan(&environment);
+        let names: Vec<_> = found.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Dos", "Editor"]);
+        assert_eq!(found[0].exec.as_deref(), Some("x"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

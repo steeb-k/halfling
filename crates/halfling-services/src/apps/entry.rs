@@ -8,6 +8,11 @@ use super::search::SearchText;
 use super::{Action, App, DESKTOPS};
 
 const MAIN: &str = "Desktop Entry";
+/// The most characters of a text that is shown or searched, and the most
+/// keywords and actions. Real ones are far from it.
+const TEXT: usize = 500;
+const MOST_KEYWORDS: usize = 200;
+const MOST_ACTIONS: usize = 50;
 
 /// The groups of a desktop file, with values as written.
 struct Groups<'a>(HashMap<&'a str, HashMap<&'a str, &'a str>>);
@@ -113,6 +118,16 @@ fn locales(locale: Option<&str>) -> Vec<String> {
     suffixes
 }
 
+/// A text as it is shown: one line, of a sensible length.
+fn line(value: &str) -> String {
+    let line: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(TEXT)
+        .collect();
+    line.trim().to_owned()
+}
+
 struct Group<'a, 'b> {
     keys: &'b HashMap<&'a str, &'a str>,
     locales: &'b [String],
@@ -139,6 +154,13 @@ impl Group<'_, '_> {
     fn localized(&self, key: &str) -> Option<String> {
         self.localized_raw(key)
             .map(unescape)
+            .filter(|value| !value.is_empty())
+    }
+
+    /// A text to be shown.
+    fn text(&self, key: &str) -> Option<String> {
+        self.localized(key)
+            .map(|value| line(&value))
             .filter(|value| !value.is_empty())
     }
 
@@ -197,7 +219,7 @@ pub(super) fn parse(
     {
         return None;
     }
-    let name = main.localized("Name")?;
+    let name = main.text("Name")?;
     let exec = main.string("Exec");
     let dbus_activatable = main.flag("DBusActivatable");
     if exec.is_none() && !dbus_activatable {
@@ -208,9 +230,10 @@ pub(super) fn parse(
         .map(list)
         .unwrap_or_default()
         .into_iter()
+        .take(MOST_ACTIONS)
         .filter_map(|id| {
             let action = group(&format!("Desktop Action {id}"))?;
-            let name = action.localized("Name")?;
+            let name = action.text("Name")?;
             let exec = action.string("Exec");
             (exec.is_some() || dbus_activatable).then(|| Action {
                 name,
@@ -223,9 +246,16 @@ pub(super) fn parse(
     let mut app = App {
         id: id.to_owned(),
         file: file.to_owned(),
-        generic_name: main.localized("GenericName"),
-        comment: main.localized("Comment"),
-        keywords: main.localized_raw("Keywords").map(list).unwrap_or_default(),
+        generic_name: main.text("GenericName"),
+        comment: main.text("Comment"),
+        keywords: main
+            .localized_raw("Keywords")
+            .map(list)
+            .unwrap_or_default()
+            .iter()
+            .take(MOST_KEYWORDS)
+            .map(|keyword| line(keyword))
+            .collect(),
         icon: main.localized("Icon"),
         directory: main.string("Path"),
         terminal: main.flag("Terminal"),
@@ -268,7 +298,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(app.name, "Files");
-        assert_eq!(app.comment.as_deref(), Some("Look at\tfiles"));
+        assert_eq!(app.comment.as_deref(), Some("Look at files"));
         assert_eq!(app.keywords, ["folder", "a;b"]);
         assert_eq!(app.exec.as_deref(), Some("files %U"));
         assert_eq!(app.directory.as_deref(), Some("/tmp"));
@@ -332,5 +362,32 @@ mod tests {
         }
         let activatable = "[Desktop Entry]\nType=Application\nName=X\nDBusActivatable=true";
         assert!(read(activatable, None).is_some());
+    }
+
+    #[test]
+    fn long_and_odd_texts_are_cut_to_a_line() {
+        let long = "aB".repeat(100_000);
+        let app = read(
+            &format!(
+                "[Desktop Entry]\nType=Application\nName=Two\\nLines\0 {long}\nExec=x {long}\n\
+                 Keywords={}\nActions={}\n[Desktop Action a]\nName=A\nExec=x\n",
+                "k;".repeat(50_000),
+                "a;".repeat(50_000)
+            ),
+            None,
+        )
+        .unwrap();
+        assert!(app.name.starts_with("Two Lines  aB"));
+        assert_eq!(app.name.chars().count(), TEXT);
+        assert_eq!(app.keywords.len(), MOST_KEYWORDS);
+        assert_eq!(app.actions.len(), MOST_ACTIONS);
+        // Not something with nothing to click on.
+        assert!(
+            read(
+                "[Desktop Entry]\nType=Application\nName=\\s\\n\nExec=x",
+                None
+            )
+            .is_none()
+        );
     }
 }

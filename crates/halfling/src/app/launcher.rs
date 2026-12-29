@@ -164,7 +164,10 @@ impl Shell {
     /// What came of a launch, which may be some time after it.
     pub(super) fn launched(&mut self, id: &str, name: &str, result: Result<(), String>) {
         match result {
-            Ok(()) => self.usage.borrow_mut().record(id, now()),
+            Ok(()) => {
+                self.usage.borrow_mut().record(id, now());
+                self.launcher.prepare();
+            }
             Err(reason) => {
                 // It closed while the application was asked; say so after all.
                 self.show_launcher();

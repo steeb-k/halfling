@@ -79,6 +79,18 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// Whether `widget` has its context menu open.
+fn has_open_menu(widget: &gtk::Widget) -> bool {
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if (widget.is::<gtk::Popover>() && widget.is_visible()) || has_open_menu(&widget) {
+            return true;
+        }
+        child = widget.next_sibling();
+    }
+    false
+}
+
 /// The widgets of one row, which is used again for others.
 #[derive(Clone)]
 struct RowWidgets {
@@ -358,6 +370,8 @@ impl Launcher {
             let Some(view) = weak.upgrade() else { return };
             if window.is_active() {
                 view.had_focus.set(true);
+            } else if has_open_menu(view.entry.upcast_ref()) {
+                // The field's own menu has the keyboard, and gives it back.
             } else if view.had_focus.replace(false) && window.is_visible() {
                 send(&view.shell, LauncherMsg::FocusLost);
             }
@@ -412,12 +426,7 @@ impl Launcher {
         }
         let view = &self.0;
         view.had_focus.set(false);
-        view.message.set_visible(false);
-        view.resetting.set(true);
-        view.entry.set_text("");
-        view.resetting.set(false);
-        view.content.borrow_mut().expanded = None;
-        view.fill(0);
+        view.reset();
         view.window.present();
         view.entry.grab_focus();
         view.announce_count();
@@ -426,7 +435,24 @@ impl Launcher {
     pub fn hide(&self) {
         // Before hiding, so that it does not count as losing the focus.
         self.0.had_focus.set(false);
-        self.0.window.set_visible(false);
+        if self.visible() {
+            self.0.window.set_visible(false);
+            self.prepare();
+        }
+    }
+
+    /// Soon makes a closed launcher ready to open as it is then, so that opening
+    /// need not wait for a long list: until it is open, what is typed goes to
+    /// the window behind.
+    pub fn prepare(&self) {
+        let weak = Rc::downgrade(&self.0);
+        glib::idle_add_local_once(move || {
+            if let Some(view) = weak.upgrade()
+                && !view.window.is_visible()
+            {
+                view.reset();
+            }
+        });
     }
 
     /// Says why something was not started, until something is typed.
@@ -441,6 +467,16 @@ impl Launcher {
 }
 
 impl View {
+    /// Nothing typed, no message, everything listed.
+    fn reset(&self) {
+        self.message.set_visible(false);
+        self.resetting.set(true);
+        self.entry.set_text("");
+        self.resetting.set(false);
+        self.content.borrow_mut().expanded = None;
+        self.fill(0);
+    }
+
     /// Makes the rows anew and selects the one at `select`.
     fn fill(&self, select: u32) {
         let (items, loading) = {
@@ -463,23 +499,28 @@ impl View {
                 }
                 None => Vec::new(),
             };
-            let items: Vec<_> = rows
-                .iter()
-                .cloned()
-                .map(glib::BoxedAnyObject::new)
-                .collect();
+            // Making the widgets of a long list takes a while; not for nothing.
+            let items: Option<Vec<_>> = (rows != content.rows).then(|| {
+                rows.iter()
+                    .cloned()
+                    .map(glib::BoxedAnyObject::new)
+                    .collect()
+            });
             content.rows = rows;
             (items, content.apps.is_none())
         };
-        self.store.splice(0, self.store.n_items(), &items);
+        if let Some(items) = items {
+            self.store.splice(0, self.store.n_items(), &items);
+        }
+        let empty = self.store.n_items() == 0;
         self.status.set_label(if loading {
             "Looking for applications…"
         } else {
             "No Results"
         });
-        self.status.set_visible(items.is_empty());
-        self.scrolled.set_visible(!items.is_empty());
-        if !items.is_empty() {
+        self.status.set_visible(empty);
+        self.scrolled.set_visible(!empty);
+        if !empty {
             if select == 0 {
                 self.scrolled.vadjustment().set_value(0.0);
             }
@@ -589,6 +630,9 @@ impl View {
     /// Whether the key was taken.
     fn key(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
         use gdk::Key as K;
+        if has_open_menu(self.entry.upcast_ref()) {
+            return false;
+        }
         let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
         let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         let key = match key {

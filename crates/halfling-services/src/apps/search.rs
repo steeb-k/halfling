@@ -57,18 +57,21 @@ struct Field {
 
 impl Field {
     fn new(original: &str) -> Self {
-        // Also the parts of "LibreOffice".
-        let mut parted = String::with_capacity(original.len());
+        // Also the parts of "LibreOffice". A new part starts with a letter, so
+        // folding them one by one comes to the same.
+        let mut text = String::with_capacity(original.len());
         let mut camel = Vec::new();
+        let mut start = 0;
         let mut lower = false;
-        for c in original.chars() {
+        for (at, c) in original.char_indices() {
             if lower && c.is_uppercase() {
-                camel.push(fold(&parted).len());
+                text.push_str(&fold(&original[start..at]));
+                start = at;
+                camel.push(text.len());
             }
             lower = c.is_lowercase();
-            parted.push(c);
         }
-        let text = fold(&parted);
+        text.push_str(&fold(&original[start..]));
         let mut words = camel;
         let mut inside = false;
         for (at, c) in text.char_indices() {
