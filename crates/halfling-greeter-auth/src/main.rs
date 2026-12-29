@@ -32,6 +32,10 @@ const POLL: Duration = Duration::from_millis(50);
 const FINGERPRINT_PATIENCE: Duration = Duration::from_secs(45);
 const FACE_PATIENCE: Duration = Duration::from_secs(30);
 
+/// Lines a module may say before it is given up on. greetd passes them on one
+/// at a time, and a typed password waits behind those already said.
+const TALKATIVE: usize = 60;
+
 fn patience(factor: Factor) -> Duration {
     match factor {
         Factor::Fingerprint => FINGERPRINT_PATIENCE,
@@ -83,6 +87,15 @@ struct Talk {
     factor: Factor,
     runtime: PathBuf,
     speaker: Speaker,
+    /// Lines said so far.
+    said: usize,
+}
+
+impl Talk {
+    fn say(&mut self, text: String) -> bool {
+        self.said += 1;
+        self.said <= TALKATIVE && self.speaker.say(&Line::Said(self.factor, text))
+    }
 }
 
 impl Converser for Talk {
@@ -104,11 +117,11 @@ impl Converser for Talk {
     }
 
     fn info(&mut self, text: String) -> bool {
-        self.speaker.say(&Line::Said(self.factor, text))
+        self.say(text)
     }
 
     fn error(&mut self, text: String) -> bool {
-        self.speaker.say(&Line::Said(self.factor, text))
+        self.say(text)
     }
 }
 
@@ -208,8 +221,10 @@ fn run() -> Option<()> {
         factor,
         runtime,
         speaker: speaker.clone(),
+        said: 0,
     };
     if pam::authenticate(&service, &user, &mut talk) == pam::SUCCESS {
+        GRANTED.store(true, Ordering::SeqCst);
         // Unheard, the login screen would ask before going on.
         speaker.say(&Line::Success(factor));
         Some(())
@@ -219,7 +234,23 @@ fn run() -> Option<()> {
     }
 }
 
+/// PAM has said yes. Nothing else may end this program with 0.
+static GRANTED: AtomicBool = AtomicBool::new(false);
+
+/// Runs at every `exit`. A module, or a library it loads, that ends the program
+/// from within would otherwise log somebody in if it does so with 0.
+extern "C" fn no_other_way_out() {
+    if !GRANTED.load(Ordering::SeqCst) {
+        // SAFETY: ends the process.
+        unsafe { libc::_exit(1) };
+    }
+}
+
 fn main() -> ExitCode {
+    // SAFETY: a plain function, registered before anything else is loaded.
+    if unsafe { libc::atexit(no_other_way_out) } != 0 {
+        return ExitCode::FAILURE;
+    }
     process::keep_memory_private();
     // SAFETY: before any thread. No terminal for a module to talk to.
     unsafe { libc::setsid() };
@@ -270,6 +301,7 @@ mod tests {
             factor,
             runtime: runtime.into(),
             speaker: Speaker::new(pipe.clone()),
+            said: 0,
         }
     }
 
@@ -305,6 +337,17 @@ mod tests {
                 Line::End(Factor::Fingerprint),
             ]
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_module_that_never_stops_talking_is_given_up_on() {
+        let dir = scratch("talkative");
+        let pipe = Pipe::default();
+        let mut talk = talk(Factor::Face, &dir, &pipe);
+        assert!((0..TALKATIVE).all(|_| talk.info("again".into())));
+        assert!(!talk.info("again".into()) && !talk.error("again".into()));
+        assert_eq!(pipe.lines().len(), TALKATIVE);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
