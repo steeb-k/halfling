@@ -490,7 +490,10 @@ impl Ui {
             self.draw(screen);
         }
         // Somebody at the reader or the camera has touched no key yet.
-        if speaks_up(&old.fingerprint, &view.fingerprint) || speaks_up(&old.face, &view.face) {
+        if speaks_up(&old.fingerprint, &view.fingerprint)
+            || speaks_up(&old.face, &view.face)
+            || (view.confirm && !old.confirm)
+        {
             self.reveal();
         }
         self.announce(&old, &view);
