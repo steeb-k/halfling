@@ -673,7 +673,8 @@ impl Ui {
         let busy = view.checking || view.starting;
         self.entry.set_editable(!busy);
         let placeholder = match &view.prompt {
-            Some((prompt, _)) => prompt.as_str(),
+            // "Password: "
+            Some((prompt, _)) => prompt.trim_end().trim_end_matches(':'),
             None => "Password",
         };
         self.entry.set_placeholder_text(Some(placeholder));

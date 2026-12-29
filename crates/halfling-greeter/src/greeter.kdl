@@ -5,6 +5,11 @@ hotkey-overlay {
     skip-at-startup
 }
 
+// Its X11 socket would be open to every local user, and nothing here needs it.
+xwayland-satellite {
+    off
+}
+
 gestures {
     hot-corners {
         off
