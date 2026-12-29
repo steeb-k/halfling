@@ -14,6 +14,7 @@ mod server;
 mod session;
 mod session_lock;
 mod style;
+mod tray;
 mod watch;
 
 use relm4::RelmApp;

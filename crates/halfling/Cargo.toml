@@ -12,7 +12,6 @@ halfling-lockinfo.workspace = true
 halfling-niri.workspace = true
 halfling-services.workspace = true
 adw.workspace = true
-astal-tray.workspace = true
 chrono.workspace = true
 env_logger.workspace = true
 gio.workspace = true

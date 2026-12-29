@@ -28,7 +28,7 @@ use halfling_services::{Error, Services, Subscription, audio, notifications, ste
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
 
-use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator, tray};
+use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator};
 use crate::display_change::Pending;
 use crate::idle;
 use crate::launcher::{Launcher, LauncherMsg};
@@ -40,6 +40,7 @@ use crate::server::Server;
 use crate::session::{self, RealSystem, SessionAction};
 use crate::session_lock::{BEFORE_SLEEP, SessionLock};
 use crate::style::Styles;
+use crate::tray;
 use crate::watch;
 
 /// The settings application's program.
