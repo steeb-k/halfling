@@ -203,7 +203,7 @@ fn an_abandoned_clipboard_is_offered_again_and_let_go() {
     assert_eq!(test.paste(serial, TEXT), b"kept");
 
     // Another takes over.
-    test.engine.cancelled(serial);
+    test.engine.canceled(serial);
     test.text("theirs");
     test.pass(SETTLE * 2);
     assert!(test.engine.take_actions().is_empty());
@@ -225,7 +225,7 @@ fn emptying_our_offer_is_respected() {
     let (serial, mimes) = offered(&test.engine.take_actions());
     test.engine
         .selection(Some(&mimes), |_, _| panic!("ours"), test.now);
-    test.engine.cancelled(serial);
+    test.engine.canceled(serial);
     test.empty();
     test.pass(SETTLE * 2);
     assert!(test.engine.take_actions().is_empty());

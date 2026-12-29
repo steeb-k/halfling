@@ -387,7 +387,7 @@ macro_rules! data_control {
                         state.engine.send(serial, &mime_type, fd, Instant::now());
                     }
                     $source::Event::Cancelled => {
-                        state.engine.cancelled(serial);
+                        state.engine.canceled(serial);
                         if state.source.as_ref().is_some_and(|(now, _)| *now == serial)
                             && let Some((_, source)) = state.source.take()
                         {

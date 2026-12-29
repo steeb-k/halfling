@@ -30,7 +30,7 @@ enum Holder {
         serial: u64,
         id: u64,
     },
-    /// Our offer was cancelled; who has it now is about to be said.
+    /// Our offer was canceled; who has it now is about to be said.
     Yielded,
 }
 
@@ -41,7 +41,7 @@ pub struct Keeper {
     serial: u64,
     /// Counts other people's.
     token: u64,
-    /// Our offer that has not been cancelled, and its entry.
+    /// Our offer that has not been canceled, and its entry.
     live: Option<(u64, u64)>,
 }
 
@@ -99,7 +99,7 @@ impl Keeper {
         };
     }
 
-    pub fn cancelled(&mut self, serial: u64) {
+    pub fn canceled(&mut self, serial: u64) {
         if self.live.is_some_and(|(live, _)| live == serial) {
             self.live = None;
             if matches!(self.holder, Holder::Us { .. }) {
@@ -226,7 +226,7 @@ mod tests {
         assert!(keeper.echo(serial));
         assert_eq!(keeper.restorable(), None);
         // Somebody empties the clipboard on purpose while it is ours.
-        keeper.cancelled(serial);
+        keeper.canceled(serial);
         keeper.emptied();
         assert_eq!(keeper.restorable(), None);
     }
@@ -236,7 +236,7 @@ mod tests {
         let mut keeper = Keeper::default();
         let serial = keeper.serve(1);
         assert!(keeper.echo(serial));
-        keeper.cancelled(serial);
+        keeper.canceled(serial);
         // A clipboard manager serving our types back is not us.
         assert!(!keeper.echo(serial));
         copied(&mut keeper, 2);
@@ -251,7 +251,7 @@ mod tests {
         let second = keeper.serve(2);
         // The echo of the replaced one is ignored.
         assert!(keeper.echo(first));
-        keeper.cancelled(first);
+        keeper.canceled(first);
         assert!(keeper.echo(second));
         // Somebody's copy crossed our offer on the way: ours is the later.
         let third = keeper.serve(1);

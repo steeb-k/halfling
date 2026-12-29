@@ -368,8 +368,8 @@ impl Engine {
     }
 
     /// Our offer numbered `serial` is no longer the clipboard.
-    pub fn cancelled(&mut self, serial: u64) {
-        self.keeper.cancelled(serial);
+    pub fn canceled(&mut self, serial: u64) {
+        self.keeper.canceled(serial);
         self.offers.remove(&serial);
     }
 
