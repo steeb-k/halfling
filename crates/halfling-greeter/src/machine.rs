@@ -33,6 +33,10 @@ const LINE: usize = 300;
 pub const WRONG: &str = "Sorry, that didn’t work. Please try again.";
 pub const UNREACHABLE: &str = "Cannot reach the login service. Trying again…";
 pub const NOT_ANSWERING: &str = "The login service is not answering. Restart the computer.";
+/// greetd never runs PAM's password change, so an expired password cannot be
+/// changed at any greeter.
+pub const CHANGE_ELSEWHERE: &str = "Your password has expired, and it cannot be changed here. \
+     Press Ctrl+Alt+F2 and log in there to change it, then come back with Ctrl+Alt+F1.";
 pub const PRESS_ENTER: &str = "Press Enter to log in";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -437,7 +441,15 @@ impl Machine {
                 _ if unwanted => {}
                 Reply::Success => self.authenticated(out),
                 Reply::Message { kind, text } => self.message(kind, &text, out),
-                Reply::Error { auth: true, .. } => self.refused(now, out),
+                Reply::Error {
+                    auth: true,
+                    description,
+                } => {
+                    if description.contains("NEW_AUTHTOK_REQD") {
+                        self.info = vec![CHANGE_ELSEWHERE.into()];
+                    }
+                    self.refused(now, out);
+                }
                 Reply::Error {
                     auth: false,
                     description,

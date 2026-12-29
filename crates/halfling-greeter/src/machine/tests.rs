@@ -608,6 +608,30 @@ fn an_expired_password_is_changed() {
     assert!(started(&rig));
 }
 
+/// What greetd 0.10.3 really does with one: it gives up.
+#[test]
+fn an_expired_password_says_where_to_change_it() {
+    let mut rig = Rig::shown(&[]);
+    let actions = rig.machine.handle(Event::Submit, rig.now);
+    assert_eq!(actions, [Action::SendEntered]);
+    let reply = |kind, text: &str| {
+        Event::Reply(Reply::Message {
+            kind,
+            text: text.into(),
+        })
+    };
+    let told = "You are required to change your password immediately.";
+    rig.machine.handle(reply(Kind::Error, told), rig.now);
+    rig.machine.handle(
+        Event::Reply(Reply::Error {
+            auth: true,
+            description: "pam_acct_mgmt: NEW_AUTHTOK_REQD".into(),
+        }),
+        rig.now,
+    );
+    assert_eq!(rig.view().error.as_deref(), Some(CHANGE_ELSEWHERE));
+}
+
 #[test]
 fn a_password_typed_early_is_never_sent_to_a_visible_question() {
     let mut rig = Rig::shown(&[FINGER]);
