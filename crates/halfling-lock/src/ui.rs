@@ -27,6 +27,7 @@ const AVATAR: i32 = 96;
 pub enum Input {
     Activity,
     Submit(Secret),
+    TooLong,
     Confirm,
     Suspend,
 }
@@ -39,6 +40,15 @@ pub struct Surroundings {
     pub layout: Option<String>,
     /// Percent and icon name, when there is a battery.
     pub battery: Option<(u32, String)>,
+}
+
+/// Whether an indicator now answers something the person did.
+fn speaks_up(before: &Option<Indicator>, now: &Option<Indicator>) -> bool {
+    before.is_some()
+        && before != now
+        && now
+            .as_ref()
+            .is_some_and(|now| matches!(now.look, Look::Retry | Look::Failed))
 }
 
 struct IndicatorRow {
@@ -109,7 +119,7 @@ pub struct Ui {
 }
 
 /// The entry's text, copied straight from GTK's buffer (which is wiped by GTK)
-/// into one of ours, with no other copy made.
+/// into one of ours, with no other copy made. `None` if it is too long.
 fn take_secret(entry: &gtk::PasswordEntry) -> Option<Secret> {
     let editable: &gtk::Editable = entry.upcast_ref();
     let pointer: *mut gtk::ffi::GtkEditable = editable.to_glib_none().0;
@@ -118,10 +128,33 @@ fn take_secret(entry: &gtk::PasswordEntry) -> Option<Secret> {
     unsafe {
         let text = gtk::ffi::gtk_editable_get_text(pointer);
         if text.is_null() {
-            return None;
+            return Some(Secret::new());
         }
         Secret::copy_of(std::ffi::CStr::from_ptr(text).to_bytes())
     }
+}
+
+/// Nobody has said who they are yet. Pasting into the entry and showing it
+/// would let anybody read the session's clipboard, copying would leave a
+/// password there, and GTK's inspector opens with a key.
+fn seal(window: &gtk::Window, entry: &gtk::PasswordEntry) {
+    window.connect_enable_debugging(|window, _| {
+        glib::signal::signal_stop_emission_by_name(window, "enable-debugging");
+        true
+    });
+    let Some(text) = entry.first_child().and_downcast::<gtk::Text>() else {
+        log::error!("the password entry is not built as expected; pasting works in it");
+        return;
+    };
+    text.connect_paste_clipboard(|text| {
+        glib::signal::signal_stop_emission_by_name(text, "paste-clipboard");
+    });
+    text.connect_copy_clipboard(|text| {
+        glib::signal::signal_stop_emission_by_name(text, "copy-clipboard");
+    });
+    text.connect_cut_clipboard(|text| {
+        glib::signal::signal_stop_emission_by_name(text, "cut-clipboard");
+    });
 }
 
 /// The picture AccountsService or the home directory has of the user.
@@ -175,6 +208,8 @@ impl Ui {
         entry.set_halign(gtk::Align::Center);
         entry.set_placeholder_text(Some("Password"));
         entry.update_property(&[gtk::accessible::Property::Label("Password")]);
+
+        seal(&window, &entry);
 
         let confirm = gtk::Button::with_label("Confirm Face Unlock");
         confirm.add_css_class("pill");
@@ -292,6 +327,7 @@ impl Ui {
                 return;
             }
             let Some(secret) = take_secret(entry) else {
+                (ui.send)(Input::TooLong);
                 return;
             };
             if secret.bytes().is_empty() {
@@ -396,6 +432,24 @@ impl Ui {
         }
     }
 
+    /// Shows the prompt where the keyboard is, if it is not shown already.
+    fn reveal(&self) {
+        self.last_input.set(Instant::now());
+        let screens = self.screens.borrow();
+        if screens.iter().any(|screen| screen.prompt.opacity() > 0.0) {
+            return;
+        }
+        let screen = screens
+            .iter()
+            .find(|screen| screen.window.is_active())
+            .or(screens.first())
+            .cloned();
+        drop(screens);
+        if let Some(screen) = screen {
+            self.show_prompt(&screen);
+        }
+    }
+
     fn hide_prompt(&self) {
         for screen in self.screens.borrow().iter() {
             screen.prompt.set_opacity(0.0);
@@ -434,6 +488,10 @@ impl Ui {
         let old = self.view.replace(view.clone());
         for screen in self.screens.borrow().iter() {
             self.draw(screen);
+        }
+        // Somebody at the reader or the camera has touched no key yet.
+        if speaks_up(&old.fingerprint, &view.fingerprint) || speaks_up(&old.face, &view.face) {
+            self.reveal();
         }
         self.announce(&old, &view);
     }

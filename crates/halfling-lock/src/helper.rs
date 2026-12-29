@@ -63,9 +63,22 @@ pub fn run(service: &str, user: &str) -> ExitCode {
     }
 }
 
+/// The helper's pid until it has been reaped.
+type Child = Arc<Mutex<Option<libc::pid_t>>>;
+
+fn signal(child: &Child, signal: libc::c_int) {
+    let alive = child
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(pid) = *alive {
+        // SAFETY: not reaped yet, so the pid is still the helper's.
+        unsafe { libc::kill(pid, signal) };
+    }
+}
+
 /// The locker's handle on a helper. Dropping it kills the helper.
 pub struct Helper {
-    child: Arc<Mutex<Option<libc::pid_t>>>,
+    child: Child,
     input: ChildStdin,
 }
 
@@ -131,6 +144,7 @@ impl Helper {
                 let _ = child.wait();
                 *alive = None;
             })?;
+        let speaker = alive.clone();
         let helper = Self {
             child: alive,
             input,
@@ -145,6 +159,8 @@ impl Helper {
                         Ok(None) => break,
                         Err(error) => {
                             log::warn!("a helper said something unreadable: {error}");
+                            // It is reported as gone.
+                            signal(&speaker, libc::SIGKILL);
                             break;
                         }
                     }
@@ -154,6 +170,11 @@ impl Helper {
         Ok(helper)
     }
 
+    /// Freezes it: it does nothing more, and its connections stay open.
+    pub fn hold(&self) {
+        signal(&self.child, libc::SIGSTOP);
+    }
+
     pub fn answer(&mut self, answer: &Secret) -> io::Result<()> {
         proto::send_answer(&mut self.input, answer)
     }
@@ -161,13 +182,6 @@ impl Helper {
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        let alive = self
-            .child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(pid) = *alive {
-            // SAFETY: not reaped yet, so the pid is still the helper's.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
+        signal(&self.child, libc::SIGKILL);
     }
 }

@@ -5,6 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::os::fd::OwnedFd;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -13,18 +15,26 @@ use futures_util::StreamExt;
 use gtk::{gdk, gio, glib};
 
 use halfling_config::{ColorScheme, Config, Paths};
+use halfling_lockinfo::factors::{Availability, Cause};
 use halfling_lockinfo::marker::{Files, Marker, niri_instance};
 use halfling_lockinfo::user::{self, User};
 use halfling_lockinfo::{factors, logind, pam_service};
 
 use crate::helper::Helper;
-use crate::machine::{Action, Event, Factor, Limits, Machine};
+use crate::machine::{Action, Event, Factor, Limits, Machine, Probe};
 use crate::secret::Secret;
 use crate::ui::{Input, Surroundings, Ui};
 
 /// How often a reader is looked for, and the camera.
 const PROBE_FINGERPRINT: u32 = 10;
 const PROBE_FACE: u32 = 60;
+
+/// How long taking down the windows may last once the session is unlocked. The
+/// graphics driver is waited for, and one that hangs would leave a locker that
+/// never ends, and with it a shell that takes the session to be locked.
+const TEARDOWN: Duration = Duration::from_secs(3);
+/// The compositor has been told to unlock.
+static TOLD: AtomicBool = AtomicBool::new(false);
 
 enum Msg {
     Event(Event),
@@ -89,10 +99,11 @@ impl Locker {
                 self.secret.replace(Some(secret));
                 self.step(Event::Submit);
             }
+            Msg::Input(Input::TooLong) => self.step(Event::TooLong),
             Msg::Input(Input::Suspend) => self.suspend(),
             Msg::Sleep(true) => {
                 self.step(Event::Suspending);
-                // The helpers have been killed: let it sleep.
+                // The helpers have been stopped: let it sleep.
                 self.sleep.replace(None);
             }
             Msg::Sleep(false) => {
@@ -104,11 +115,26 @@ impl Locker {
 
     fn step(self: &Rc<Self>, event: Event) {
         let actions = self.machine.borrow_mut().handle(event, Instant::now());
+        self.note_tries();
         for action in actions {
             self.carry_out(action);
         }
         self.ui.show(self.machine.borrow().view());
         self.wind_clock();
+    }
+
+    /// Before anything is done about them: a locker that dies now is replaced
+    /// by one that goes on counting.
+    fn note_tries(&self) {
+        let tries = self.machine.borrow().tries();
+        let mut marker = self.marker.borrow_mut();
+        // Once unlocking, the note is gone and has to stay so.
+        if marker.tries != tries && !self.unlocking.get() {
+            marker.tries = tries;
+            if let Err(error) = self.files.write(&marker) {
+                log::error!("cannot note the failed attempts: {error}");
+            }
+        }
     }
 
     fn carry_out(self: &Rc<Self>, action: Action) {
@@ -117,6 +143,11 @@ impl Locker {
             Action::Stop(factor) => {
                 // Dropping it kills it.
                 self.helpers.borrow_mut()[index(factor)] = None;
+            }
+            Action::Hold(factor) => {
+                if let Some(helper) = &self.helpers.borrow()[index(factor)] {
+                    helper.hold();
+                }
             }
             Action::SendPassword => {
                 if let Some(secret) = self.secret.take() {
@@ -168,9 +199,15 @@ impl Locker {
 
     fn probe(&self, factor: Factor) {
         let sender = self.sender.clone();
-        let done = move |found: factors::Availability| {
+        let done = move |found: Availability| {
             log::debug!("{factor:?}: {found:?}");
-            sender.event(Event::Probed(factor, found.is_available()));
+            let found = match found {
+                Availability::Available => Probe::Usable,
+                Availability::Unavailable(Cause::NoDevice, _) => Probe::NoDevice,
+                Availability::Unavailable(Cause::Off, _) => Probe::Off,
+                Availability::Unavailable(Cause::Unclear, _) => Probe::Unclear,
+            };
+            sender.event(Event::Probed(factor, found));
         };
         match factor {
             Factor::Fingerprint => factors::fingerprint(self.user.name.clone(), done),
@@ -204,12 +241,26 @@ impl Locker {
             return;
         }
         self.unlocking.set(true);
+        thread::spawn(|| {
+            thread::sleep(TEARDOWN);
+            if TOLD.load(Ordering::SeqCst) {
+                // SAFETY: ends the process at once, with nothing left to do.
+                unsafe { libc::_exit(0) };
+            }
+        });
+        // Tells the compositor, then takes the windows down.
         self.lock.unlock();
-        // After the compositor was told, so that dying in between locks again.
-        self.files.remove();
+        self.told();
         self.sleep.replace(None);
         let main_loop = self.main_loop.clone();
         glib::idle_add_local_once(move || main_loop.quit());
+    }
+
+    /// The compositor has been told to unlock. Not before, so that dying in
+    /// between locks again.
+    fn told(&self) {
+        self.files.remove();
+        TOLD.store(true, Ordering::SeqCst);
     }
 
     fn suspend(&self) {
@@ -529,6 +580,8 @@ pub fn run() -> ExitCode {
         });
     }
 
+    // What a screen reader calls the lock screen.
+    glib::set_prgname(Some("halfling-lock"));
     if let Err(error) = adw::init() {
         log::error!("cannot start GTK: {error}");
         return ExitCode::FAILURE;
@@ -536,6 +589,10 @@ pub fn run() -> ExitCode {
     if !gtk4_session_lock::is_supported() {
         log::error!("the compositor cannot lock the session (ext-session-lock-v1)");
         return ExitCode::FAILURE;
+    }
+    // Nothing of the session is to be had from here, so no pasting either.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_primary_paste(false);
     }
     let config = halfling_config::load(&Paths::from_env()).config;
     style(&config);
@@ -548,16 +605,18 @@ pub fn run() -> ExitCode {
         fingerprint: config.lock.fingerprint_max_attempts,
         face: config.lock.face_max_attempts,
     };
-    // UPower says whether the lid is closed once the bus is there.
-    let (machine, first) = Machine::new(limits, false, Instant::now());
-
     // Written before the lock is asked for: a death from here on is noticed.
     let niri = niri_instance();
-    let had_marker = files.read().is_some_and(|marker| marker.niri == niri);
+    let before = files.read().filter(|marker| marker.niri == niri);
+    let had_marker = before.is_some();
+    let tries = before.map(|marker| marker.tries).unwrap_or_default();
+    // UPower says whether the lid is closed once the bus is there.
+    let (machine, first) = Machine::new(limits, false, tries, Instant::now());
     let marker = Marker {
         niri,
         pid: std::process::id() as i32,
         shown: false,
+        tries,
     };
     if let Err(error) = files.write(&marker) {
         log::error!("cannot note that the session is locked: {error}");
@@ -586,8 +645,18 @@ pub fn run() -> ExitCode {
 
     locker.lock.connect_monitor({
         let ui = ui.clone();
+        let locker = Rc::downgrade(&locker);
         move |lock, monitor| {
             let window = ui.window();
+            // The first thing to happen after the compositor was told.
+            let locker = locker.clone();
+            window.connect_unrealize(move |_| {
+                if let Some(locker) = locker.upgrade()
+                    && locker.unlocking.get()
+                {
+                    locker.told();
+                }
+            });
             lock.assign_window_to_monitor(&window, monitor);
         }
     });
@@ -673,7 +742,9 @@ pub fn run() -> ExitCode {
             };
             locker.ui.tick();
             seconds.set(seconds.get().wrapping_add(1));
-            if seconds.get().is_multiple_of(PROBE_FINGERPRINT) {
+            if seconds.get().is_multiple_of(PROBE_FINGERPRINT)
+                && locker.machine.borrow().looks_for_reader()
+            {
                 locker.probe(Factor::Fingerprint);
             }
             if seconds.get().is_multiple_of(PROBE_FACE) {

@@ -87,6 +87,7 @@ mod tests {
             niri: "a".into(),
             pid: 1,
             shown: true,
+            tries: Default::default(),
         }
     }
 

@@ -108,7 +108,7 @@ fn line(title: &str) -> adw::ActionRow {
 fn describe(row: &adw::ActionRow, found: Availability) {
     let text = match found {
         Availability::Available => "Available".to_owned(),
-        Availability::Unavailable(why) => format!("Not available: {why}"),
+        Availability::Unavailable(_, why) => format!("Not available: {why}"),
     };
     if row.subtitle().as_deref() != Some(&text) {
         row.set_subtitle(&text);

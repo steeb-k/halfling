@@ -19,15 +19,29 @@ pub struct Marker {
     pub pid: i32,
     /// The compositor has confirmed that the lock is on screen.
     pub shown: bool,
+    pub tries: Tries,
+}
+
+/// How often fingerprint and face have failed since the session was locked.
+/// Kept in the note so that a locker that takes over goes on counting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tries {
+    pub fingerprint: u32,
+    pub face: u32,
+    /// The camera has been given its reason to look.
+    pub woken: bool,
 }
 
 impl Marker {
     fn render(&self) -> String {
         format!(
-            "niri={}\npid={}\nshown={}\n",
+            "niri={}\npid={}\nshown={}\nfingerprint={}\nface={}\nwoken={}\n",
             self.niri,
             self.pid,
-            u8::from(self.shown)
+            u8::from(self.shown),
+            self.tries.fingerprint,
+            self.tries.face,
+            u8::from(self.tries.woken),
         )
     }
 
@@ -36,10 +50,16 @@ impl Marker {
             text.lines()
                 .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
         };
+        let count = |key: &str| value(key).and_then(|n| n.parse().ok()).unwrap_or(0);
         Some(Self {
             niri: value("niri")?.to_owned(),
             pid: value("pid")?.parse().ok()?,
             shown: value("shown")? == "1",
+            tries: Tries {
+                fingerprint: count("fingerprint"),
+                face: count("face"),
+                woken: value("woken") == Some("1"),
+            },
         })
     }
 }
@@ -157,9 +177,17 @@ mod tests {
             niri: "/run/user/1000/niri.wayland-1.42.sock".into(),
             pid: 7,
             shown: true,
+            tries: Tries {
+                fingerprint: 5,
+                face: 1,
+                woken: true,
+            },
         };
         assert_eq!(Marker::parse(&marker.render()), Some(marker));
         assert_eq!(Marker::parse("shown=1\n"), None);
+        // As written before the counts were added.
+        let old = Marker::parse("niri=a\npid=7\nshown=1\n").unwrap();
+        assert_eq!(old.tries, Tries::default());
     }
 
     #[test]

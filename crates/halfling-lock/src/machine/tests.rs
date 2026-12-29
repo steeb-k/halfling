@@ -15,6 +15,7 @@ struct Rig {
     start: Instant,
     now: Instant,
     running: HashMap<&'static str, u64>,
+    held: Option<u64>,
     started: Vec<Factor>,
     log: Vec<Action>,
 }
@@ -29,13 +30,19 @@ fn key(factor: Factor) -> &'static str {
 
 impl Rig {
     fn new(lid_closed: bool) -> Self {
+        Self::after(lid_closed, Tries::default())
+    }
+
+    /// Takes over from a locker that died.
+    fn after(lid_closed: bool, tries: Tries) -> Self {
         let start = Instant::now();
-        let (machine, actions) = Machine::new(LIMITS, lid_closed, start);
+        let (machine, actions) = Machine::new(LIMITS, lid_closed, tries, start);
         let mut rig = Self {
             machine,
             start,
             now: start,
             running: HashMap::new(),
+            held: None,
             started: Vec::new(),
             log: Vec::new(),
         };
@@ -46,8 +53,8 @@ impl Rig {
     /// Both biometric factors can work.
     fn equipped() -> Self {
         let mut rig = Self::new(false);
-        rig.send(Event::Probed(Factor::Fingerprint, true));
-        rig.send(Event::Probed(Factor::Face, true));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+        rig.send(Event::Probed(Factor::Face, Probe::Usable));
         rig
     }
 
@@ -61,9 +68,16 @@ impl Rig {
                     );
                     self.started.push(factor);
                 }
+                Action::Hold(factor) => {
+                    assert_eq!(factor, Factor::Fingerprint);
+                    assert!(self.held.is_none(), "two helpers held");
+                    self.held = self.running.remove(key(factor));
+                    assert!(self.held.is_some(), "held one that was not running");
+                }
                 Action::Stop(factor) => {
                     assert!(
-                        self.running.remove(key(factor)).is_some(),
+                        self.running.remove(key(factor)).is_some()
+                            || (factor == Factor::Fingerprint && self.held.take().is_some()),
                         "stopped {factor:?}, which was not running"
                     );
                 }
@@ -174,8 +188,8 @@ fn only_what_can_work_is_offered() {
             Action::Probe(Factor::Face)
         ]
     );
-    rig.send(Event::Probed(Factor::Fingerprint, false));
-    rig.send(Event::Probed(Factor::Face, false));
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::NoDevice));
+    rig.send(Event::Probed(Factor::Face, Probe::Off));
     rig.arrive();
     assert!(rig.started.is_empty());
     let view = rig.machine.view();
@@ -298,7 +312,7 @@ fn success_from_an_earlier_run_is_ignored() {
     rig.send(Event::Suspending);
     rig.send(Event::Resumed);
     rig.wait(2);
-    rig.send(Event::Probed(Factor::Fingerprint, true));
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
     assert_ne!(rig.run(Factor::Fingerprint), old);
     let success = Some(FromHelper::Result(pam::SUCCESS));
     assert!(
@@ -364,7 +378,7 @@ fn wrong_fingers_shake_restart_and_stop_at_the_cap() {
         rig.wrong_finger();
         assert_eq!(rig.finger_text(), "Fingerprint not recognized", "{attempt}");
         rig.wait(2);
-        rig.send(Event::Probed(Factor::Fingerprint, true));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
         assert!(rig.is_running(Factor::Fingerprint));
     }
     rig.wrong_finger();
@@ -378,7 +392,7 @@ fn wrong_fingers_shake_restart_and_stop_at_the_cap() {
     assert_eq!(shakes, 5);
     // It stays stopped, whatever the probes say, and the password still works.
     rig.wait(600);
-    rig.send(Event::Probed(Factor::Fingerprint, true));
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
     assert!(!rig.is_running(Factor::Fingerprint));
     rig.send(Event::Submit);
     rig.result(Factor::Password, pam::SUCCESS);
@@ -391,7 +405,7 @@ fn running_out_of_tries_without_a_message_still_counts() {
     for _ in 0..5 {
         rig.result(Factor::Fingerprint, pam::MAXTRIES);
         rig.wait(2);
-        rig.send(Event::Probed(Factor::Fingerprint, true));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
     }
     assert_eq!(rig.finger_text(), "Use your password");
     assert!(!rig.is_running(Factor::Fingerprint));
@@ -404,7 +418,7 @@ fn a_timeout_is_not_a_failure() {
         rig.info(Factor::Fingerprint, "Verification timed out");
         rig.result(Factor::Fingerprint, pam::AUTHINFO_UNAVAIL);
         rig.wait(2);
-        rig.send(Event::Probed(Factor::Fingerprint, true));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
         assert!(rig.is_running(Factor::Fingerprint));
     }
 }
@@ -416,18 +430,18 @@ fn the_reader_comes_back_after_resume_or_when_plugged_in() {
         for _ in 0..5 {
             rig.wrong_finger();
             rig.wait(2);
-            rig.send(Event::Probed(Factor::Fingerprint, true));
+            rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
         }
         assert!(!rig.is_running(Factor::Fingerprint));
         if plugged {
-            rig.send(Event::Probed(Factor::Fingerprint, false));
+            rig.send(Event::Probed(Factor::Fingerprint, Probe::NoDevice));
             assert_eq!(rig.machine.view().fingerprint, None);
         } else {
             rig.send(Event::Suspending);
             rig.send(Event::Resumed);
             rig.wait(2);
         }
-        rig.send(Event::Probed(Factor::Fingerprint, true));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
         assert!(rig.is_running(Factor::Fingerprint), "plugged: {plugged}");
         // With a whole set of tries.
         rig.wrong_finger();
@@ -438,12 +452,12 @@ fn the_reader_comes_back_after_resume_or_when_plugged_in() {
 #[test]
 fn a_reader_that_vanishes_mid_scan_is_let_go() {
     let mut rig = Rig::equipped();
-    let actions = rig.send(Event::Probed(Factor::Fingerprint, false));
+    let actions = rig.send(Event::Probed(Factor::Fingerprint, Probe::NoDevice));
     assert_eq!(actions, [Action::Stop(Factor::Fingerprint)]);
     assert_eq!(rig.machine.view().fingerprint, None);
     rig.wait(600);
     assert_eq!(rig.started, [Factor::Fingerprint]);
-    rig.send(Event::Probed(Factor::Fingerprint, true));
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
     assert!(rig.is_running(Factor::Fingerprint));
 }
 
@@ -454,16 +468,59 @@ fn a_failing_reader_is_backed_off_and_then_left_alone() {
     while rig.is_running(Factor::Fingerprint) {
         rig.result(Factor::Fingerprint, pam::AUTHINFO_UNAVAIL);
         let before = rig.now;
-        let Some(deadline) = rig.machine.next_deadline() else {
-            break;
-        };
+        let deadline = rig.machine.next_deadline().expect("a pause or a rest");
         waits.push((deadline - before).as_secs());
+        if waits.len() == 5 {
+            break;
+        }
         rig.wait((deadline - before).as_secs());
-        rig.send(Event::Probed(Factor::Fingerprint, true));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
     }
-    assert_eq!(waits, [1, 2, 4, 8]);
+    assert_eq!(waits, [1, 2, 4, 8, 60]);
     assert_eq!(rig.finger_text(), "Fingerprint unavailable");
     assert_eq!(rig.started.len(), 5);
+}
+
+#[test]
+fn a_reader_left_alone_gets_one_try_a_minute() {
+    let mut rig = Rig::equipped();
+    while rig.is_running(Factor::Fingerprint) {
+        assert!(!rig.machine.looks_for_reader());
+        rig.result(Factor::Fingerprint, pam::AUTHINFO_UNAVAIL);
+        if rig.finger_text() == "Fingerprint unavailable" {
+            break;
+        }
+        rig.wait(8);
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    }
+    let tried = rig.started.len();
+    // fprintd is left in peace, so that it can end.
+    assert!(!rig.machine.looks_for_reader());
+    rig.wait(59);
+    assert_ne!(rig.log.last(), Some(&Action::Probe(Factor::Fingerprint)));
+    rig.wait(2);
+    assert_eq!(rig.log.last(), Some(&Action::Probe(Factor::Fingerprint)));
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    assert_eq!(rig.started.len(), tried + 1);
+    rig.result(Factor::Fingerprint, pam::AUTHINFO_UNAVAIL);
+    assert_eq!(rig.finger_text(), "Fingerprint unavailable");
+    assert!(!rig.machine.looks_for_reader());
+}
+
+#[test]
+fn a_scan_is_kept_frozen_through_a_sleep() {
+    let mut rig = Rig::equipped();
+    rig.send(Event::Suspending);
+    assert!(rig.held.is_some());
+    // Announced twice, as when the locker also asks.
+    rig.send(Event::Suspending);
+    assert!(rig.held.is_some());
+    let actions = rig.send(Event::Resumed);
+    assert!(actions.contains(&Action::Stop(Factor::Fingerprint)));
+    assert!(rig.held.is_none());
+    rig.wait(2);
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    assert!(rig.is_running(Factor::Fingerprint));
 }
 
 #[test]
@@ -474,9 +531,10 @@ fn a_crashing_or_failing_to_start_helper_is_capped() {
             rig.crash(Factor::Fingerprint);
         }
         rig.wait(20);
-        rig.send(Event::Probed(Factor::Fingerprint, true));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
     }
-    assert_eq!(rig.started.len(), 5);
+    // Five at first, then one a minute.
+    assert_eq!(rig.started.len(), 7);
 
     let mut rig = Rig::equipped();
     let run = rig.running.remove("fingerprint").unwrap();
@@ -524,7 +582,7 @@ fn resume_and_a_waking_display_look_at_once() {
         !rig.is_running(Factor::Face),
         "not before the daemon is asked"
     );
-    rig.send(Event::Probed(Factor::Face, true));
+    rig.send(Event::Probed(Factor::Face, Probe::Usable));
     assert!(rig.is_running(Factor::Face));
 }
 
@@ -533,14 +591,14 @@ fn a_camera_found_long_after_a_wake_is_not_used() {
     let mut rig = Rig::new(false);
     rig.send(Event::DisplayWoke);
     rig.wait(60);
-    rig.send(Event::Probed(Factor::Face, true));
+    rig.send(Event::Probed(Factor::Face, Probe::Usable));
     assert!(!rig.is_running(Factor::Face));
 }
 
 #[test]
 fn no_looking_with_the_lid_closed() {
     let mut rig = Rig::new(true);
-    rig.send(Event::Probed(Factor::Face, true));
+    rig.send(Event::Probed(Factor::Face, Probe::Usable));
     rig.send(Event::DisplayWoke);
     rig.arrive();
     assert!(!rig.is_running(Factor::Face));
@@ -559,7 +617,7 @@ fn a_lid_heard_of_after_the_resume_still_looks() {
     rig.send(Event::Suspending);
     rig.send(Event::Resumed);
     rig.wait(2);
-    rig.send(Event::Probed(Factor::Face, true));
+    rig.send(Event::Probed(Factor::Face, Probe::Usable));
     assert!(!rig.is_running(Factor::Face));
     rig.send(Event::Lid { closed: false });
     assert!(rig.is_running(Factor::Face));
@@ -572,7 +630,7 @@ fn a_resume_nobody_announced_starts_the_helpers_afresh() {
     let actions = rig.send(Event::Resumed);
     assert!(actions.contains(&Action::Stop(Factor::Fingerprint)));
     rig.wait(2);
-    rig.send(Event::Probed(Factor::Fingerprint, true));
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
     assert_ne!(rig.run(Factor::Fingerprint), old);
 }
 
@@ -692,17 +750,17 @@ fn going_to_sleep_stops_everything_and_nothing_starts() {
     rig.arrive();
     rig.send(Event::Submit);
     let actions = rig.send(Event::Suspending);
-    for factor in Factor::ALL {
+    for factor in [Factor::Password, Factor::Face] {
         assert!(actions.contains(&Action::Stop(factor)), "{factor:?}");
     }
+    assert!(actions.contains(&Action::Hold(Factor::Fingerprint)));
     assert!(rig.running.is_empty());
     assert_eq!(rig.machine.next_deadline(), None);
     for event in [
-        Event::Probed(Factor::Fingerprint, true),
-        Event::Probed(Factor::Face, true),
+        Event::Probed(Factor::Fingerprint, Probe::Usable),
+        Event::Probed(Factor::Face, Probe::Usable),
         Event::DisplayWoke,
         Event::Activity,
-        Event::Submit,
         Event::Tick,
     ] {
         assert!(rig.send(event.clone()).is_empty(), "{event:?}");
@@ -723,9 +781,156 @@ fn a_request_to_unlock_unlocks_once_and_ends_everything() {
         assert!(rig.send(Event::UnlockRequested).is_empty());
         assert!(rig.send(Event::Submit).is_empty());
         assert!(
-            rig.send(Event::Probed(Factor::Fingerprint, true))
+            rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable))
                 .is_empty()
         );
         assert_eq!(rig.start.cmp(&rig.now), std::cmp::Ordering::Less);
     }
+}
+
+impl Rig {
+    fn misses(&mut self, count: u32) {
+        for _ in 0..count {
+            if !self.is_running(Factor::Fingerprint) {
+                self.wait(1);
+                self.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+            }
+            self.info(Factor::Fingerprint, "Failed to match fingerprint");
+            if self.is_running(Factor::Fingerprint) {
+                self.result(Factor::Fingerprint, pam::MAXTRIES);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_locker_that_takes_over_goes_on_counting_fingers() {
+    let mut rig = Rig::equipped();
+    rig.misses(3);
+    let mut next = Rig::after(false, rig.machine.tries());
+    next.misses(2);
+    next.wait(60);
+    next.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    assert!(!next.is_running(Factor::Fingerprint), "five in all");
+    let mut last = Rig::after(false, next.machine.tries());
+    last.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    assert!(!last.is_running(Factor::Fingerprint));
+    let shown = last.machine.view().fingerprint.expect("offered");
+    assert_eq!(shown.text, "Use your password");
+    last.send(Event::Resumed);
+    last.wait(1);
+    last.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    assert!(last.is_running(Factor::Fingerprint), "again after a sleep");
+}
+
+#[test]
+fn a_locker_that_takes_over_goes_on_counting_faces() {
+    let tries = |face| Tries {
+        fingerprint: 0,
+        face,
+        woken: true,
+    };
+    let mut rig = Rig::after(false, tries(2));
+    rig.send(Event::Probed(Factor::Face, Probe::Usable));
+    rig.arrive();
+    assert!(!rig.is_running(Factor::Face));
+    let mut rig = Rig::after(false, tries(1));
+    rig.send(Event::Probed(Factor::Face, Probe::Usable));
+    rig.arrive();
+    assert!(rig.is_running(Factor::Face), "one is left");
+    rig.result(Factor::Face, pam::AUTH_ERR);
+    rig.wait(10);
+    rig.send(Event::Activity);
+    assert!(!rig.is_running(Factor::Face));
+}
+
+#[test]
+fn a_daemon_that_restarts_or_is_silent_gives_no_more_attempts() {
+    for gap in [Probe::Unclear, Probe::Off] {
+        let mut rig = Rig::equipped();
+        rig.misses(5);
+        rig.send(Event::Probed(Factor::Fingerprint, gap));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+        rig.wait(60);
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+        assert!(!rig.is_running(Factor::Fingerprint), "{gap:?}");
+        let shown = rig.machine.view().fingerprint.expect("offered");
+        assert_eq!(shown.text, "Use your password");
+    }
+    // Nor does it forget the ones before the limit.
+    let mut rig = Rig::equipped();
+    rig.misses(4);
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Unclear));
+    rig.misses(1);
+    assert_eq!(rig.machine.tries().fingerprint, 5);
+}
+
+#[test]
+fn a_silent_daemon_does_not_end_a_scan() {
+    let mut rig = Rig::equipped();
+    let run = rig.run(Factor::Fingerprint);
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Unclear));
+    assert_eq!(rig.run(Factor::Fingerprint), run);
+}
+
+#[test]
+fn a_reader_that_comes_and_goes_is_still_backed_off() {
+    let mut rig = Rig::equipped();
+    for _ in 0..30 {
+        if rig.is_running(Factor::Fingerprint) {
+            rig.crash(Factor::Fingerprint);
+        }
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::NoDevice));
+        rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    }
+    let starts = rig
+        .started
+        .iter()
+        .filter(|&&factor| factor == Factor::Fingerprint)
+        .count();
+    assert_eq!(starts, 1, "within one instant");
+}
+
+#[test]
+fn the_password_works_through_a_sleep_that_never_comes() {
+    let mut rig = Rig::equipped();
+    rig.send(Event::Suspending);
+    rig.send(Event::Submit);
+    rig.prompt(Factor::Password, false, "Password: ");
+    let actions = rig.result(Factor::Password, pam::SUCCESS);
+    assert!(actions.contains(&Action::Unlock));
+}
+
+#[test]
+fn a_password_entered_before_the_word_of_waking_is_not_lost() {
+    let mut rig = Rig::equipped();
+    rig.send(Event::Suspending);
+    rig.send(Event::Submit);
+    rig.send(Event::Resumed);
+    assert!(rig.is_running(Factor::Password));
+}
+
+#[test]
+fn an_overdue_sleep_ends_with_input() {
+    let mut rig = Rig::equipped();
+    rig.send(Event::Suspending);
+    rig.wait(5);
+    rig.send(Event::Activity);
+    rig.wait(2);
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    assert!(!rig.is_running(Factor::Fingerprint), "it may still come");
+    rig.wait(10);
+    rig.send(Event::Activity);
+    rig.wait(2);
+    rig.send(Event::Probed(Factor::Fingerprint, Probe::Usable));
+    assert!(rig.is_running(Factor::Fingerprint));
+}
+
+#[test]
+fn something_too_long_is_said_and_cleared() {
+    let mut rig = Rig::equipped();
+    let actions = rig.send(Event::TooLong);
+    assert!(actions.contains(&Action::ClearEntry));
+    assert!(rig.machine.view().password.message.is_some());
+    assert!(!rig.is_running(Factor::Password));
 }

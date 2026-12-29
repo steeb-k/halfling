@@ -363,10 +363,16 @@ fn main() -> ExitCode {
 /// The shell is asked first, as it has niri start the application with the
 /// session's environment. Without one, it is started from here.
 fn settings(page: Option<SettingsPage>) -> ExitCode {
-    if let Some(socket) = halfling_ipc::socket_path()
-        && let Ok((Response::Ok, _)) = halfling_ipc::send(&socket, &Request::Settings { page })
-    {
-        return ExitCode::SUCCESS;
+    if let Some(socket) = halfling_ipc::socket_path() {
+        match halfling_ipc::send(&socket, &Request::Settings { page }) {
+            Ok((Response::Ok, _)) => return ExitCode::SUCCESS,
+            // As while the session is locked: not to be gone around.
+            Ok((Response::Error { message }, _)) => {
+                eprintln!("{message}");
+                return ExitCode::FAILURE;
+            }
+            _ => {}
+        }
     }
     if std::env::var_os("WAYLAND_DISPLAY").is_none() {
         eprintln!("halflingctl: WAYLAND_DISPLAY is not set and there is no shell to ask");

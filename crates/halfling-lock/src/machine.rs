@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::messages::{self, Finger};
 use crate::pam;
 use crate::proto::FromHelper;
+use halfling_lockinfo::marker::Tries;
 
 /// After a lock the face factor waits for this long without input, so that the
 /// person who locked the screen is not let straight back in.
@@ -25,9 +26,15 @@ const FACE_PAUSE: Duration = Duration::from_secs(2);
 const RESUME_PAUSE: Duration = Duration::from_secs(1);
 /// How long after a wake the camera may still be found and started.
 const WANTED_FOR: Duration = Duration::from_secs(10);
+/// A sleep that was announced and has not happened by now, for a person who is
+/// at the keyboard. The clock does not run while the machine sleeps.
+const SLEEP_OVERDUE: Duration = Duration::from_secs(15);
 /// Failures that are not the person's before a factor is left alone.
 const FINGER_FAILURES: u32 = 5;
 const FACE_FAILURES: u32 = 3;
+/// How long a reader that keeps failing is left alone. fprintd ends after 30 s
+/// without a client, and a new one is what helps if it has got stuck.
+const FINGER_REST: Duration = Duration::from_secs(60);
 /// A run this long was working, whatever ended it.
 const HEALTHY: Duration = Duration::from_secs(10);
 /// Watchdogs. `pam_fprintd` is given 300 s and Gaze takes about 12.
@@ -49,12 +56,14 @@ impl Factor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// Whether a biometric factor can work.
-    Probed(Factor, bool),
+    Probed(Factor, Probe),
     /// From the helper of this run; `None` once it is gone.
     Helper(Factor, u64, Option<FromHelper>),
     StartFailed(Factor, u64),
     /// A password was entered.
     Submit,
+    /// Something was entered that is longer than any password.
+    TooLong,
     /// Enter on an empty entry, or the Confirm button.
     Confirm,
     /// A key or the pointer.
@@ -72,12 +81,25 @@ pub enum Event {
     Tick,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    Usable,
+    /// The daemon runs, and there is no reader.
+    NoDevice,
+    /// Not set up or not enrolled.
+    Off,
+    /// The daemon did not answer, as while it restarts.
+    Unclear,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Start a helper; its messages carry this run number.
     Start(Factor, u64),
     /// Kill the factor's helper.
     Stop(Factor),
+    /// Freeze the factor's helper, to be killed later.
+    Hold(Factor),
     /// Give the password helper what was entered.
     SendPassword,
     /// Answer Gaze's confirmation prompt.
@@ -161,16 +183,22 @@ enum Reader {
     },
     /// Too many fingers that did not match.
     Exhausted,
-    /// Too many failures of the reader or its service.
-    Broken,
+    /// Too many failures of the reader or its service. Left alone until then.
+    Broken {
+        until: Instant,
+    },
 }
 
 #[derive(Debug)]
 struct Fingerprint {
     present: Option<bool>,
+    /// The daemon has said that there is no reader.
+    unplugged: bool,
     state: Reader,
     misses: u32,
     failures: u32,
+    /// A helper from before the sleep is still there, frozen.
+    held: bool,
     note: Option<Indicator>,
 }
 
@@ -215,7 +243,8 @@ pub struct Machine {
     limits: Limits,
     runs: u64,
     unlocked: bool,
-    suspended: bool,
+    /// Since when the machine has been going to sleep.
+    suspended: Option<Instant>,
     lid_closed: bool,
     /// Whether input or a wake has been seen since the lock.
     woken: bool,
@@ -228,41 +257,66 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// A screen that is being locked now. The actions ask what can work.
-    pub fn new(limits: Limits, lid_closed: bool, now: Instant) -> (Self, Vec<Action>) {
-        let machine = Self {
+    /// A screen that is being locked now, or taken over from a locker that died
+    /// after `tries`. The actions ask what can work.
+    pub fn new(
+        limits: Limits,
+        lid_closed: bool,
+        tries: Tries,
+        now: Instant,
+    ) -> (Self, Vec<Action>) {
+        let mut machine = Self {
             limits,
             runs: 0,
             unlocked: false,
-            suspended: false,
+            suspended: None,
             lid_closed,
-            woken: false,
+            woken: tries.woken,
             quiet_until: now + SETTLE,
             password: Password::Idle,
             message: None,
             prompt: None,
             finger: Fingerprint {
                 present: None,
+                unplugged: false,
                 state: Reader::Waiting,
-                misses: 0,
+                misses: tries.fingerprint,
                 failures: 0,
+                held: false,
                 note: None,
             },
             face: Face {
                 present: None,
                 state: Camera::Idle,
                 wanted: None,
-                rejects: 0,
+                rejects: tries.face,
                 soft_retry_used: false,
                 failures: 0,
                 note: None,
             },
         };
+        if tries.fingerprint >= limits.fingerprint {
+            machine.finger_exhausted();
+        }
+        if tries.face >= limits.face {
+            machine.face_exhausted();
+        } else if tries.woken {
+            machine.face.state = Camera::OnActivity { after: now };
+        }
         let actions = vec![
             Action::Probe(Factor::Fingerprint),
             Action::Probe(Factor::Face),
         ];
         (machine, actions)
+    }
+
+    /// What a locker that has to take over must know.
+    pub fn tries(&self) -> Tries {
+        Tries {
+            fingerprint: self.finger.misses,
+            face: self.face.rejects,
+            woken: self.woken,
+        }
     }
 
     pub fn handle(&mut self, event: Event, now: Instant) -> Vec<Action> {
@@ -272,43 +326,57 @@ impl Machine {
         }
         match event {
             Event::UnlockRequested => self.unlock(&mut out),
-            Event::Suspending => self.suspend(&mut out),
+            Event::Suspending => self.suspend(now, &mut out),
             Event::Resumed => self.resume(now, &mut out),
             Event::Lid { closed } => self.lid(closed, now, &mut out),
-            // Nothing starts or is heard while going to sleep.
-            _ if self.suspended => {}
-            Event::Probed(Factor::Fingerprint, can) => self.finger_probed(can, now, &mut out),
-            Event::Probed(Factor::Face, can) => self.face_probed(can, now, &mut out),
-            Event::Probed(Factor::Password, _) => {}
+            // The password always works, also when a sleep was announced that
+            // never came, or its end was not.
+            Event::Submit => self.submit(now, &mut out),
+            Event::TooLong => {
+                self.message = Some("That is too long for a password".into());
+                out.push(Action::ClearEntry);
+                out.push(Action::Shake(Factor::Password));
+            }
             Event::Helper(Factor::Password, run, message) => {
                 self.password_heard(run, message, &mut out)
             }
+            Event::StartFailed(Factor::Password, run) => self.password_heard(run, None, &mut out),
+            Event::Tick => self.tick(now, &mut out),
+            Event::Activity
+                if self
+                    .suspended
+                    .is_some_and(|since| now >= since + SLEEP_OVERDUE) =>
+            {
+                self.resume(now, &mut out)
+            }
+            // No reader or camera starts or is heard while going to sleep.
+            _ if self.suspended.is_some() => {}
+            Event::Probed(Factor::Fingerprint, can) => self.finger_probed(can, now, &mut out),
+            Event::Probed(Factor::Face, can) => self.face_probed(can, now, &mut out),
+            Event::Probed(Factor::Password, _) => {}
             Event::Helper(Factor::Fingerprint, run, message) => {
                 self.finger_heard(run, message, now, &mut out)
             }
             Event::Helper(Factor::Face, run, message) => {
                 self.face_heard(run, message, now, &mut out)
             }
-            Event::StartFailed(Factor::Password, run) => self.password_heard(run, None, &mut out),
             Event::StartFailed(Factor::Fingerprint, run) => {
                 self.finger_heard(run, None, now, &mut out)
             }
             Event::StartFailed(Factor::Face, run) => self.face_heard(run, None, now, &mut out),
-            Event::Submit => self.submit(now, &mut out),
             Event::Confirm => self.confirm(&mut out),
             Event::Activity => self.activity(now, &mut out),
             Event::DisplayWoke => {
                 self.woken = true;
                 self.wake(now, &mut out);
             }
-            Event::Tick => self.tick(now, &mut out),
         }
         out
     }
 
     /// When [`Event::Tick`] is next wanted.
     pub fn next_deadline(&self) -> Option<Instant> {
-        if self.unlocked || self.suspended {
+        if self.unlocked {
             return None;
         }
         let password = match self.password {
@@ -319,7 +387,7 @@ impl Machine {
         };
         let finger = match self.finger.state {
             Reader::Scanning { since, .. } => Some(since + FINGER_PATIENCE),
-            Reader::Pausing { until } => Some(until),
+            Reader::Pausing { until } | Reader::Broken { until } => Some(until),
             _ => None,
         };
         let face = match self.face.state {
@@ -360,6 +428,16 @@ impl Machine {
         }
     }
 
+    /// Whether to ask for the reader every now and then. Asking keeps fprintd
+    /// running, and tells nothing while a scan is under way.
+    pub fn looks_for_reader(&self) -> bool {
+        self.suspended.is_none()
+            && !matches!(
+                self.finger.state,
+                Reader::Scanning { .. } | Reader::Broken { .. }
+            )
+    }
+
     fn next_run(&mut self) -> u64 {
         self.runs += 1;
         self.runs
@@ -392,24 +470,51 @@ impl Machine {
 
     fn unlock(&mut self, out: &mut Vec<Action>) {
         self.stop_all(out);
+        self.drop_held(out);
         self.unlocked = true;
         out.push(Action::ClearEntry);
         out.push(Action::Unlock);
     }
 
-    fn suspend(&mut self, out: &mut Vec<Action>) {
+    fn drop_held(&mut self, out: &mut Vec<Action>) {
+        if std::mem::take(&mut self.finger.held) {
+            out.push(Action::Stop(Factor::Fingerprint));
+        }
+    }
+
+    fn suspend(&mut self, now: Instant, out: &mut Vec<Action>) {
+        // fprintd cannot close a reader that is suspended: if its client goes
+        // away or lets go now, the reader stays open and nobody can claim it
+        // again. So the helper is kept from doing either until the resume.
+        if self.running(Factor::Fingerprint) {
+            out.push(Action::Hold(Factor::Fingerprint));
+            self.finger.held = true;
+            self.finger.state = Reader::Waiting;
+        }
         self.stop_all(out);
-        self.suspended = true;
+        self.suspended = Some(now);
+        // No pause may end, and ask for the reader, in the meantime.
+        if matches!(
+            self.finger.state,
+            Reader::Pausing { .. } | Reader::Broken { .. }
+        ) {
+            self.finger.state = Reader::Waiting;
+        }
         self.face.wanted = None;
         self.message = None;
         out.push(Action::ClearEntry);
     }
 
     fn resume(&mut self, now: Instant, out: &mut Vec<Action>) {
-        // Nothing from before a sleep is trusted, whether or not it was
-        // announced.
-        self.stop_all(out);
-        self.suspended = false;
+        // No reader or camera from before a sleep is trusted, whether or not
+        // it was announced. A password may have been entered since waking.
+        for factor in [Factor::Fingerprint, Factor::Face] {
+            if self.running(factor) {
+                out.push(Action::Stop(factor));
+            }
+        }
+        self.drop_held(out);
+        self.suspended = None;
         self.finger.misses = 0;
         self.finger.failures = 0;
         self.finger.note = None;
@@ -521,28 +626,40 @@ impl Machine {
         out.push(Action::Start(Factor::Fingerprint, run));
     }
 
-    fn finger_probed(&mut self, can: bool, now: Instant, out: &mut Vec<Action>) {
-        let before = self.finger.present.replace(can);
-        if !can {
-            if self.running(Factor::Fingerprint) {
-                out.push(Action::Stop(Factor::Fingerprint));
-            }
-            if self.finger.state != Reader::Exhausted {
-                self.finger.state = Reader::Waiting;
-            }
-            self.finger.note = None;
+    fn finger_probed(&mut self, found: Probe, now: Instant, out: &mut Vec<Action>) {
+        // A scan that has lost its daemon says so itself.
+        if found == Probe::Unclear && self.running(Factor::Fingerprint) {
             return;
         }
-        // A reader that was plugged in starts over.
-        if before == Some(false) {
+        self.finger.present = Some(found == Probe::Usable);
+        if found != Probe::Usable {
+            self.finger.unplugged |= found == Probe::NoDevice;
+            if self.running(Factor::Fingerprint) {
+                out.push(Action::Stop(Factor::Fingerprint));
+                self.finger.state = Reader::Waiting;
+                self.finger.note = None;
+            }
+            return;
+        }
+        // A reader that was plugged in starts over. Only the daemon's word that
+        // there was none counts: one that restarts or does not answer must not
+        // give anybody more attempts.
+        if std::mem::take(&mut self.finger.unplugged) {
             self.finger.misses = 0;
-            self.finger.failures = 0;
-            self.finger.note = None;
-            self.finger.state = Reader::Waiting;
+            if matches!(self.finger.state, Reader::Exhausted | Reader::Broken { .. }) {
+                self.finger.failures = 0;
+                self.finger.note = None;
+                self.finger.state = Reader::Waiting;
+            }
         }
         if self.finger.state == Reader::Waiting {
             self.finger_start(now, out);
         }
+    }
+
+    fn finger_exhausted(&mut self) {
+        self.finger.state = Reader::Exhausted;
+        self.finger.note = Some(indicator(Look::Stopped, "Use your password"));
     }
 
     /// One finger that did not match. True if that was the last one.
@@ -552,8 +669,7 @@ impl Machine {
         out.push(Action::Shake(Factor::Fingerprint));
         if self.finger.misses >= self.limits.fingerprint {
             out.push(Action::Stop(Factor::Fingerprint));
-            self.finger.state = Reader::Exhausted;
-            self.finger.note = Some(indicator(Look::Stopped, "Use your password"));
+            self.finger_exhausted();
             true
         } else {
             self.finger.note = Some(indicator(Look::Failed, "Fingerprint not recognized"));
@@ -567,7 +683,9 @@ impl Machine {
         }
         self.finger.failures += 1;
         if self.finger.failures >= FINGER_FAILURES {
-            self.finger.state = Reader::Broken;
+            self.finger.state = Reader::Broken {
+                until: now + FINGER_REST,
+            };
             self.finger.note = Some(indicator(Look::Stopped, "Fingerprint unavailable"));
         } else {
             self.finger.state = Reader::Pausing {
@@ -667,7 +785,12 @@ impl Machine {
         true
     }
 
-    fn face_probed(&mut self, can: bool, now: Instant, out: &mut Vec<Action>) {
+    fn face_probed(&mut self, found: Probe, now: Instant, out: &mut Vec<Action>) {
+        // A scan that has lost its daemon says so itself.
+        if found == Probe::Unclear && self.running(Factor::Face) {
+            return;
+        }
+        let can = found == Probe::Usable;
         self.face.present = Some(can);
         if !can {
             if self.running(Factor::Face) {
@@ -745,6 +868,11 @@ impl Machine {
         }
     }
 
+    fn face_exhausted(&mut self) {
+        self.face.state = Camera::Spent;
+        self.face.note = Some(indicator(Look::Stopped, "Use your password"));
+    }
+
     fn face_failure(&mut self, now: Instant) {
         self.face.failures += 1;
         if self.face.failures >= FACE_FAILURES {
@@ -820,8 +948,7 @@ impl Machine {
                 self.face.rejects += 1;
                 out.push(Action::Shake(Factor::Face));
                 if self.face.rejects >= self.limits.face {
-                    self.face.state = Camera::Spent;
-                    self.face.note = Some(indicator(Look::Stopped, "Use your password"));
+                    self.face_exhausted();
                 } else {
                     self.face.state = Camera::OnActivity {
                         after: now + FACE_PAUSE,
@@ -869,6 +996,12 @@ impl Machine {
             Reader::Scanning { since, .. } if now >= since + FINGER_PATIENCE => {
                 out.push(Action::Stop(Factor::Fingerprint));
                 self.finger_failure(now - since, now);
+            }
+            Reader::Broken { until } if now >= until => {
+                // One more try, and back to rest if that fails too.
+                self.finger.failures = FINGER_FAILURES - 1;
+                self.finger.state = Reader::Waiting;
+                out.push(Action::Probe(Factor::Fingerprint));
             }
             Reader::Pausing { until } if now >= until => {
                 self.finger.state = Reader::Waiting;

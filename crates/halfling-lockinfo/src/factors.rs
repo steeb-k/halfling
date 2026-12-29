@@ -21,7 +21,19 @@ const PATIENCE: i32 = 10_000;
 pub enum Availability {
     Available,
     /// Why not, for the settings page. Never shown on the lock screen.
-    Unavailable(String),
+    Unavailable(Cause, String),
+}
+
+/// What the lock screen makes of an [`Availability::Unavailable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// The daemon runs and has no such hardware.
+    NoDevice,
+    /// Not set up or not enrolled.
+    Off,
+    /// The daemon could not be asked, as while it restarts. This says nothing
+    /// about the hardware.
+    Unclear,
 }
 
 impl Availability {
@@ -29,8 +41,8 @@ impl Availability {
         matches!(self, Self::Available)
     }
 
-    fn no(why: impl Into<String>) -> Self {
-        Self::Unavailable(why.into())
+    fn no(cause: Cause, why: impl Into<String>) -> Self {
+        Self::Unavailable(cause, why.into())
     }
 }
 
@@ -65,7 +77,41 @@ fn with_bus(done: Done, then: impl FnOnce(gio::DBusConnection, Done) + 'static) 
         gio::Cancellable::NONE,
         move |bus| match bus {
             Ok(bus) => then(bus, done),
-            Err(_) => done(Availability::no("The system bus cannot be reached")),
+            Err(_) => done(Availability::no(
+                Cause::Unclear,
+                "The system bus cannot be reached",
+            )),
+        },
+    );
+}
+
+/// Like [`with_bus`], on a connection that is closed after the answer. fprintd
+/// takes whoever has asked about prints for a client until they leave the bus,
+/// and does not end while it has one.
+fn with_own_bus(done: Done, then: impl FnOnce(gio::DBusConnection, Done) + 'static) {
+    let unreachable = || Availability::no(Cause::Unclear, "The system bus cannot be reached");
+    let address = gio::dbus_address_get_for_bus_sync(gio::BusType::System, gio::Cancellable::NONE);
+    let Ok(address) = address else {
+        return done(unreachable());
+    };
+    gio::DBusConnection::for_address(
+        &address,
+        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+        None,
+        gio::Cancellable::NONE,
+        move |bus| match bus {
+            Ok(bus) => {
+                let own = bus.clone();
+                then(
+                    bus,
+                    Box::new(move |found| {
+                        own.close(gio::Cancellable::NONE, |_| {});
+                        done(found);
+                    }),
+                );
+            }
+            Err(_) => done(unreachable()),
         },
     );
 }
@@ -73,21 +119,35 @@ fn with_bus(done: Done, then: impl FnOnce(gio::DBusConnection, Done) + 'static) 
 /// What a failed call says about a daemon.
 fn explain(error: &glib::Error, daemon: &str) -> Availability {
     let name = gio::DBusError::remote_error(error).unwrap_or_default();
-    Availability::no(match name.rsplit('.').next().unwrap_or_default() {
-        "ServiceUnknown" | "NameHasNoOwner" => format!("{daemon} is not installed or not running"),
-        "NoSuchDevice" => "No fingerprint reader".into(),
-        "NoEnrolledPrints" => "No fingerprints are enrolled".into(),
-        "PermissionDenied" | "AccessDenied" => format!("{daemon} refused the question"),
-        _ => format!("{daemon} did not answer"),
-    })
+    let (cause, why) = because(&name, daemon);
+    Availability::no(cause, why)
+}
+
+/// `name` is the D-Bus error.
+fn because(name: &str, daemon: &str) -> (Cause, String) {
+    match name.rsplit('.').next().unwrap_or_default() {
+        "ServiceUnknown" | "NameHasNoOwner" => (
+            Cause::Unclear,
+            format!("{daemon} is not installed or not running"),
+        ),
+        "NoSuchDevice" => (Cause::NoDevice, "No fingerprint reader".into()),
+        "NoEnrolledPrints" => (Cause::Off, "No fingerprints are enrolled".into()),
+        "PermissionDenied" | "AccessDenied" => {
+            (Cause::Off, format!("{daemon} refused the question"))
+        }
+        _ => (Cause::Unclear, format!("{daemon} did not answer")),
+    }
 }
 
 /// A reader is there, `user` has a print enrolled and PAM is set up for it.
 pub fn fingerprint(user: String, done: impl FnOnce(Availability) + 'static) {
     if !pam_service::usable(pam_service::FINGERPRINT) {
-        return done(Availability::no("PAM is not set up for fingerprints"));
+        return done(Availability::no(
+            Cause::Off,
+            "PAM is not set up for fingerprints",
+        ));
     }
-    with_bus(Box::new(done), move |bus, done| {
+    with_own_bus(Box::new(done), move |bus, done| {
         let connection = bus.clone();
         call(
             &bus,
@@ -105,7 +165,10 @@ pub fn fingerprint(user: String, done: impl FnOnce(Availability) + 'static) {
                     .try_child_value(0)
                     .and_then(|child| child.get::<ObjectPath>())
                 else {
-                    return done(Availability::no("fprintd gave an unexpected answer"));
+                    return done(Availability::no(
+                        Cause::Unclear,
+                        "fprintd gave an unexpected answer",
+                    ));
                 };
                 call(
                     &connection,
@@ -123,7 +186,7 @@ pub fn fingerprint(user: String, done: impl FnOnce(Availability) + 'static) {
                             {
                                 Availability::Available
                             }
-                            Ok(_) => Availability::no("No fingerprints are enrolled"),
+                            Ok(_) => Availability::no(Cause::Off, "No fingerprints are enrolled"),
                             Err(error) => explain(&error, "fprintd"),
                         })
                     },
@@ -136,7 +199,10 @@ pub fn fingerprint(user: String, done: impl FnOnce(Availability) + 'static) {
 /// Gaze reports a camera and a face enrolled for `user`, and PAM is set up.
 pub fn face(user: String, done: impl FnOnce(Availability) + 'static) {
     if !pam_service::usable(pam_service::FACE) {
-        return done(Availability::no("PAM is not set up for face unlock"));
+        return done(Availability::no(
+            Cause::Off,
+            "PAM is not set up for face unlock",
+        ));
     }
     with_bus(Box::new(done), move |bus, done| {
         let answers: Rc<RefCell<(Option<Done>, u32)>> = Rc::new(RefCell::new((Some(done), 0)));
@@ -159,7 +225,7 @@ pub fn face(user: String, done: impl FnOnce(Availability) + 'static) {
                         {
                             None
                         }
-                        Ok(_) => Some(Availability::no(no)),
+                        Ok(_) => Some(Availability::no(Cause::Off, no)),
                         Err(error) => Some(explain(&error, "Gaze")),
                     };
                     let mut answers = answers.borrow_mut();
@@ -184,4 +250,31 @@ pub fn face(user: String, done: impl FnOnce(Availability) + 'static) {
             "No face is enrolled",
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_daemon_that_says_so_means_that_the_reader_is_gone() {
+        let cause = |name| because(name, "fprintd").0;
+        assert_eq!(
+            cause("net.reactivated.Fprint.Error.NoSuchDevice"),
+            Cause::NoDevice
+        );
+        assert_eq!(
+            cause("net.reactivated.Fprint.Error.NoEnrolledPrints"),
+            Cause::Off
+        );
+        // Restarting, crashed, hung, not there.
+        for name in [
+            "org.freedesktop.DBus.Error.NoReply",
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.UnknownObject",
+            "",
+        ] {
+            assert_eq!(cause(name), Cause::Unclear, "{name}");
+        }
+    }
 }

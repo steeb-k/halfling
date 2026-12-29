@@ -125,8 +125,9 @@ impl SessionLock {
     }
 
     pub fn inhibited(&mut self, fd: OwnedFd) {
-        // A second one replaces the first, which is closed.
-        self.inhibitor = Some(fd);
+        // Asked for before the setting was turned off: nobody would let go of
+        // it. Otherwise a second one replaces the first, which is closed.
+        self.inhibitor = self.lock_before_sleep().then_some(fd);
     }
 
     /// Lets the machine sleep.
