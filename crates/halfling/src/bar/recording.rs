@@ -18,6 +18,7 @@ pub struct Indicator {
 fn elapsed(seconds: u64, short: bool) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     match hours {
+        0 if short && minutes > 9 => format!("{minutes}m"),
         0 => format!("{minutes}:{seconds:02}"),
         _ if short => format!("{hours}h{minutes:02}"),
         _ => format!("{hours}:{minutes:02}:{seconds:02}"),
@@ -92,7 +93,8 @@ mod tests {
     #[test]
     fn elapsed_time_reads_as_a_clock() {
         assert_eq!(elapsed(5, false), "0:05");
-        assert_eq!(elapsed(600, true), "10:00");
+        assert_eq!(elapsed(599, true), "9:59");
+        assert_eq!(elapsed(600, true), "10m");
         assert_eq!(elapsed(3723, false), "1:02:03");
         assert_eq!(elapsed(3723, true), "1h02");
     }

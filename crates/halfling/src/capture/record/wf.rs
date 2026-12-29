@@ -8,9 +8,9 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -63,8 +63,8 @@ pub fn arguments(spec: &Spec) -> Vec<OsString> {
     all
 }
 
-/// Set when the process has ended and been collected.
-type Ended = Arc<Mutex<bool>>;
+/// How the process ended, once it has and has been collected.
+type Ended = Arc<Mutex<Option<ExitStatus>>>;
 
 pub struct Process {
     pid: u32,
@@ -79,7 +79,7 @@ impl Process {
     fn signal(&self, signal: i32) {
         let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
         // Once collected, the number may be someone else's.
-        if !*ended {
+        if ended.is_none() {
             // SAFETY: a signal to a child of ours.
             unsafe { libc::kill(self.pid as i32, signal) };
         }
@@ -100,6 +100,8 @@ pub struct WfRecorder {
     program: PathBuf,
     /// Where it writes what it has to say.
     log: Option<PathBuf>,
+    /// The last one started.
+    ended: Ended,
     on_exit: Arc<dyn Fn(u64) + Send + Sync>,
 }
 
@@ -109,6 +111,7 @@ impl WfRecorder {
         Self {
             program: "wf-recorder".into(),
             log,
+            ended: Ended::default(),
             on_exit: Arc::new(on_exit),
         }
     }
@@ -117,8 +120,13 @@ impl WfRecorder {
         self.program = program;
     }
 
-    /// The last thing the recorder said.
+    /// What there is to say about how the recorder ended: the signal that
+    /// killed it, else its last words.
     pub fn said(&self) -> Option<String> {
+        let ended = *self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(signal) = ended.and_then(|status| status.signal()) {
+            return Some(format!("the recorder was killed (signal {signal})"));
+        }
         let text = std::fs::read(self.log.as_deref()?).ok()?;
         let text = String::from_utf8_lossy(&text);
         let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
@@ -165,6 +173,7 @@ impl Recorder for WfRecorder {
             .spawn()
             .map_err(|error| explain(&self.program, &error))?;
         let ended = Ended::default();
+        self.ended = ended.clone();
         let process = Process {
             pid: child.id(),
             ended: ended.clone(),
@@ -175,7 +184,8 @@ impl Recorder for WfRecorder {
             .spawn(move || {
                 let status = child.wait();
                 log::info!("the recorder ended: {status:?}");
-                *ended.lock().unwrap_or_else(PoisonError::into_inner) = true;
+                *ended.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(status.unwrap_or_default());
                 on_exit(ticket);
             });
         if let Err(error) = waiter {
@@ -337,7 +347,7 @@ mod tests {
         let mut process = recorder.start(&spec()).unwrap();
         let ticket = heard.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(ticket, 1);
-        assert!(*process.ended.lock().unwrap());
+        assert!(process.ended.lock().unwrap().unwrap().success());
         process.kill();
     }
 }

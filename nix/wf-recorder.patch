@@ -1,4 +1,4 @@
-halfling's changes to wf-recorder 0.6.0, all in the main loop and the options:
+halfling's changes to wf-recorder 0.6.0, in the main loop, the options and the muxer:
 
 - --no-cursor leaves the pointer out (it was always asked for).
 - While nothing on the screen changes, the picture is taken anyway after 250 ms.
@@ -8,7 +8,20 @@ halfling's changes to wf-recorder 0.6.0, all in the main loop and the options:
   at once and not at the next change, and a compositor that has gone ends the
   recording instead of a busy loop.
 - The wait for a free buffer ends on a signal too.
+- A killed recorder leaves a file that is complete up to about a second before.
 
+--- a/src/frame-writer.cpp
++++ b/src/frame-writer.cpp
+@@ -687,6 +687,9 @@
+         std::exit(-1);
+     }
+     AVDictionary *dummy = NULL;
++    /* Should this be killed, no more than about a second is missing from the file. */
++    av_dict_set(&dummy, "flush_packets", "1", 0);
++    av_dict_set(&dummy, "cluster_time_limit", "1000", 0);
+     char err[256];
+     int ret;
+     if ((ret = avformat_write_header(fmtCtx, &dummy)) != 0)
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -264,6 +264,7 @@

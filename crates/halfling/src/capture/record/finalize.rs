@@ -197,9 +197,26 @@ pub fn finalize(left: &Left, tools: &Tools) -> Result<Made, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
+
+    /// A shell script to stand for a program. Written by another process: a
+    /// file this one has open for writing may still be open in a child of some
+    /// other test, and then it cannot be run.
+    fn program(dir: &Path, name: &str, script: &str) -> Option<PathBuf> {
+        let file = dir.join(name);
+        let written = Command::new("sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 700 \"$2\"",
+                "sh",
+                script,
+            ])
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        Some(file)
+    }
 
     fn left(working: &Path, path: &Path) -> Left {
         Left {
@@ -249,14 +266,9 @@ mod tests {
     fn only_a_probe_that_ran_and_found_nothing_removes_a_file() {
         let dir = scratch("probe");
         let (working, path) = (dir.join("a.mkv"), dir.join("a.mp4"));
-        let program = |name: &str, script: &str| {
-            let file = dir.join(name);
-            fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
-            Tools {
-                ffprobe: Some(file),
-                ..Tools::default()
-            }
+        let program = |name: &str, script: &str| Tools {
+            ffprobe: program(&dir, name, script),
+            ..Tools::default()
         };
         // Killed, as at the end of the session.
         fs::write(&working, "frames").unwrap();
@@ -277,15 +289,11 @@ mod tests {
         let (working, path) = (dir.join("a.mkv"), dir.join("a.mp4"));
         fs::write(&working, "frames").unwrap();
         // Writes something where told to make a file, then fails.
-        let script = dir.join("ffmpeg");
-        fs::write(
-            &script,
-            "#!/bin/sh\nfor a; do last=$a; done\ncase $last in file:*) echo x > \"${last#file:}\" ;; esac\nexit 1\n",
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let script = "for a; do last=$a; done
+            case $last in file:*) echo x > \"${last#file:}\" ;; esac
+            exit 1";
         let tools = Tools {
-            ffmpeg: Some(script),
+            ffmpeg: program(&dir, "ffmpeg", script),
             ..Tools::default()
         };
         let made = finalize(&left(&working, &path), &tools).unwrap();
@@ -298,17 +306,11 @@ mod tests {
     fn what_a_lock_ended_loses_its_last_second() {
         let dir = scratch("locked");
         let (working, path) = (dir.join("a.mkv"), dir.join("a.mp4"));
-        let program = |name: &str, script: &str| {
-            let file = dir.join(name);
-            fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
-            Some(file)
-        };
         // Notes what it was told in the file it makes.
         let ffmpeg = "for a; do last=$a; done\ncase $last in file:*) echo \"$@\" > \"${last#file:}\" ;; esac";
         let tools = |seconds: &str| Tools {
-            ffmpeg: program("ffmpeg", ffmpeg),
-            ffprobe: program("ffprobe", &format!("echo {seconds}")),
+            ffmpeg: program(&dir, "ffmpeg", ffmpeg),
+            ffprobe: program(&dir, "ffprobe", &format!("echo {seconds}")),
             ..Tools::default()
         };
         let locked = Left {
