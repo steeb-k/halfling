@@ -322,6 +322,34 @@ mod tests {
     }
 
     #[test]
+    fn the_clipboard_settings_default_and_are_checked() {
+        let defaults = layers(&[]).config.clipboard;
+        assert!(defaults.enabled && defaults.persist && defaults.images && defaults.keep_alive);
+        assert_eq!(
+            (
+                defaults.max_entries,
+                defaults.max_text_bytes,
+                defaults.max_image_bytes
+            ),
+            (200, 1_048_576, 20_971_520)
+        );
+        let loaded = layers(&["[clipboard]\nenabled = false\nmax_entries = 5"]);
+        assert!(loaded.errors.is_empty() && loaded.warnings.is_empty());
+        assert_eq!(loaded.config.clipboard.max_entries, 5);
+        for line in [
+            "max_entries = 0",
+            "max_entries = 1001",
+            "max_text_bytes = 10",
+            "max_text_bytes = 9000000",
+            "max_image_bytes = 200000000",
+            "images = 1",
+        ] {
+            let loaded = layers(&[&format!("[clipboard]\n{line}")]);
+            assert_eq!(loaded.errors.len(), 1, "{line}");
+        }
+    }
+
+    #[test]
     fn the_launcher_settings_are_checked() {
         let defaults = layers(&[]).config.launcher;
         assert_eq!(

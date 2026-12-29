@@ -680,6 +680,15 @@ fn default_binds() -> BTreeMap<String, Bind> {
             bind.title = Some("Notifications".into());
         },
     );
+    add(
+        "Mod+V",
+        "spawn",
+        &spawn("halflingctl clipboard toggle"),
+        |bind| {
+            bind.title = Some("Clipboard History".into());
+            bind.repeat = false;
+        },
+    );
     add("Mod+E", "spawn", &spawn("nautilus"), |bind| {
         bind.title = Some("Files".into());
     });

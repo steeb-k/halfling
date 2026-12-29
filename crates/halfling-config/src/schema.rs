@@ -28,6 +28,7 @@ pub struct Config {
     pub greeter: Greeter,
     pub notifications: Notifications,
     pub launcher: Launcher,
+    pub clipboard: Clipboard,
     pub niri: Niri,
 }
 
@@ -354,6 +355,55 @@ impl Default for Launcher {
             show_actions: true,
         }
     }
+}
+
+/// The clipboard history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clipboard {
+    /// Whether what is copied is remembered.
+    pub enabled: bool,
+    /// Whether the history is kept on disk across restarts.
+    pub persist: bool,
+    /// The most entries kept, pinned ones not counted.
+    #[serde(deserialize_with = "max_entries")]
+    pub max_entries: u32,
+    /// Longer text is not remembered.
+    #[serde(deserialize_with = "max_text_bytes")]
+    pub max_text_bytes: u32,
+    /// Larger images are not remembered.
+    #[serde(deserialize_with = "max_image_bytes")]
+    pub max_image_bytes: u32,
+    /// Whether images are remembered.
+    pub images: bool,
+    /// Whether the last copy is offered again when its program closes.
+    pub keep_alive: bool,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            persist: true,
+            max_entries: 200,
+            max_text_bytes: 1 << 20,
+            max_image_bytes: 20 << 20,
+            images: true,
+            keep_alive: true,
+        }
+    }
+}
+
+fn max_entries<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "number of entries", 1..=1000)
+}
+
+fn max_text_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "text size", 1024..=8 << 20)
+}
+
+fn max_image_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "image size", 1024..=100 << 20)
 }
 
 fn max_results<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

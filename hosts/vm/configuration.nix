@@ -35,6 +35,8 @@
   environment.systemPackages = with pkgs; [
     git
     vim
+    # For putting things on the clipboard when testing.
+    wl-clipboard
   ];
 
   # Records the release this machine was installed with. Do not bump on upgrade.
