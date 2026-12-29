@@ -58,6 +58,16 @@ let
           };
           services.fprintd.enable = fprintd;
           services.gnome.gnome-keyring.enable = true;
+          # Things somebody may have added to `login`.
+          security.pam.services.login = {
+            googleAuthenticator.enable = true;
+            rules.auth.site = {
+              order = 1;
+              control = "required";
+              modulePath = "/stub/pam_site.so";
+              args = [ "strict" ];
+            };
+          };
         }
       ]
       ++ lib.optionals (gaze != null) [
@@ -115,6 +125,13 @@ let
     assert require "the password and keyring lines" (
       mentions "pam_unix.so" (auth config "halfling-greeter-password") != [ ]
       && mentions "pam_gnome_keyring.so" (auth config "halfling-greeter-password") != [ ]
+    );
+    # Nothing that `login` asks for is left out, and nothing is added.
+    assert require "the rest of login's rules" (
+      auth config "halfling-greeter-password"
+      == lib.filter (line: !lib.hasInfix "pam_fprintd" line) (auth config "login")
+      && mentions "pam_google_authenticator" (auth config "halfling-greeter-password") != [ ]
+      && mentions "pam_site.so strict" (auth config "halfling-greeter-password") != [ ]
     );
     assert require "the fingerprint service" (
       (

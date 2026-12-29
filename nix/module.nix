@@ -33,6 +33,13 @@ let
   greeterFinger = cfg.greeter.biometrics && config.services.fprintd.enable;
   greeterFace = cfg.greeter.biometrics && gazeOn "halfling-greeter-face";
 
+  # The rules of `login` that wait for a finger or a face.
+  biometricRules = [
+    "fprintd"
+    "howdy"
+    "gaze"
+  ];
+
   # A line of greetd's own stack that has halfling's helper try one factor. It
   # ends the stack on success and is passed over otherwise, so that no answer
   # of it can ever skip the password.
@@ -81,7 +88,8 @@ in
           Whether the login screen tries a fingerprint, where
           {option}`services.fprintd.enable` is set, and a face, where Gaze is
           enabled for `halfling-greeter-face`. A login without the password
-          leaves the keyring locked.
+          leaves the keyring locked, and skips everything else that `login`
+          asks for: turn this off where a second factor is required.
         '';
       };
     };
@@ -114,7 +122,12 @@ in
       };
       # A login screen that failed is started again. This does not log anybody
       # in by itself: greetd runs initial_session only once per boot.
-      systemd.services.greetd.serviceConfig.Restart = lib.mkOverride 90 "always";
+      systemd.services.greetd = {
+        serviceConfig.Restart = lib.mkOverride 90 "always";
+        serviceConfig.RestartSec = lib.mkDefault 1;
+        # And is never given up on: that would leave the seat without a login.
+        startLimitIntervalSec = lib.mkDefault 0;
+      };
 
       systemd.tmpfiles.settings."10-halfling-greeter" = {
         # Who logged in last.
@@ -140,16 +153,20 @@ in
           halfling-fingerprint = lib.mkIf greeterFinger (factorRule "fingerprint" 100);
         };
 
-        # `login` without the biometric modules.
+        # `login` without the biometric modules: its own rules, not a second set
+        # of defaults, so that a second factor or a rule somebody added to
+        # `login` is asked for here too.
         halfling-greeter-password = {
-          fprintAuth = false;
-          howdy.enable = false;
-          allowNullPassword = lib.mkDefault config.security.pam.services.login.allowNullPassword;
-          enableGnomeKeyring = lib.mkDefault (
-            config.security.pam.services.login.enableGnomeKeyring
-            || config.security.pam.services.greetd.enableGnomeKeyring
-          );
-          kwallet.enable = lib.mkDefault config.security.pam.services.login.kwallet.enable;
+          useDefaultRules = false;
+          rules.auth = lib.mapAttrs (_: rule: {
+            inherit (rule)
+              enable
+              order
+              control
+              modulePath
+              args
+              ;
+          }) (removeAttrs config.security.pam.services.login.rules.auth biometricRules);
         };
 
         # What the helper runs, one factor each.

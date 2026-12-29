@@ -112,6 +112,24 @@ impl Converser for Talk {
     }
 }
 
+/// Makes a write to a full pipe fail instead of wait. The other end reads only
+/// as fast as the login screen acknowledges, and one that is gone never does; a
+/// writer stuck here would keep the watcher from ending the scan.
+fn never_wait(out: &File) -> bool {
+    // SAFETY: an open descriptor. The pipe's reading end is not affected.
+    unsafe {
+        let flags = libc::fcntl(out.as_raw_fd(), libc::F_GETFL);
+        flags >= 0 && libc::fcntl(out.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    }
+}
+
+/// Ends this process with the greetd worker that runs it, which could not hear
+/// its answer any more. `false` if that one is gone already.
+fn end_with_parent() -> bool {
+    // SAFETY: only changes an attribute of this process.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 && libc::getppid() != 1 }
+}
+
 /// Keeps stdout for the lines and gives the modules /dev/null, so that nothing
 /// they print or start holds `pam_exec`'s pipe.
 fn take_stdout() -> Option<File> {
@@ -123,6 +141,9 @@ fn take_stdout() -> Option<File> {
         }
         File::from_raw_fd(out)
     };
+    if !never_wait(&out) {
+        return None;
+    }
     let null = OpenOptions::new()
         .read(true)
         .write(true)
@@ -197,9 +218,10 @@ fn main() -> ExitCode {
     process::keep_memory_private();
     // SAFETY: before any thread. No terminal for a module to talk to.
     unsafe { libc::setsid() };
-    match run() {
-        Some(()) => ExitCode::SUCCESS,
-        None => ExitCode::FAILURE,
+    if end_with_parent() && run().is_some() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -279,6 +301,22 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pipe_nobody_reads_does_not_hold_the_helper() {
+        let mut ends = [0; 2];
+        // SAFETY: both descriptors are new and owned from here on.
+        let (_reader, writer) = unsafe {
+            assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
+        };
+        assert!(never_wait(&writer));
+        let speaker = Speaker::new(writer);
+        let line = Line::Said(Factor::Face, "x".repeat(900));
+        assert!(speaker.say(&line));
+        assert!((0..1000).any(|_| !speaker.say(&line)));
+        speaker.end(Factor::Face);
     }
 
     #[test]

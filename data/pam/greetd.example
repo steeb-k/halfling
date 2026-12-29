@@ -12,6 +12,8 @@
 
 auth       required     pam_securetty.so
 auth       requisite    pam_nologin.so
+# system-login has this too, but a fingerprint or face does not get that far.
+auth       required     pam_shells.so
 # Face (needs Gaze):
 auth       [success=done default=ignore]  pam_exec.so quiet stdout /usr/bin/halfling-greeter-auth face
 # Fingerprint (needs fprintd):

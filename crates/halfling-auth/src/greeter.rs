@@ -121,14 +121,16 @@ fn try_lock(file: &File, how: libc::c_int) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) == 0 }
 }
 
-/// Opens without following a link or waiting on a pipe.
+/// Opens without following a link or waiting on a pipe. Nobody but the greeter
+/// user and root may open what is created: whoever can open a file can lock it,
+/// and so pass for a login screen or keep one from starting scans.
 fn open(path: &Path, create: bool) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(create)
         .create(create)
         .truncate(false)
-        .mode(0o644)
+        .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     if !file.metadata()?.is_file() {
@@ -175,6 +177,8 @@ pub fn runtime_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]
@@ -234,6 +238,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(Alive::open(&dir).is_none());
         let held = stay_alive(&dir).unwrap();
+        let mode = std::fs::metadata(dir.join(ALIVE)).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o077, 0, "others could hold the lock");
         let asking = Alive::open(&dir).unwrap();
         assert!(asking.is_held());
         drop(held);
