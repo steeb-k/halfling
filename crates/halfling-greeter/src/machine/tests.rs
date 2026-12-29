@@ -780,6 +780,18 @@ fn a_silent_greetd_is_said_on_screen() {
     assert!(started(&rig));
 }
 
+/// "Checking" must not cover it up, nor keep the entry shut.
+#[test]
+fn a_silent_greetd_is_said_after_a_password_too() {
+    let mut rig = Rig::shown(&[FINGER]);
+    rig.machine.handle(Event::Submit, rig.now);
+    assert!(rig.view().checking);
+    let later = rig.now + SILENT;
+    rig.machine.handle(Event::Tick, later);
+    assert!(!rig.view().checking);
+    assert_eq!(rig.view().error.as_deref(), Some(NOT_ANSWERING));
+}
+
 #[test]
 fn escape_tries_the_reader_again() {
     let mut rig = Rig::shown(&[FINGER]);

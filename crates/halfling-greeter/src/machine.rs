@@ -784,7 +784,9 @@ impl Machine {
         }
         View {
             user: self.user.clone(),
-            checking: self.queued || matches!(self.out, Some((Sent::Answer { entered: true }, _))),
+            // Not for ever: what is wrong has to be readable then.
+            checking: !self.silent
+                && (self.queued || matches!(self.out, Some((Sent::Answer { entered: true }, _)))),
             starting: self.started
                 || matches!(self.out, Some((Sent::Start, _)))
                 || (authenticated && self.attempt.go),
