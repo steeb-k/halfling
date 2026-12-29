@@ -97,6 +97,9 @@ in
       // lib.optionalAttrs haveGaze { gaze.control = lib.mkDefault decides; };
     };
 
+    # halfling reads and sets the volume through PulseAudio's protocol.
+    services.pipewire.pulse.enable = lib.mkIf config.services.pipewire.enable (lib.mkDefault true);
+
     # Where the color scheme is written for other programs to follow.
     programs.dconf.enable = lib.mkDefault true;
 

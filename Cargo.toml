@@ -27,7 +27,6 @@ halfling-services = { path = "crates/halfling-services" }
 
 adw = { package = "libadwaita", version = "0.8" }
 astal-tray = "0.1"
-astal-wp = "0.1"
 gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
 gtk4-layer-shell = "0.7"
 relm4 = { version = "0.10", features = ["libadwaita"] }
@@ -38,11 +37,14 @@ niri-ipc = "=26.4.0"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 env_logger = "0.11"
+futures-channel = "0.3"
+futures-util = "0.3"
 gio = "0.21"
 glib = "0.21"
 libc = "0.2"
 log = "0.4"
 notify = "8"
+pulseaudio = "0.3"
 rustix = { version = "1", features = ["time"] }
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"

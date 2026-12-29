@@ -1,12 +1,16 @@
-//! Volume and mute of the default output and input, through `astal-wp`.
+//! Volume and mute of the default output and input, over the PulseAudio
+//! protocol, which PipeWire serves through `pipewire-pulse`.
+
+mod pulse;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use astal_wp::prelude::*;
+use futures_util::StreamExt;
 pub use halfling_ipc::state::Audio as State;
 
+use self::pulse::{Connection, Device, Snapshot};
 use crate::pending::{PATIENCE, Pending, close};
 use crate::store::Store;
 use crate::{Error, Subscription};
@@ -23,7 +27,9 @@ struct Requested {
 
 struct Inner {
     store: Store<State>,
-    audio: astal_wp::Audio,
+    /// The latest from the server, with what has been asked of it since.
+    snapshot: RefCell<Snapshot>,
+    connection: Connection,
     requested: RefCell<Requested>,
 }
 
@@ -32,12 +38,12 @@ pub struct Audio(Rc<Inner>);
 
 impl Audio {
     pub(crate) fn new() -> Self {
-        // Connects in the background and retries until PipeWire is there.
-        let wp = astal_wp::functions::default();
-        let audio = wp.audio();
+        // Connects in the background and retries until the server is there.
+        let (connection, mut snapshots) = Connection::open();
         let inner = Rc::new(Inner {
             store: Store::new(),
-            audio,
+            snapshot: RefCell::default(),
+            connection,
             requested: RefCell::default(),
         });
 
@@ -46,52 +52,14 @@ impl Audio {
             .store
             .set_reader(move || weak.upgrade().map(|inner| read(&inner)).unwrap_or_default());
 
-        let changed = inner.store.notifier();
-        {
-            // Only the signal: reading `connected` always fails, because the
-            // library forgot it in its getter. Nor is it needed, as the
-            // endpoints are gone by the time a disconnect is announced.
-            let changed = changed.clone();
-            wp.connect_connected_notify(move |_| changed());
-        }
-        {
-            let changed = changed.clone();
-            wp.connect_ready(move |_| changed());
-        }
-        // Real endpoints, not the library's stand-ins for "the default": those
-        // are recreated when PipeWire restarts, and these say which they are.
-        let watch = {
-            let changed = changed.clone();
-            move |endpoint: &astal_wp::Endpoint| {
-                let notified = changed.clone();
-                endpoint.connect_notify_local(None, move |_, _| notified());
-                changed();
+        let weak = Rc::downgrade(&inner);
+        glib::MainContext::ref_thread_default().spawn_local(async move {
+            while let Some(snapshot) = snapshots.next().await {
+                let Some(inner) = weak.upgrade() else { break };
+                inner.snapshot.replace(snapshot);
+                inner.store.invalidate();
             }
-        };
-        for endpoint in inner.audio.speakers() {
-            watch(&endpoint);
-        }
-        for endpoint in inner.audio.microphones() {
-            watch(&endpoint);
-        }
-        {
-            let watch = watch.clone();
-            inner
-                .audio
-                .connect_speaker_added(move |_, endpoint| watch(endpoint));
-        }
-        inner
-            .audio
-            .connect_microphone_added(move |_, endpoint| watch(endpoint));
-        {
-            let changed = changed.clone();
-            inner.audio.connect_speaker_removed(move |_, _| changed());
-        }
-        inner
-            .audio
-            .connect_microphone_removed(move |_, _| changed());
-
-        inner.store.refresh();
+        });
         Self(inner)
     }
 
@@ -105,9 +73,16 @@ impl Audio {
 
     /// 1.0 is 100%.
     pub fn set_volume(&self, volume: f64) -> Result<(), Error> {
-        let output = self.output()?;
         let volume = volume.clamp(0.0, 1.5);
-        output.set_volume(volume);
+        {
+            let mut snapshot = self.0.snapshot.borrow_mut();
+            let output = snapshot
+                .output
+                .as_mut()
+                .ok_or(Error::Unavailable(NO_OUTPUT))?;
+            output.set_level(volume);
+            self.0.connection.set_output_volume(output);
+        }
         self.0
             .requested
             .borrow_mut()
@@ -118,7 +93,14 @@ impl Audio {
     }
 
     pub fn set_muted(&self, muted: bool) -> Result<(), Error> {
-        self.output()?.set_mute(muted);
+        {
+            let snapshot = self.0.snapshot.borrow();
+            let output = snapshot
+                .output
+                .as_ref()
+                .ok_or(Error::Unavailable(NO_OUTPUT))?;
+            self.0.connection.set_output_muted(output, muted);
+        }
         self.0
             .requested
             .borrow_mut()
@@ -129,7 +111,14 @@ impl Audio {
     }
 
     pub fn set_input_muted(&self, muted: bool) -> Result<(), Error> {
-        self.input()?.set_mute(muted);
+        {
+            let snapshot = self.0.snapshot.borrow();
+            let input = snapshot
+                .input
+                .as_ref()
+                .ok_or(Error::Unavailable(NO_INPUT))?;
+            self.0.connection.set_input_muted(input, muted);
+        }
         self.0
             .requested
             .borrow_mut()
@@ -146,49 +135,87 @@ impl Audio {
         self.0.store.publish(state);
         self.0.store.refresh_after(PATIENCE);
     }
-
-    fn output(&self) -> Result<astal_wp::Endpoint, Error> {
-        default_of(self.0.audio.speakers()).ok_or(Error::Unavailable(NO_OUTPUT))
-    }
-
-    fn input(&self) -> Result<astal_wp::Endpoint, Error> {
-        default_of(self.0.audio.microphones()).ok_or(Error::Unavailable(NO_INPUT))
-    }
-}
-
-fn default_of(endpoints: Vec<astal_wp::Endpoint>) -> Option<astal_wp::Endpoint> {
-    endpoints.into_iter().find(|endpoint| endpoint.is_default())
 }
 
 fn read(inner: &Inner) -> State {
-    let now = Instant::now();
-    let mut requested = inner.requested.borrow_mut();
+    state_of(
+        &inner.snapshot.borrow(),
+        &mut inner.requested.borrow_mut(),
+        Instant::now(),
+    )
+}
+
+fn state_of(snapshot: &Snapshot, requested: &mut Requested, now: Instant) -> State {
     let mut state = State::default();
-    match default_of(inner.audio.speakers()) {
-        Some(output) => {
+    match &snapshot.output {
+        Some(Device {
+            description, muted, ..
+        }) => {
             state.available = true;
-            state.volume = requested.volume.resolve(output.volume(), now, close);
-            state.muted = requested
-                .muted
-                .resolve(output.is_muted(), now, |a, b| a == b);
-            state.output_name = output
-                .description()
-                .or_else(|| output.name())
-                .map(Into::into);
+            let level = snapshot.output.as_ref().map_or(0.0, Device::level);
+            state.volume = requested.volume.resolve(level, now, close);
+            state.muted = requested.muted.resolve(*muted, now, |a, b| a == b);
+            state.output_name = Some(description.clone());
         }
         None => {
             requested.volume.clear();
             requested.muted.clear();
         }
     }
-    match default_of(inner.audio.microphones()) {
+    match &snapshot.input {
         Some(input) => {
             state.input_present = true;
             state.input_muted = requested
                 .input_muted
-                .resolve(input.is_muted(), now, |a, b| a == b);
+                .resolve(input.muted, now, |a, b| a == b);
         }
         None => requested.input_muted.clear(),
     }
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(volumes: &[u32], muted: bool) -> Device {
+        Device {
+            index: 1,
+            description: "Speakers".into(),
+            volumes: volumes.to_vec(),
+            muted,
+        }
+    }
+
+    #[test]
+    fn the_state_follows_the_default_devices() {
+        let mut requested = Requested::default();
+        let now = Instant::now();
+        assert_eq!(
+            state_of(&Snapshot::default(), &mut requested, now),
+            State::default()
+        );
+        // A microphone without an output.
+        let state = state_of(
+            &Snapshot {
+                output: None,
+                input: Some(device(&[65536], true)),
+            },
+            &mut requested,
+            now,
+        );
+        assert!(!state.available && state.input_present && state.input_muted);
+
+        let state = state_of(
+            &Snapshot {
+                output: Some(device(&[16384, 32768], false)),
+                input: None,
+            },
+            &mut requested,
+            now,
+        );
+        assert_eq!(state.volume, 0.5);
+        assert_eq!(state.output_name.as_deref(), Some("Speakers"));
+        assert!(state.available && !state.muted && !state.input_present);
+    }
 }

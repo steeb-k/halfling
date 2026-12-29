@@ -7,7 +7,9 @@ license.workspace = true
 
 [dependencies]
 halfling-ipc.workspace = true
-astal-wp.workspace = true
+futures-channel.workspace = true
+futures-util.workspace = true
+pulseaudio.workspace = true
 gio.workspace = true
 glib.workspace = true
 log.workspace = true

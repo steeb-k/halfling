@@ -1,0 +1,627 @@
+//! The connection to the sound server, on its own threads: one reads, and
+//! tells the main loop what the default devices are whenever they change; one
+//! writes, so that nothing on the main loop ever waits for the server.
+
+use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::io::{self, Cursor, Read};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use pulseaudio::protocol::{self, Command};
+
+/// Between attempts to connect.
+const RETRY: Duration = Duration::from_secs(1);
+/// For the server's answers while connecting.
+const HANDSHAKE: Duration = Duration::from_secs(5);
+/// No message about one device comes near this.
+const LARGEST: u32 = 16 << 20;
+/// Requests made from the main loop are numbered from here, to tell them from
+/// the reader's own.
+const ASKED: u32 = 1 << 31;
+/// `pa_volume_t` for 100%. Its scale is the cubic one `wpctl` uses.
+const NORM: u32 = 0x10000;
+
+/// A sink or a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Device {
+    pub index: u32,
+    pub description: String,
+    /// Per channel.
+    pub volumes: Vec<u32>,
+    pub muted: bool,
+}
+
+impl Device {
+    /// The loudest channel; 1.0 is 100%.
+    pub fn level(&self) -> f64 {
+        f64::from(self.volumes.iter().copied().max().unwrap_or(0)) / f64::from(NORM)
+    }
+
+    /// Sets the loudest channel to `level` and keeps the balance.
+    pub fn set_level(&mut self, level: f64) {
+        let target = (level.max(0.0) * f64::from(NORM)).round() as u32;
+        let loudest = self.volumes.iter().copied().max().unwrap_or(0);
+        for volume in &mut self.volumes {
+            *volume = if loudest == 0 {
+                target
+            } else {
+                let scaled = u64::from(*volume) * u64::from(target) / u64::from(loudest);
+                u32::try_from(scaled).unwrap_or(u32::MAX)
+            };
+        }
+    }
+}
+
+/// The default devices. Both `None` while there is no server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    pub output: Option<Device>,
+    pub input: Option<Device>,
+}
+
+type Request = (u32, Command);
+
+/// The way to whichever connection there is now.
+#[derive(Clone, Default)]
+pub(super) struct Connection {
+    writer: Arc<Mutex<Option<mpsc::Sender<Request>>>>,
+    asked: Arc<AtomicU32>,
+}
+
+impl Connection {
+    pub fn open() -> (Self, UnboundedReceiver<Snapshot>) {
+        let connection = Self::default();
+        let (sender, receiver) = unbounded();
+        let own = connection.clone();
+        let spawned = thread::Builder::new()
+            .name("audio".into())
+            .spawn(move || own.run(&sender));
+        if let Err(error) = spawned {
+            log::error!("cannot start the audio thread: {error}");
+        }
+        (connection, receiver)
+    }
+
+    /// Connects, and connects again, until nobody listens.
+    fn run(&self, snapshots: &UnboundedSender<Snapshot>) {
+        // Only the first of a run of failures is worth telling.
+        let mut told = false;
+        while !snapshots.is_closed() {
+            let Err(error) = self.converse(snapshots) else {
+                return;
+            };
+            // There is a writer only if this attempt got through.
+            if self.writer().take().is_some() {
+                log::info!("lost the sound server: {error}");
+                told = false;
+                if snapshots.unbounded_send(Snapshot::default()).is_err() {
+                    return;
+                }
+            } else if !told {
+                log::info!("no sound server yet: {error}");
+                told = true;
+            } else {
+                log::debug!("no sound server: {error}");
+            }
+            thread::sleep(RETRY);
+        }
+    }
+
+    fn writer(&self) -> std::sync::MutexGuard<'_, Option<mpsc::Sender<Request>>> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One connection, from the handshake to its end.
+    fn converse(&self, snapshots: &UnboundedSender<Snapshot>) -> io::Result<()> {
+        let path = pulseaudio::socket_path_from_env()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no socket"))?;
+        let mut stream = UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(HANDSHAKE))?;
+        stream.set_write_timeout(Some(HANDSHAKE))?;
+        let version = handshake(&mut stream)?;
+        stream.set_read_timeout(None)?;
+
+        let (sender, requests) = mpsc::channel::<Request>();
+        let mut outgoing = stream.try_clone()?;
+        thread::Builder::new()
+            .name("audio-writer".into())
+            .spawn(move || {
+                // Ends when the reader lets go of the sender.
+                for (seq, command) in requests {
+                    if let Err(error) =
+                        protocol::write_command_message(&mut outgoing, seq, &command, version)
+                    {
+                        log::debug!("cannot write to the sound server: {error}");
+                        // Wakes the reader, which connects again.
+                        let _ = outgoing.shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
+                }
+            })?;
+
+        let (mut session, first) = Session::new(version);
+        let send = |requests: Vec<Request>| {
+            for request in requests {
+                // A writer that has gone also closes the connection.
+                let _ = sender.send(request);
+            }
+        };
+        send(first);
+        self.writer().replace(sender.clone());
+        loop {
+            let Some(message) = read_message(&mut stream)? else {
+                continue;
+            };
+            let step = session.handle(&message)?;
+            send(step.send);
+            if let Some(snapshot) = step.snapshot
+                && snapshots.unbounded_send(snapshot).is_err()
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Without a connection there is nothing to ask, and the state is about to
+    /// say so.
+    fn ask(&self, command: Command) {
+        let seq = ASKED | (self.asked.fetch_add(1, Ordering::Relaxed) & (ASKED - 1));
+        if let Some(writer) = self.writer().as_ref() {
+            let _ = writer.send((seq, command));
+        }
+    }
+
+    pub fn set_output_volume(&self, output: &Device) {
+        let mut volume = protocol::ChannelVolume::empty();
+        for &channel in &output.volumes {
+            volume.push(protocol::Volume::from_u32_clamped(channel));
+        }
+        self.ask(Command::SetSinkVolume(protocol::SetDeviceVolumeParams {
+            device_index: Some(output.index),
+            device_name: None,
+            volume,
+        }));
+    }
+
+    pub fn set_output_muted(&self, output: &Device, mute: bool) {
+        self.ask(Command::SetSinkMute(mute_parameters(output, mute)));
+    }
+
+    pub fn set_input_muted(&self, input: &Device, mute: bool) {
+        self.ask(Command::SetSourceMute(mute_parameters(input, mute)));
+    }
+}
+
+fn mute_parameters(device: &Device, mute: bool) -> protocol::SetDeviceMuteParams {
+    protocol::SetDeviceMuteParams {
+        device_index: Some(device.index),
+        device_name: None,
+        mute,
+    }
+}
+
+fn invalid(error: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
+
+/// The next command message; `None` for anything else, which is audio data
+/// that was never asked for.
+fn read_message(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+    let mut header = [0; protocol::DESCRIPTOR_SIZE];
+    stream.read_exact(&mut header)?;
+    let descriptor = protocol::read_descriptor(&mut Cursor::new(header)).map_err(invalid)?;
+    if descriptor.length > LARGEST {
+        return Err(invalid("a message far too long"));
+    }
+    let mut message = vec![0; descriptor.length as usize];
+    stream.read_exact(&mut message)?;
+    Ok((descriptor.channel == u32::MAX).then_some(message))
+}
+
+/// Says who we are, and returns the protocol version both sides speak.
+fn handshake(stream: &mut UnixStream) -> io::Result<u16> {
+    let cookie = pulseaudio::cookie_path_from_env()
+        .and_then(|path| std::fs::read(path).ok())
+        .unwrap_or_default();
+    let auth = Command::Auth(protocol::AuthParams {
+        version: protocol::MAX_VERSION,
+        supports_shm: false,
+        supports_memfd: false,
+        cookie,
+    });
+    protocol::write_command_message(stream, 0, &auth, protocol::MAX_VERSION).map_err(invalid)?;
+    let reply: protocol::AuthReply = answer(stream, protocol::MAX_VERSION)?;
+    let version = protocol::MAX_VERSION.min(reply.version);
+    if version < protocol::MIN_VERSION {
+        return Err(invalid("the server's protocol is too old"));
+    }
+
+    let mut properties = protocol::Props::new();
+    properties.set(protocol::Prop::ApplicationName, c"halfling");
+    if let Ok(process) = CString::new(std::process::id().to_string()) {
+        properties.set(protocol::Prop::ApplicationProcessId, process);
+    }
+    let name = Command::SetClientName(properties);
+    protocol::write_command_message(stream, 1, &name, version).map_err(invalid)?;
+    let _: protocol::SetClientNameReply = answer(stream, version)?;
+    Ok(version)
+}
+
+fn answer<T: protocol::CommandReply>(stream: &mut UnixStream, version: u16) -> io::Result<T> {
+    let message = loop {
+        if let Some(message) = read_message(stream)? {
+            break message;
+        }
+    };
+    let mut cursor = Cursor::new(message.as_slice());
+    match Command::read_tag_prefixed(&mut cursor, version).map_err(invalid)? {
+        (_, Command::Reply) => body(&mut cursor, version),
+        (_, other) => Err(invalid(format!("refused: {other:?}"))),
+    }
+}
+
+/// What follows the head of a reply.
+fn body<T: protocol::CommandReply>(cursor: &mut Cursor<&[u8]>, version: u16) -> io::Result<T> {
+    protocol::TagStructReader::new(cursor, version)
+        .read()
+        .map_err(invalid)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Query {
+    Subscription,
+    Server,
+    Sink,
+    Source,
+}
+
+#[derive(Default)]
+struct Step {
+    send: Vec<Request>,
+    snapshot: Option<Snapshot>,
+}
+
+/// What to say in answer to what the server says. A round of questions finds
+/// the default devices; a change during a round starts another after it.
+struct Session {
+    version: u16,
+    seq: u32,
+    asked: BTreeMap<u32, Query>,
+    found: Snapshot,
+    stale: bool,
+}
+
+impl Session {
+    fn new(version: u16) -> (Self, Vec<Request>) {
+        let mut session = Self {
+            version,
+            // 0 and 1 were the handshake's.
+            seq: 2,
+            asked: BTreeMap::new(),
+            found: Snapshot::default(),
+            stale: false,
+        };
+        use protocol::SubscriptionMask as Mask;
+        let mask = Mask::SINK | Mask::SOURCE | Mask::SERVER;
+        let first = vec![
+            session.ask(Query::Subscription, Command::Subscribe(mask)),
+            session.ask(Query::Server, Command::GetServerInfo),
+        ];
+        (session, first)
+    }
+
+    fn ask(&mut self, query: Query, command: Command) -> Request {
+        let seq = self.seq;
+        self.seq = (self.seq + 1) % ASKED;
+        self.asked.insert(seq, query);
+        (seq, command)
+    }
+
+    /// A round is under way.
+    fn busy(&self) -> bool {
+        self.asked
+            .values()
+            .any(|&query| query != Query::Subscription)
+    }
+
+    /// Something changed.
+    fn look_again(&mut self, step: &mut Step) {
+        if self.busy() {
+            self.stale = true;
+        } else {
+            self.found = Snapshot::default();
+            step.send
+                .push(self.ask(Query::Server, Command::GetServerInfo));
+        }
+    }
+
+    fn handle(&mut self, message: &[u8]) -> io::Result<Step> {
+        let mut step = Step::default();
+        let mut cursor = Cursor::new(message);
+        let (seq, command) = match Command::read_tag_prefixed(&mut cursor, self.version) {
+            Ok(read) => read,
+            Err(error) => {
+                log::debug!("unknown message from the sound server: {error}");
+                return Ok(step);
+            }
+        };
+        match command {
+            Command::SubscribeEvent(_) => self.look_again(&mut step),
+            Command::Reply => {
+                let Some(query) = self.asked.remove(&seq) else {
+                    // A volume or mute was accepted.
+                    return Ok(step);
+                };
+                match query {
+                    Query::Subscription => {}
+                    Query::Server => self.ask_for_defaults(&mut cursor, &mut step),
+                    Query::Sink => match body(&mut cursor, self.version) {
+                        Ok(sink) => self.found.output = Some(output(sink)),
+                        Err(error) => log::warn!("cannot read the audio output: {error}"),
+                    },
+                    Query::Source => match body(&mut cursor, self.version) {
+                        Ok(source) => self.found.input = input(source),
+                        Err(error) => log::warn!("cannot read the microphone: {error}"),
+                    },
+                }
+                if query != Query::Subscription {
+                    self.finish(&mut step);
+                }
+            }
+            Command::Error(error) => match self.asked.remove(&seq) {
+                Some(Query::Subscription) => {
+                    return Err(invalid(format!("cannot subscribe: {error}")));
+                }
+                // The device went while it was being asked about.
+                Some(_) => self.finish(&mut step),
+                None => {
+                    log::warn!("the sound server refused a change: {error}");
+                    self.look_again(&mut step);
+                }
+            },
+            _ => {}
+        }
+        Ok(step)
+    }
+
+    fn ask_for_defaults(&mut self, cursor: &mut Cursor<&[u8]>, step: &mut Step) {
+        let info: protocol::ServerInfo = match body(cursor, self.version) {
+            Ok(info) => info,
+            Err(error) => {
+                log::warn!("cannot read the sound server's defaults: {error}");
+                return;
+            }
+        };
+        if let Some(name) = info.default_sink_name {
+            let which = protocol::GetSinkInfo {
+                index: None,
+                name: Some(name),
+            };
+            step.send
+                .push(self.ask(Query::Sink, Command::GetSinkInfo(which)));
+        }
+        if let Some(name) = info.default_source_name {
+            let which = protocol::GetSourceInfo {
+                index: None,
+                name: Some(name),
+            };
+            step.send
+                .push(self.ask(Query::Source, Command::GetSourceInfo(which)));
+        }
+    }
+
+    fn finish(&mut self, step: &mut Step) {
+        if self.busy() {
+            return;
+        }
+        step.snapshot = Some(self.found.clone());
+        if std::mem::take(&mut self.stale) {
+            self.look_again(step);
+        }
+    }
+}
+
+fn text(description: Option<CString>, name: &CString) -> String {
+    description
+        .as_ref()
+        .unwrap_or(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn volumes(volume: &protocol::ChannelVolume) -> Vec<u32> {
+    volume.channels().iter().map(|v| v.as_u32()).collect()
+}
+
+fn output(sink: protocol::SinkInfo) -> Device {
+    Device {
+        index: sink.index,
+        volumes: volumes(&sink.cvolume),
+        muted: sink.muted,
+        description: text(sink.description, &sink.name),
+    }
+}
+
+/// `None` for the monitor of an output, which the server offers as the default
+/// source when there is no microphone.
+fn input(source: protocol::SourceInfo) -> Option<Device> {
+    source.monitor_of_sink_index.is_none().then(|| Device {
+        index: source.index,
+        volumes: volumes(&source.cvolume),
+        muted: source.muted,
+        description: text(source.description, &source.name),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::{SubscriptionEvent, SubscriptionEventFacility, SubscriptionEventType};
+
+    use super::*;
+
+    const VERSION: u16 = protocol::MAX_VERSION;
+
+    /// A reply as it arrives, without its descriptor.
+    fn reply<T: protocol::CommandReply>(seq: u32, contents: &T) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        protocol::write_reply_message(&mut bytes, seq, contents, VERSION).unwrap();
+        bytes.split_off(protocol::DESCRIPTOR_SIZE)
+    }
+
+    fn command(seq: u32, command: &Command) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        command
+            .write_tag_prefixed(seq, &mut bytes, VERSION)
+            .unwrap();
+        bytes
+    }
+
+    fn event() -> Vec<u8> {
+        let event = SubscriptionEvent {
+            event_facility: SubscriptionEventFacility::Sink,
+            event_type: SubscriptionEventType::Changed,
+            index: Some(3),
+        };
+        command(u32::MAX, &Command::SubscribeEvent(event))
+    }
+
+    fn server(sink: &str, source: &str) -> protocol::ServerInfo {
+        protocol::ServerInfo {
+            default_sink_name: Some(CString::new(sink).unwrap()),
+            default_source_name: Some(CString::new(source).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    fn sink() -> protocol::SinkInfo {
+        let mut sink = protocol::SinkInfo::new_dummy(3);
+        sink.description = Some(c"Speakers".into());
+        sink.muted = true;
+        sink
+    }
+
+    fn source(monitor_of: Option<u32>) -> protocol::SourceInfo {
+        let sink = sink();
+        protocol::SourceInfo {
+            index: 7,
+            name: c"mic".into(),
+            sample_spec: sink.sample_spec,
+            channel_map: sink.channel_map,
+            cvolume: sink.cvolume,
+            monitor_of_sink_index: monitor_of,
+            ..Default::default()
+        }
+    }
+
+    /// Answers the round that `send` opened, and returns what it found.
+    fn answer_round(session: &mut Session, server_seq: u32, monitor_of: Option<u32>) -> Step {
+        let step = session
+            .handle(&reply(server_seq, &server("speakers", "mic")))
+            .unwrap();
+        let seqs: Vec<u32> = step.send.iter().map(|(seq, _)| *seq).collect();
+        assert_eq!(seqs.len(), 2);
+        assert!(step.snapshot.is_none());
+        let half = session.handle(&reply(seqs[0], &sink())).unwrap();
+        assert!(half.snapshot.is_none());
+        session
+            .handle(&reply(seqs[1], &source(monitor_of)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_round_finds_the_default_devices() {
+        let (mut session, first) = Session::new(VERSION);
+        assert!(matches!(first[0].1, Command::Subscribe(_)));
+        assert!(matches!(first[1].1, Command::GetServerInfo));
+        let step = answer_round(&mut session, first[1].0, None);
+        let snapshot = step.snapshot.unwrap();
+        let output = snapshot.output.unwrap();
+        assert_eq!(output.description, "Speakers");
+        assert_eq!((output.index, output.muted, output.level()), (3, true, 1.0));
+        // Named where there is no description.
+        assert_eq!(snapshot.input.unwrap().description, "mic");
+        assert!(step.send.is_empty());
+    }
+
+    #[test]
+    fn a_monitor_is_not_a_microphone() {
+        let (mut session, first) = Session::new(VERSION);
+        let step = answer_round(&mut session, first[1].0, Some(3));
+        assert_eq!(step.snapshot.unwrap().input, None);
+    }
+
+    #[test]
+    fn a_change_during_a_round_starts_another() {
+        let (mut session, first) = Session::new(VERSION);
+        for _ in 0..3 {
+            assert!(session.handle(&event()).unwrap().send.is_empty());
+        }
+        let step = answer_round(&mut session, first[1].0, None);
+        assert!(step.snapshot.is_some());
+        assert!(matches!(step.send[..], [(_, Command::GetServerInfo)]));
+        let step = answer_round(&mut session, step.send[0].0, None);
+        assert!(step.send.is_empty());
+        // And one after it starts a round at once.
+        let step = session.handle(&event()).unwrap();
+        assert!(matches!(step.send[..], [(_, Command::GetServerInfo)]));
+    }
+
+    #[test]
+    fn a_device_that_is_gone_is_none_and_a_refusal_is_checked() {
+        let (mut session, first) = Session::new(VERSION);
+        let step = session
+            .handle(&reply(first[1].0, &server("gone", "gone")))
+            .unwrap();
+        let gone = Command::Error(protocol::PulseError::NoEntity);
+        session.handle(&command(step.send[0].0, &gone)).unwrap();
+        let step = session.handle(&command(step.send[1].0, &gone)).unwrap();
+        assert_eq!(step.snapshot, Some(Snapshot::default()));
+
+        // A volume the server would not set.
+        let step = session.handle(&command(ASKED, &gone)).unwrap();
+        assert!(matches!(step.send[..], [(_, Command::GetServerInfo)]));
+    }
+
+    #[test]
+    fn the_balance_is_kept() {
+        let mut device = Device {
+            index: 0,
+            description: String::new(),
+            volumes: vec![NORM / 4, NORM / 2],
+            muted: false,
+        };
+        device.set_level(1.0);
+        assert_eq!(device.volumes, [NORM / 2, NORM]);
+        device.set_level(0.0);
+        assert_eq!(device.volumes, [0, 0]);
+        // From silence there is no balance to keep.
+        device.set_level(0.4);
+        assert_eq!(device.volumes, [26214, 26214]);
+        assert_eq!((device.level() * 100.0).round(), 40.0);
+    }
+
+    #[test]
+    fn audio_data_is_passed_over() {
+        let mut bytes = Vec::new();
+        for channel in [0, u32::MAX] {
+            let descriptor = protocol::Descriptor {
+                length: 2,
+                channel,
+                offset: 0,
+                flags: protocol::DescriptorFlags::empty(),
+            };
+            protocol::write_descriptor(&mut bytes, &descriptor).unwrap();
+            bytes.extend([1, 2]);
+        }
+        let mut stream = Cursor::new(bytes);
+        assert_eq!(read_message(&mut stream).unwrap(), None);
+        assert_eq!(read_message(&mut stream).unwrap(), Some(vec![1, 2]));
+        assert!(read_message(&mut stream).is_err());
+    }
+}
