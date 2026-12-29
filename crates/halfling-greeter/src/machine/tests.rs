@@ -784,9 +784,10 @@ fn a_refusal_nobody_caused_is_not_repeated_by_itself() {
 #[test]
 fn a_silent_greetd_is_said_on_screen() {
     let mut rig = Rig::shown(&[FINGER]);
+    let asked = rig.now;
     rig.wait(SILENT);
     assert_eq!(rig.view().error.as_deref(), Some(NOT_ANSWERING));
-    assert_eq!(rig.machine.next_deadline(), None);
+    assert_eq!(rig.machine.next_deadline(), Some(asked + GIVE_UP));
     rig.recognize();
     assert!(started(&rig));
 }
@@ -929,7 +930,7 @@ fn no_order_of_events_breaks_the_rules() {
         let mut success = false;
         let mut connected = false;
         for _ in 0..60 {
-            let event = match random(14) {
+            let event = match random(16) {
                 0 => Event::Show(["ada", "bob"][random(2) as usize].into()),
                 1 => Event::Leave,
                 2 if !connected => Event::Connected,
@@ -941,6 +942,13 @@ fn no_order_of_events_breaks_the_rules() {
                 },
                 7 => {
                     now += Duration::from_secs(random(70));
+                    Event::Tick
+                }
+                14 => Event::Workers(
+                    [Workers::Configuring, Workers::Gone, Workers::Unknown][random(3) as usize],
+                ),
+                15 => {
+                    now += Duration::from_secs(random(400));
                     Event::Tick
                 }
                 _ => {
@@ -997,6 +1005,13 @@ fn no_order_of_events_breaks_the_rules() {
                         assert_eq!(creating, shown, "started for somebody else");
                         "start"
                     }
+                    Action::Recover => {
+                        assert!(
+                            matches!(out, Some("create" | "answer" | "cancel")),
+                            "a restart asked for during {out:?}"
+                        );
+                        continue;
+                    }
                     _ => continue,
                 };
                 assert!(out.is_none(), "{kind} while {out:?} is unanswered");
@@ -1005,4 +1020,127 @@ fn no_order_of_events_breaks_the_rules() {
             }
         }
     }
+}
+
+/// A request is out, and greetd's worker is as said, once a second.
+fn watched(rig: &mut Rig, workers: Workers, seconds: u64) {
+    for _ in 0..seconds {
+        rig.now += Duration::from_secs(1);
+        rig.event(Event::Workers(workers));
+    }
+}
+
+#[test]
+fn a_killed_worker_has_greetd_restarted_once() {
+    let mut rig = Rig::shown(&[FINGER]);
+    assert!(rig.machine.awaiting());
+    watched(&mut rig, Workers::Gone, GONE.as_secs());
+    assert_eq!(rig.count(&Action::Recover), 0);
+    watched(&mut rig, Workers::Gone, 1);
+    assert_eq!(rig.count(&Action::Recover), 1);
+    assert_eq!(rig.view().error.as_deref(), Some(RECOVERING));
+    watched(&mut rig, Workers::Gone, 29);
+    assert_eq!(rig.view().error.as_deref(), Some(RECOVERING));
+    // Nothing came of it.
+    watched(&mut rig, Workers::Gone, 1);
+    assert_eq!(rig.view().error.as_deref(), Some(NOT_ANSWERING));
+    watched(&mut rig, Workers::Gone, 1000);
+    assert_eq!(rig.count(&Action::Recover), 1);
+}
+
+#[test]
+fn a_killed_worker_is_noticed_after_a_password_too() {
+    let mut rig = Rig::shown(&[FINGER]);
+    rig.machine.handle(Event::Submit, rig.now);
+    assert!(rig.view().checking);
+    watched(&mut rig, Workers::Gone, GONE.as_secs() + 1);
+    assert_eq!(rig.count(&Action::Recover), 1);
+    assert!(!rig.view().checking);
+}
+
+#[test]
+fn a_slow_module_is_waited_for() {
+    let mut rig = Rig::shown(&[FINGER]);
+    watched(&mut rig, Workers::Configuring, GIVE_UP.as_secs() - 1);
+    assert_eq!(rig.count(&Action::Recover), 0);
+    // The answer comes after all.
+    rig.recognize();
+    assert!(started(&rig));
+    assert_eq!(rig.view().error, None);
+}
+
+#[test]
+fn a_greetd_that_never_answers_is_restarted_in_the_end() {
+    for workers in [Workers::Configuring, Workers::Unknown] {
+        let mut rig = Rig::shown(&[FINGER]);
+        watched(&mut rig, workers, GIVE_UP.as_secs());
+        assert_eq!(rig.count(&Action::Recover), 1, "{workers:?}");
+    }
+    // Without anybody looking, too.
+    let mut rig = Rig::shown(&[FINGER]);
+    rig.wait(GIVE_UP);
+    assert_eq!(rig.count(&Action::Recover), 1);
+}
+
+#[test]
+fn a_worker_seen_again_starts_the_wait_over() {
+    let mut rig = Rig::shown(&[FINGER]);
+    for _ in 0..10 {
+        watched(&mut rig, Workers::Gone, GONE.as_secs() - 1);
+        watched(&mut rig, Workers::Configuring, 1);
+    }
+    assert_eq!(rig.count(&Action::Recover), 0);
+}
+
+#[test]
+fn nothing_is_restarted_while_a_session_is_started() {
+    let mut machine = Machine::new().0;
+    let mut now = Instant::now();
+    machine.handle(Event::Connected, now);
+    machine.handle(Event::Reply(Reply::Success), now);
+    machine.handle(Event::Show("ada".into()), now);
+    let asks = Reply::Message {
+        kind: Kind::Secret,
+        text: "Password: ".into(),
+    };
+    machine.handle(Event::Reply(asks), now);
+    machine.handle(Event::Submit, now);
+    let actions = machine.handle(Event::Reply(Reply::Success), now);
+    assert_eq!(actions, [Action::Forget, Action::Start]);
+    for _ in 0..400 {
+        now += Duration::from_secs(1);
+        assert!(!machine.awaiting());
+        assert_eq!(machine.handle(Event::Workers(Workers::Gone), now), []);
+    }
+    machine.handle(Event::Reply(Reply::Success), now);
+    now += GIVE_UP;
+    assert_eq!(machine.handle(Event::Tick, now), []);
+}
+
+/// As `pam_nologin` does ahead of the password.
+#[test]
+fn a_stack_that_refuses_before_asking_is_not_asked_for_ever() {
+    let mut machine = Machine::new().0;
+    let now = Instant::now();
+    machine.handle(Event::Connected, now);
+    machine.handle(Event::Reply(Reply::Success), now);
+    machine.handle(Event::Show("ada".into()), now);
+    // Typed before greetd has answered.
+    machine.handle(Event::Submit, now);
+    let mut creates = 0;
+    let mut reply = refused();
+    for _ in 0..20 {
+        let actions = machine.handle(Event::Reply(reply.clone()), now);
+        reply = match actions.last() {
+            Some(Action::Create(_)) => {
+                creates += 1;
+                refused()
+            }
+            Some(Action::Cancel) => Reply::Success,
+            _ => break,
+        };
+    }
+    assert_eq!(creates, 1);
+    assert!(!machine.view().checking);
+    assert!(machine.view().error.is_some());
 }

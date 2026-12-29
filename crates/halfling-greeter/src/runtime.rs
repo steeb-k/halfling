@@ -51,6 +51,7 @@ impl Runtime {
         let flag = dir.join(greeter::PASSWORD_ONLY);
         take_away(&flag);
         take_away(&dir.join(greeter::CONFIRM));
+        take_away(&dir.join(greeter::RECOVER));
         let alive = put(&flag)
             .and_then(|()| {
                 take_away(&flag);
@@ -85,6 +86,14 @@ impl Runtime {
             take_away(&path);
         } else if let Err(error) = put(&path) {
             log::warn!("cannot keep the camera waiting: {error}");
+        }
+    }
+
+    /// Asks for greetd to be restarted. The unit that does it decides whether
+    /// it may.
+    pub fn recover(&self) {
+        if let Err(error) = put(&self.dir.join(greeter::RECOVER)) {
+            log::warn!("cannot ask for the login service to be restarted: {error}");
         }
     }
 
@@ -131,6 +140,8 @@ mod tests {
         runtime.password_only(true);
         runtime.confirm();
         runtime.face_waits(true);
+        runtime.recover();
+        assert!(greeter::exists(&dir.join(greeter::RECOVER)));
         assert!(greeter::exists(&dir.join(PASSWORD_ONLY)));
         drop(runtime);
         assert!(!greeter::exists(&dir.join(PASSWORD_ONLY)));
@@ -144,6 +155,7 @@ mod tests {
         assert!(released);
         assert!(greeter::exists(&dir.join(greeter::FACE_WAITS)));
         let next = Runtime::open(&dir);
+        assert!(!greeter::exists(&dir.join(greeter::RECOVER)));
         assert!(greeter::exists(&dir.join(greeter::FACE_WAITS)));
         next.face_waits(false);
         assert!(!greeter::exists(&dir.join(greeter::FACE_WAITS)));

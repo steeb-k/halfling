@@ -1,0 +1,11 @@
+# How halfling's login screen, which runs unprivileged, asks for greetd to be
+# restarted. Enable it where the login screen is used:
+#   systemctl enable --now halfling-greeter-recover.path
+[Unit]
+Description=Wait for halfling's login screen to find greetd hung
+
+[Path]
+PathExists=/run/halfling-greeter/recover
+
+[Install]
+WantedBy=paths.target

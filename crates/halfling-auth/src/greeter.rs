@@ -21,6 +21,9 @@ pub const CONFIRM: &str = "confirm";
 /// Somebody has logged in since the login screen last saw any input. The camera
 /// would otherwise log a person who has just logged out straight back in.
 pub const FACE_WAITS: &str = "face-waits";
+/// The login screen asks for greetd to be restarted, because it is hung. A
+/// systemd path unit watches for it; see `data/halfling-greeter-recover`.
+pub const RECOVER: &str = "recover";
 /// Locked by a running login screen. Without it there is nobody to show a
 /// fingerprint or face prompt to, and no biometrics.
 pub const ALIVE: &str = "greeter.lock";

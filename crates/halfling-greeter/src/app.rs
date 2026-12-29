@@ -21,6 +21,7 @@ use halfling_greeter::machine::{Action, Event, Machine};
 use halfling_greeter::remember::{Memory, STATE_DIR};
 use halfling_greeter::runtime::Runtime;
 use halfling_greeter::sessions::{self, HALFLING, Session};
+use halfling_greeter::workers;
 
 use crate::ui::{Input, Power, Ui};
 
@@ -107,6 +108,8 @@ struct Greeter {
     secret: RefCell<Option<Secret>>,
     bus: RefCell<Option<gio::DBusConnection>>,
     main_loop: glib::MainLoop,
+    /// greetd's process id, to look for its worker when it is slow.
+    greetd: Option<u32>,
     done: Cell<bool>,
     sender: UnboundedSender<Msg>,
 }
@@ -128,6 +131,11 @@ impl Greeter {
                     .is_some_and(|at| Instant::now() >= at);
                 if due {
                     self.step(Event::Tick);
+                }
+                let awaiting = self.machine.borrow().awaiting();
+                if awaiting && let Some(greetd) = self.greetd {
+                    let found = workers::look(Path::new("/proc"), greetd);
+                    self.step(Event::Workers(found));
                 }
                 self.ui.tick();
             }
@@ -192,6 +200,10 @@ impl Greeter {
             Action::PasswordOnly(on) => self.runtime.password_only(on),
             Action::FaceWaits(on) => self.runtime.face_waits(on),
             Action::Confirm => self.runtime.confirm(),
+            Action::Recover => {
+                log::error!("greetd is not answering; asking for it to be restarted");
+                self.runtime.recover();
+            }
             Action::Forget => {
                 self.secret.replace(None);
             }
@@ -352,6 +364,8 @@ pub fn run() -> ExitCode {
         secret: RefCell::default(),
         bus: RefCell::default(),
         main_loop: glib::MainLoop::new(None, false),
+        greetd: std::env::var_os("GREETD_SOCK")
+            .and_then(|socket| workers::greetd_pid(Path::new(&socket))),
         done: Cell::new(false),
         sender: sender.clone(),
     });

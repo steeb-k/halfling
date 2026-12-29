@@ -169,6 +169,13 @@ in
         startLimitIntervalSec = lib.mkDefault 0;
       };
 
+      # A greetd whose session worker was killed hangs for good. The login
+      # screen notices and asks, through a file, for it to be restarted; the
+      # units come with the package.
+      systemd.paths.halfling-greeter-recover.wantedBy = [ "paths.target" ];
+      # NixOS gives a unit a PATH only when the module says something about it.
+      systemd.services.halfling-greeter-recover.path = [ config.systemd.package ];
+
       systemd.tmpfiles.settings."10-halfling-greeter" = {
         # Who logged in last.
         "/var/lib/halfling-greeter".d = {

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Restarts greetd for a login screen that says it is hung, which it is for good
+# once the worker it waits for has been killed. Run as root by
+# halfling-greeter-recover.service when the request file appears.
+#
+# The request comes from the unprivileged `greeter` user and is believed only
+# this far: greetd is restarted if it is running a login screen and no other
+# session, and not too often. Restarting greetd ends the sessions it started.
+set -u
+
+# The two HALFLING_ variables are for nix/greeter-recover-test.nix.
+request=${HALFLING_REQUEST:-/run/halfling-greeter/recover}
+proc=${HALFLING_PROC:-/proc}
+# Root's own; kept between runs.
+state=${RUNTIME_DIRECTORY:-/run/halfling-greeter-recover}
+# Seconds that restarts are counted over, how many of them bring the login
+# screen back before greetd's text prompt takes its place, and the most at all.
+window=600
+screens=3
+most=6
+
+# Taken first, so that the path unit does not run this again for the same one.
+rm -rf -- "$request"
+
+main=$(systemctl show --property=MainPID --value greetd.service)
+if ! [[ $main =~ ^[0-9]+$ ]] || ((main <= 1)); then
+    echo "greetd is not running; nothing to do"
+    exit 0
+fi
+
+# The sessions greetd runs are those its session workers have been moved into.
+# Anything that cannot be told means no restart.
+greeters=()
+for dir in "$proc"/[0-9]*; do
+    parent=
+    while read -r key value _; do
+        if [[ $key == PPid: ]]; then
+            parent=$value
+            break
+        fi
+    done 2> /dev/null < "$dir/status"
+    [[ $parent == "$main" ]] || continue
+    cgroup=$(cat "$dir/cgroup" 2> /dev/null) || continue
+    [[ $cgroup =~ /session-([A-Za-z0-9]+)\.scope ]] || continue
+    session=${BASH_REMATCH[1]}
+    class=$(loginctl show-session "$session" --property=Class --value)
+    if [[ $class != greeter ]]; then
+        echo "session $session of greetd is of class '$class', not a login screen; not restarting"
+        exit 0
+    fi
+    greeters+=("$session")
+done
+if ((${#greeters[@]} == 0)); then
+    echo "no login screen of greetd's can be seen; not restarting"
+    exit 0
+fi
+
+# By the time since boot, which no change of the clock moves.
+read -r now _ < "$proc/uptime"
+now=${now%%.*}
+recent=()
+if [[ -r $state/restarts ]]; then
+    while read -r at; do
+        [[ $at =~ ^[0-9]+$ ]] && ((now - at < window)) && recent+=("$at")
+    done < "$state/restarts"
+fi
+if ((${#recent[@]} >= most)); then
+    echo "greetd was restarted ${#recent[@]} times within ${window}s; leaving it"
+    exit 0
+fi
+recent+=("$now")
+printf '%s\n' "${recent[@]}" > "$state/restarts"
+if ((${#recent[@]} > screens)); then
+    echo "the login screen keeps hanging; greetd's text prompt takes its place"
+    touch "$state/text-prompt"
+fi
+
+echo "greetd is hung; restarting it"
+# Ends what is left of the login screen, which would keep the display.
+for session in "${greeters[@]}"; do
+    loginctl terminate-session "$session"
+done
+# A hung greetd does not heed SIGTERM, and `restart` alone would wait out the
+# stop timeout.
+systemctl kill --signal=SIGKILL greetd.service
+systemctl reset-failed greetd.service 2> /dev/null
+systemctl restart --no-block greetd.service

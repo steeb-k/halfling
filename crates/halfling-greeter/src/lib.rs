@@ -8,3 +8,4 @@ pub mod niri;
 pub mod remember;
 pub mod runtime;
 pub mod sessions;
+pub mod workers;

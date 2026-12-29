@@ -79,6 +79,17 @@ rustPlatform.buildRustPackage {
       --replace-fail @agreety@ ${greetd}/bin/agreety
     install -Dm644 crates/halfling-greeter/src/greeter.kdl $out/share/halfling/greeter.kdl
 
+    # Restarts a hung greetd when the login screen asks.
+    install -Dm755 data/halfling-greeter-recover $out/libexec/halfling-greeter-recover
+    substituteInPlace $out/libexec/halfling-greeter-recover \
+      --replace-fail '/usr/bin/env bash' ${runtimeShell}
+    for unit in service path; do
+      install -Dm644 data/halfling-greeter-recover.$unit \
+        $out/lib/systemd/system/halfling-greeter-recover.$unit
+    done
+    substituteInPlace $out/lib/systemd/system/halfling-greeter-recover.service \
+      --replace-fail @libexecdir@ $out/libexec
+
     # What launchers list as "Settings".
     install -Dm644 data/dev.halfling.Settings.desktop \
       $out/share/applications/dev.halfling.Settings.desktop

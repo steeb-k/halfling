@@ -18,6 +18,7 @@ use halfling_auth::indicator::{self, Indicator, Look};
 use halfling_auth::messages::{self, Face, Finger};
 
 use crate::ipc::{Kind, Reply};
+use crate::workers::Workers;
 
 /// After a wrong password, fingerprint and face are not tried again for that
 /// user for this long.
@@ -26,6 +27,15 @@ pub const NO_RESCAN: Duration = Duration::from_secs(60);
 const BACKOFF: [u64; 6] = [1, 2, 4, 8, 16, 30];
 /// Longest greetd may take over a request before that is said on screen.
 const SILENT: Duration = Duration::from_secs(90);
+/// How long greetd's worker must have been gone, with a request out, before
+/// greetd is taken to be hung. A worker that ends on purpose has answered first,
+/// and greetd passes that on at once.
+pub const GONE: Duration = Duration::from_secs(5);
+/// The same where its worker cannot be looked for. The longest the helper's
+/// modules can be silent is 75 s: 30 for the face and 45 for the finger.
+pub const GIVE_UP: Duration = Duration::from_secs(150);
+/// How long a restart of greetd, which ends this login screen, may take.
+const RECOVERY: Duration = Duration::from_secs(30);
 /// Messages kept on screen, and the longest one.
 const LINES: usize = 3;
 const LINE: usize = 300;
@@ -33,6 +43,7 @@ const LINE: usize = 300;
 pub const WRONG: &str = "Sorry, that didn’t work. Please try again.";
 pub const UNREACHABLE: &str = "Cannot reach the login service. Trying again…";
 pub const NOT_ANSWERING: &str = "The login service is not answering. Restart the computer.";
+pub const RECOVERING: &str = "The login service stopped answering. Restarting it…";
 /// greetd never runs PAM's password change, so an expired password cannot be
 /// changed at any greeter.
 pub const CHANGE_ELSEWHERE: &str = "Your password has expired, and it cannot be changed here. \
@@ -63,6 +74,8 @@ pub enum Event {
     },
     /// Somebody is there: a key, a click or the pointer moving.
     Activity,
+    /// What has become of greetd's worker, while [`Machine::awaiting`].
+    Workers(Workers),
     /// A deadline from [`Machine::next_deadline`] has come.
     Tick,
 }
@@ -86,6 +99,8 @@ pub enum Action {
     PasswordOnly(bool),
     /// Keep the camera from looking until somebody is there, or let it.
     FaceWaits(bool),
+    /// Ask for greetd to be restarted: it is hung.
+    Recover,
     /// Say yes to Gaze's request to confirm a recognized face.
     Confirm,
     /// Forget what was entered.
@@ -189,6 +204,12 @@ pub struct Machine {
     entry_empty: bool,
     started: bool,
     silent: bool,
+    /// Since when greetd's worker has not been there, with a request out.
+    gone: Option<Instant>,
+    /// When a restart of greetd was asked for.
+    recovering: Option<Instant>,
+    /// What was entered has already had its second session.
+    retried: bool,
     error: Option<String>,
     info: Vec<String>,
     finger: Option<Indicator>,
@@ -224,6 +245,9 @@ impl Machine {
             entry_empty: true,
             started: false,
             silent: false,
+            gone: None,
+            recovering: None,
+            retried: false,
             error: None,
             info: Vec::new(),
             finger: None,
@@ -252,6 +276,14 @@ impl Machine {
             Event::Escape { empty } => self.escape(empty, &mut out),
             Event::Entry { empty } => self.entry_empty = empty,
             Event::Activity => self.activity(&mut out),
+            Event::Workers(workers) => {
+                if workers == Workers::Gone && self.awaiting() {
+                    self.gone.get_or_insert(now);
+                } else {
+                    self.gone = None;
+                }
+                self.tick(now, &mut out);
+            }
             Event::Tick => self.tick(now, &mut out),
         }
         self.advance(now, &mut out);
@@ -321,7 +353,19 @@ impl Machine {
         }
     }
 
+    /// Whether a request is out that a hung greetd would never answer. Not the
+    /// start of a session: nothing is restarted once one is being started.
+    pub fn awaiting(&self) -> bool {
+        !self.started
+            && self.link == Link::Up
+            && matches!(
+                self.out,
+                Some((Sent::Cancel | Sent::Create | Sent::Answer { .. }, _))
+            )
+    }
+
     fn send(&mut self, sent: Sent, action: Action, now: Instant, out: &mut Vec<Action>) {
+        self.gone = None;
         self.out = Some((sent, now));
         out.push(action);
     }
@@ -363,6 +407,7 @@ impl Machine {
             self.resting = None;
         }
         self.user = Some(user);
+        self.retried = false;
         self.restart = true;
         self.wait = None;
         self.error = None;
@@ -442,6 +487,8 @@ impl Machine {
         self.out = None;
         self.session = false;
         self.silent = false;
+        self.gone = None;
+        self.recovering = None;
         self.clear_attempt();
         self.forget(out);
         out.push(Action::ClearEntry);
@@ -454,8 +501,10 @@ impl Machine {
             return;
         };
         self.failures = 0;
-        if self.silent {
+        self.gone = None;
+        if self.silent || self.recovering.is_some() {
             self.silent = false;
+            self.recovering = None;
             self.error = None;
         }
         // The person has turned to something else: whatever this says, the
@@ -551,9 +600,10 @@ impl Machine {
             self.forget(out);
             self.rest(now);
             self.restart = true;
-        } else if self.queued && !asked {
+        } else if self.queued && !asked && !self.retried {
             // It gave up before asking for what was typed: once more, and
             // without biometrics.
+            self.retried = true;
             self.rest(now);
             self.restart = true;
         } else {
@@ -565,6 +615,12 @@ impl Machine {
                 said.join("\n")
             });
             self.stale = true;
+            // Twice refused before any question, as with `pam_nologin`: trying
+            // again with what was typed would never end.
+            if self.queued {
+                self.forget(out);
+                out.push(Action::ClearEntry);
+            }
         }
     }
 
@@ -719,6 +775,7 @@ impl Machine {
             return;
         }
         self.error = None;
+        self.retried = false;
         self.queued = true;
         if self.out.is_none() && self.attempt.asked.is_some() && !self.restart && !self.stale {
             // Any question, a visible one too, is answered by what is typed
@@ -773,11 +830,23 @@ impl Machine {
             }
             _ => {}
         }
-        if let Some((_, since)) = self.out
-            && now >= since + SILENT
-        {
-            self.silent = true;
-            self.error = Some(NOT_ANSWERING.into());
+        if let Some((_, since)) = self.out {
+            let hung = self.gone.is_some_and(|gone| now >= gone + GONE) || now >= since + GIVE_UP;
+            if hung && self.recovering.is_none() && self.awaiting() {
+                self.recovering = Some(now);
+                self.silent = false;
+                self.error = Some(RECOVERING.into());
+                out.push(Action::Recover);
+            }
+            // A restart that was asked for has its own time to happen.
+            let overdue = match self.recovering {
+                Some(asked) => now >= asked + RECOVERY,
+                None => now >= since + SILENT,
+            };
+            if overdue {
+                self.silent = true;
+                self.error = Some(NOT_ANSWERING.into());
+            }
         }
         if self
             .resting
@@ -807,13 +876,24 @@ impl Machine {
             Link::Down { until } => Some(until),
             _ => None,
         };
-        let silent = match self.out {
-            Some((_, since)) if !self.silent => Some(since + SILENT),
+        let silent = match (self.out, self.recovering) {
+            (Some(_), Some(asked)) if !self.silent => Some(asked + RECOVERY),
+            (Some((_, since)), None) if !self.silent => Some(since + SILENT),
             _ => None,
         };
+        let hung = (self.awaiting() && self.recovering.is_none())
+            .then(|| {
+                let give_up = self.out.map(|(_, since)| since + GIVE_UP);
+                let gone = self.gone.map(|gone| gone + GONE);
+                [give_up, gone].into_iter().flatten().min()
+            })
+            .flatten();
         let resting = self.resting.as_ref().map(|(_, until)| *until);
         let wait = self.wait.filter(|_| self.restart && self.out.is_none());
-        [link, silent, resting, wait].into_iter().flatten().min()
+        [link, silent, hung, resting, wait]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn view(&self) -> View {
@@ -826,6 +906,7 @@ impl Machine {
             user: self.user.clone(),
             // Not for ever: what is wrong has to be readable then.
             checking: !self.silent
+                && self.recovering.is_none()
                 && (self.queued || matches!(self.out, Some((Sent::Answer { entered: true }, _)))),
             starting: self.started
                 || matches!(self.out, Some((Sent::Start, _)))

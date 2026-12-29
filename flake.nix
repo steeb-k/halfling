@@ -52,10 +52,14 @@
       };
 
       # The login screen's PAM stack, for every combination of modules.
-      checks.${system}.greeter-pam = import ./nix/greeter-pam-test.nix {
-        inherit pkgs halflingModule;
-        inherit (nixpkgs) lib;
-        inherit (nixpkgs.lib) nixosSystem;
+      checks.${system} = {
+        greeter-pam = import ./nix/greeter-pam-test.nix {
+          inherit pkgs halflingModule;
+          inherit (nixpkgs) lib;
+          inherit (nixpkgs.lib) nixosSystem;
+        };
+        # What the script that restarts a hung greetd does and leaves alone.
+        greeter-recover = import ./nix/greeter-recover-test.nix { inherit pkgs; };
       };
 
       # `nix develop`: Rust plus every C library the shell will link.

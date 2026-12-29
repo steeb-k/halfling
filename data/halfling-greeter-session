@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # What greetd runs as its greeter: niri with halfling's login screen in it.
 # A login screen that cannot be shown must not leave the seat without one:
-# after three quick failures greetd's own text prompt takes its place.
+# after three quick failures greetd's own text prompt takes its place, as it
+# does when greetd has had to be restarted too often.
 set -u
 
 niri=@niri@
@@ -38,6 +39,13 @@ logged() {
 
 rm -f "$done_mark"
 failures=0
+# A login screen that keeps finding greetd hung has it restarted, which starts
+# this script anew. halfling-greeter-recover counts those, and leaves this when
+# the text prompt is to have its turn, for ten minutes.
+text_prompt=/run/halfling-greeter-recover/text-prompt
+if [[ -e $text_prompt ]] && (($(date +%s) - $(stat -c %Y "$text_prompt") < 600)); then
+    failures=3
+fi
 while ((failures < 3)); do
     if ((failures > 0)) || ! logged "$greeter" --niri-config "$config" ||
         ! logged "$niri" validate -c "$config"; then
@@ -58,5 +66,5 @@ done
 # greetd still holds the session the last one was setting up, and would refuse
 # the first login of the next.
 logged "$greeter" --cancel-session
-echo "halfling's login screen does not start; this is greetd's own prompt."
+echo "halfling's login screen keeps failing; this is greetd's own prompt."
 exec @agreety@ --cmd @bindir@/halfling-session
