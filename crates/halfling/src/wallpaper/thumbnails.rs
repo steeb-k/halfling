@@ -8,6 +8,7 @@ use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gtk::gdk::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk::{gdk, gio, glib};
@@ -21,6 +22,9 @@ pub const PIXELS: (u32, u32) = (280, 176);
 const IN_MEMORY: usize = 240;
 /// Small pictures made between cleanings of the cache.
 const CLEAN_EVERY: usize = 200;
+/// The longest one is waited for; it is made to the end all the same, and found
+/// in the cache the next time.
+const LONGEST: Duration = Duration::from_secs(5);
 /// What the cache's own files are read within.
 const OWN: Limits = Limits {
     bytes: 1 << 20,
@@ -109,6 +113,8 @@ struct Inner {
     order: VecDeque<PathBuf>,
     wanted: Vec<PathBuf>,
     queued: HashSet<PathBuf>,
+    /// Still being made, and no longer waited for.
+    slow: HashSet<PathBuf>,
     busy: bool,
     done: Option<Rc<Done>>,
     on_screen: Option<Rc<OnScreen>>,
@@ -136,6 +142,9 @@ impl Thumbnails {
         let mut inner = self.inner.borrow_mut();
         if let Some(made) = inner.made.get(path) {
             return Some(made.clone());
+        }
+        if inner.slow.contains(path) {
+            return Some(None);
         }
         if inner.queued.insert(path.to_owned()) {
             inner.wanted.push(path.to_owned());
@@ -184,9 +193,21 @@ impl Thumbnails {
         let stored = self.stored.clone();
         glib::spawn_future_local(async move {
             let (file, dir) = (path.clone(), directory());
-            let (texture, made) = gio::spawn_blocking(move || make(&file, dir.as_deref()))
-                .await
-                .unwrap_or((None, false));
+            let mut making = Box::pin(gio::spawn_blocking(move || make(&file, dir.as_deref())));
+            let answer = glib::future_with_timeout(LONGEST, making.as_mut()).await;
+            if answer.is_err()
+                && let Some(inner) = weak.upgrade()
+            {
+                inner.borrow_mut().slow.insert(path.clone());
+                let (weak, path) = (weak.clone(), path.clone());
+                glib::spawn_future_local(async move {
+                    let _ = making.await;
+                    if let Some(inner) = weak.upgrade() {
+                        inner.borrow_mut().slow.remove(&path);
+                    }
+                });
+            }
+            let (texture, made) = answer.ok().and_then(Result::ok).unwrap_or((None, false));
             if made {
                 stored.set(stored.get() + 1);
                 if stored.get().is_multiple_of(CLEAN_EVERY) {

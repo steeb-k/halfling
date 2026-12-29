@@ -15,6 +15,9 @@
   runtimeShell,
   wf-recorder,
   ffmpeg_8,
+  gnome,
+  librsvg,
+  webp-pixbuf-loader,
 }:
 let
   root = ../.;
@@ -25,6 +28,15 @@ let
   recorder = wf-recorder.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./wf-recorder.patch ];
   });
+
+  # What gdk-pixbuf reads besides its own formats: the default wallpaper is SVG,
+  # and many wallpapers are WebP.
+  pixbufLoaders = gnome._gdkPixbufCacheBuilder_DO_NOT_USE {
+    extraLoaders = [
+      librsvg
+      webp-pixbuf-loader
+    ];
+  };
 in
 rustPlatform.buildRustPackage {
   pname = "halfling";
@@ -53,6 +65,10 @@ rustPlatform.buildRustPackage {
     # org.gnome.desktop.interface, for the desktop-wide color scheme.
     gsettings-desktop-schemas
   ];
+
+  # For the tests, and for the wrappers below.
+  env.GDK_PIXBUF_MODULE_FILE = pixbufLoaders;
+  env.HALFLING_NEEDS_WEBP = "1";
 
   # The tests check the generated config with the real niri.
   nativeCheckInputs = [ niri ];

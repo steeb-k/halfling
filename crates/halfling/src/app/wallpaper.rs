@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -14,7 +15,7 @@ use halfling_config::wallpaper::{
 };
 use halfling_ipc::Response;
 use halfling_ipc::wallpaper::{WallpaperAction, WallpaperShown, WallpaperStatus, WallpaperStep};
-use halfling_screen::picture;
+use halfling_screen::picture::{self, Unusable};
 use halfling_services::notifications::{Post, Slot};
 use halfling_services::wallpaper::{Places, Step, folder_pictures, step};
 use relm4::adw;
@@ -23,6 +24,9 @@ use super::{Msg, Shell};
 use crate::panels::Panel;
 use crate::wallpaper::browser::{Browser, BrowserMsg, Opening};
 use crate::wallpaper::{Desktop, Done, Failure, Wanted};
+
+/// `set` waits no longer than this for a picture to be looked at.
+const LONGEST_LOOK: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub enum WallpaperMsg {
@@ -249,11 +253,8 @@ impl Shell {
             BrowserMsg::OpenFolder(folder) => {
                 let folder = folder.or_else(|| self.wallpaper.browser.folder());
                 self.close_wallpapers();
-                let Some(folder) = folder.and_then(|f| f.to_str().map(str::to_owned)) else {
-                    return;
-                };
-                if !self.niri.spawn(vec!["xdg-open".into(), folder]) {
-                    log::warn!("there is no niri to open a folder with");
+                if let Some(folder) = folder {
+                    self.open_in_files(&folder);
                 }
             }
         }
@@ -290,6 +291,13 @@ impl Shell {
         if let Err(message) = done {
             log::warn!("{message}");
             self.wallpaper_notice("Folder Was Not Added", message);
+        }
+    }
+
+    /// Once a second.
+    pub(super) fn check_wallpaper(&mut self) {
+        if let Some(failure) = self.wallpaper.desktop.check() {
+            self.wallpaper_failed(&failure);
         }
     }
 
@@ -409,9 +417,13 @@ impl Shell {
                 };
                 glib::spawn_future_local(async move {
                     let file = PathBuf::from(&path);
-                    let looked = gio::spawn_blocking(move || usable(&file)).await;
-                    let chosen = looked
-                        .unwrap_or_else(|_| Err("the picture could not be read".into()))
+                    let looked = gio::spawn_blocking(move || usable(&file));
+                    let chosen = glib::future_with_timeout(LONGEST_LOOK, looked)
+                        .await
+                        .map_err(|_| format!("{path}: {}", Unusable::TooSlow))
+                        .and_then(|looked| {
+                            looked.unwrap_or_else(|_| Err("the picture could not be read".into()))
+                        })
                         .map(|()| Selection {
                             output,
                             pick: Some(if dark {

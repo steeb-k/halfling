@@ -125,6 +125,17 @@ struct Tile {
     path: Rc<RefCell<Option<PathBuf>>>,
 }
 
+/// What a screen reader says for a tile.
+fn spoken(found: &Found, marked: bool) -> String {
+    let pair = if found.dark.is_some() {
+        ", light and dark"
+    } else {
+        ""
+    };
+    let current = if marked { ", current" } else { "" };
+    format!("{}{pair}{current}", found.name)
+}
+
 impl Tile {
     fn new() -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -219,13 +230,21 @@ fn icon_button(icon: &str, name: &str) -> gtk::Button {
 
 fn factory(view: Weak<View>, made: Made) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    let tiles = made.clone();
+    let (owner, tiles) = (view.clone(), made.clone());
     factory.connect_setup(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
         let tile = Tile::new();
         item.set_child(Some(&tile.root));
+        let tap = gtk::GestureClick::new();
+        let (owner, tapped) = (owner.clone(), item.downgrade());
+        tap.connect_released(move |_, presses, _, _| {
+            if let (1, Some(view), Some(item)) = (presses, owner.upgrade(), tapped.upgrade()) {
+                view.choose(item.position());
+            }
+        });
+        tile.root.add_controller(tap);
         let mut tiles = tiles.borrow_mut();
         tiles.retain(|(item, _)| item.upgrade().is_some());
         tiles.push((item.downgrade(), tile));
@@ -251,13 +270,7 @@ fn factory(view: Weak<View>, made: Made) -> gtk::SignalListItemFactory {
         tile.check.set_visible(marked);
         let texture = view.thumbnails.get(&found.path);
         tile.set_picture(texture.flatten().as_ref());
-        let pair = if found.dark.is_some() {
-            ", light and dark"
-        } else {
-            ""
-        };
-        let current = if marked { ", current" } else { "" };
-        item.set_accessible_label(&format!("{}{pair}{current}", found.name));
+        item.set_accessible_label(&spoken(&found, marked));
     });
     factory.connect_unbind(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
@@ -319,7 +332,8 @@ impl Browser {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::SingleSelection::new(Some(store.clone()));
         let grid = gtk::GridView::new(Some(selection.clone()), None::<gtk::SignalListItemFactory>);
-        grid.set_single_click_activate(true);
+        // Not `single-click-activate`: that also selects whatever the pointer rests
+        // on, and takes the selection from the arrow keys.
         grid.add_css_class("navigation-sidebar");
         grid.update_property(&[Property::Label("Pictures")]);
         let scrolled = gtk::ScrolledWindow::new();
@@ -688,10 +702,14 @@ impl View {
 
     fn mark(&self) {
         let marked = self.marked();
-        for (_, tile) in self.made.borrow().iter() {
-            let path = tile.path.borrow();
-            tile.check
-                .set_visible(path.is_some() && path.as_deref() == marked.as_deref());
+        for (item, tile) in self.made.borrow().iter() {
+            let is_marked = tile.path.borrow().is_some() && *tile.path.borrow() == marked;
+            tile.check.set_visible(is_marked);
+            if let Some(item) = item.upgrade()
+                && let Some(found) = self.item(item.position())
+            {
+                item.set_accessible_label(&spoken(&found, is_marked));
+            }
         }
     }
 
@@ -865,8 +883,11 @@ impl View {
             }
             return true;
         }
-        // Elsewhere, the widget with the focus knows what to do.
-        if !in_search {
+        let in_grid = focus.is_some_and(|focus| focus.is_ancestor(&self.grid));
+        let enter = matches!(key, K::Return | K::KP_Enter | K::ISO_Enter);
+        // Elsewhere, the widget with the focus knows what to do. A tile knows
+        // the arrows, but not that a second Enter is to keep the picture.
+        if !in_search && !(in_grid && enter) {
             return false;
         }
         let empty = self.search.text().is_empty();

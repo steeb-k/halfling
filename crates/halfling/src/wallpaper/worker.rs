@@ -2,18 +2,28 @@
 //! screens, one job at a time, so that no more than one picture is being
 //! decoded and the copies are written in the order they were asked for.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use gtk::gdk;
 use halfling_config::wallpaper::Fit;
 use halfling_screen::backdrop;
 use halfling_screen::picture::{self, Canvas, Stamp, Unusable};
+
+/// The longest a job may take before the others go on without it: a vector
+/// picture can ask for minutes of drawing, and a file on a network that is gone
+/// for ever.
+const LONGEST: Duration = Duration::from_secs(10);
+/// A file changed more recently than this may still be being written.
+const SETTLED: Duration = Duration::from_secs(1);
 
 /// One thing to be drawn: what, how, and how large.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -24,6 +34,24 @@ pub struct Key {
     pub color: [u8; 3],
     /// In the output's pixels.
     pub size: (u32, u32),
+}
+
+/// What the screens are to show now, so that a drawing asked for by a preview
+/// already passed over is left out.
+#[derive(Clone, Default)]
+pub struct Wanted(Arc<Mutex<HashSet<Key>>>);
+
+impl Wanted {
+    pub fn set(&self, keys: impl Iterator<Item = Key>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = keys.collect();
+    }
+
+    fn has(&self, key: &Key) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(key)
+    }
 }
 
 /// A picture drawn for a screen.
@@ -57,6 +85,8 @@ pub enum Job {
 
 pub enum Done {
     Rendered(Key, Box<Result<Rendered, (Unusable, Option<Stamp>)>>),
+    /// No longer wanted when its turn came.
+    Skipped(Key),
     Changed(Vec<PathBuf>),
 }
 
@@ -66,6 +96,7 @@ impl fmt::Debug for Done {
             Self::Rendered(key, result) => {
                 write!(f, "Rendered({key:?}, {})", result.is_ok())
             }
+            Self::Skipped(key) => write!(f, "Skipped({key:?})"),
             Self::Changed(paths) => write!(f, "Changed({paths:?})"),
         }
     }
@@ -148,22 +179,103 @@ fn remove(file: &std::path::Path) -> io::Result<()> {
     }
 }
 
+/// What the thread is at.
+struct Current {
+    since: Instant,
+    /// `None` for anything but a drawing.
+    key: Option<Key>,
+    /// The file as it was before the drawing.
+    stamp: Option<Stamp>,
+}
+
+/// The thread, and what it is at.
+pub struct Worker {
+    jobs: mpsc::Sender<Job>,
+    current: Arc<Mutex<Option<Current>>>,
+    given_up: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+/// What a job that takes too long was.
+pub enum Overdue {
+    Render(Key, Option<Stamp>),
+    Other,
+}
+
+impl Worker {
+    /// Whether the job was taken.
+    pub fn send(&self, job: Job) -> bool {
+        self.jobs.send(job).is_ok()
+    }
+
+    pub fn overdue(&self) -> Option<Overdue> {
+        let current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = current.as_ref().filter(|c| c.since.elapsed() > LONGEST)?;
+        Some(match &current.key {
+            Some(key) => Overdue::Render(key.clone(), current.stamp),
+            None => Overdue::Other,
+        })
+    }
+
+    /// Lets it finish what it is at, whose answer still comes, and nothing more.
+    pub fn give_up(&self) {
+        self.given_up.store(true, Ordering::Relaxed);
+    }
+
+    pub fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+}
+
+/// Whether the file is another one now, and complete as far as can be told.
+fn changed(path: &std::path::Path, before: Option<Stamp>) -> bool {
+    let now = picture::stamp(path);
+    let writing = now.is_some_and(|stamp| {
+        let (seconds, nanoseconds) = stamp.modified;
+        let written = u64::try_from(seconds).ok().and_then(|seconds| {
+            SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, nanoseconds as u32))
+        });
+        // A time in the future says nothing.
+        written.is_some_and(|written| written.elapsed().is_ok_and(|age| age < SETTLED))
+    });
+    now != before && !writing
+}
+
 /// Starts the thread; `done` hears from it and returns false to end it.
-pub fn start(done: impl Fn(Done) -> bool + Send + 'static) -> mpsc::Sender<Job> {
+pub fn start(wanted: Wanted, done: impl Fn(Done) -> bool + Send + 'static) -> Worker {
     let (jobs, queue) = mpsc::channel::<Job>();
+    let current: Arc<Mutex<Option<Current>>> = Arc::default();
+    let given_up: Arc<AtomicBool> = Arc::default();
+    let (at, ended) = (current.clone(), given_up.clone());
+    let set = move |value| *at.lock().unwrap_or_else(PoisonError::into_inner) = value;
     let spawned = thread::Builder::new()
         .name("wallpaper".into())
         .spawn(move || {
             for job in queue {
+                if ended.load(Ordering::Relaxed) {
+                    break;
+                }
+                let begin = |key: Option<Key>, stamp| {
+                    set(Some(Current {
+                        since: Instant::now(),
+                        key,
+                        stamp,
+                    }));
+                };
+                begin(None, None);
                 let answered = match job {
+                    Job::Render(key) if !wanted.has(&key) => done(Done::Skipped(key)),
                     Job::Render(key) => {
+                        begin(Some(key.clone()), None);
+                        let stamp = key.path.as_deref().and_then(picture::stamp);
+                        begin(Some(key.clone()), stamp);
                         let result = render(&key);
                         done(Done::Rendered(key, Box::new(result)))
                     }
                     Job::Check(files) => {
                         let changed = files
                             .into_iter()
-                            .filter(|(path, stamp)| picture::stamp(path) != *stamp)
+                            .filter(|(path, stamp)| changed(path, *stamp))
                             .map(|(path, _)| path)
                             .collect();
                         done(Done::Changed(changed))
@@ -173,13 +285,67 @@ pub fn start(done: impl Fn(Done) -> bool + Send + 'static) -> mpsc::Sender<Job> 
                         true
                     }
                 };
+                set(None);
                 if !answered {
                     break;
                 }
             }
         });
-    if let Err(error) = spawned {
-        log::error!("no wallpaper: {error}");
+    let thread = spawned
+        .map_err(|error| log::error!("no wallpaper: {error}"))
+        .ok();
+    Worker {
+        jobs,
+        current,
+        given_up,
+        thread,
     }
-    jobs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_still_being_written_is_left_alone() {
+        let file = std::env::temp_dir().join(format!("halfling-changed-{}", std::process::id()));
+        fs::write(&file, "new").unwrap();
+        assert!(!changed(&file, None));
+        let handle = fs::File::options().write(true).open(&file).unwrap();
+        for then in [
+            SystemTime::now() - Duration::from_secs(5),
+            // A wrong clock does not keep it from being shown.
+            SystemTime::now() + Duration::from_secs(500),
+        ] {
+            handle.set_modified(then).unwrap();
+            assert!(changed(&file, None));
+            assert!(!changed(&file, picture::stamp(&file)));
+        }
+        let before = picture::stamp(&file);
+        fs::remove_file(&file).unwrap();
+        assert!(changed(&file, before));
+    }
+
+    #[test]
+    fn a_picture_passed_over_is_not_drawn() {
+        let key = |path: &str| Key {
+            path: Some(path.into()),
+            fit: Fit::Fill,
+            color: [0; 3],
+            size: (8, 8),
+        };
+        let wanted = Wanted::default();
+        wanted.set([key("/nonexistent/last")].into_iter());
+        let (answers, heard) = mpsc::channel();
+        let jobs = start(wanted, move |done| answers.send(done).is_ok());
+        for path in ["/nonexistent/first", "/nonexistent/last"] {
+            assert!(jobs.send(Job::Render(key(path))));
+        }
+        assert!(
+            matches!(heard.recv().unwrap(), Done::Skipped(k) if k == key("/nonexistent/first"))
+        );
+        assert!(
+            matches!(heard.recv().unwrap(), Done::Rendered(k, _) if k == key("/nonexistent/last"))
+        );
+    }
 }

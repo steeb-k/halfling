@@ -579,10 +579,19 @@ impl Shell {
     /// Asks the file manager to show the file; without one that answers, opens
     /// its directory.
     pub(super) fn show_in_files(&self, path: &Path) {
-        let uri = gio::File::for_path(path).uri().to_string();
-        let parent = path
-            .parent()
-            .map(|dir| gio::File::for_path(dir).uri().to_string());
+        self.ask_files("ShowItems", path, path.parent());
+    }
+
+    /// Opens a folder in the file manager. Not `xdg-open` at once: a terminal
+    /// may have made itself the program for folders.
+    pub(super) fn open_in_files(&self, folder: &Path) {
+        self.ask_files("ShowFolders", folder, Some(folder));
+    }
+
+    fn ask_files(&self, method: &'static str, path: &Path, otherwise: Option<&Path>) {
+        let uri = |path: &Path| gio::File::for_path(path).uri().to_string();
+        let otherwise = otherwise.map(uri);
+        let uri = uri(path);
         let niri = self.niri.clone();
         glib::spawn_future_local(async move {
             let asked = async {
@@ -591,7 +600,7 @@ impl Shell {
                     Some("org.freedesktop.FileManager1"),
                     "/org/freedesktop/FileManager1",
                     "org.freedesktop.FileManager1",
-                    "ShowItems",
+                    method,
                     Some(&(vec![uri], "").to_variant()),
                     None,
                     gio::DBusCallFlags::NONE,
@@ -600,9 +609,9 @@ impl Shell {
                 .await
             };
             if let Err(error) = asked.await {
-                log::info!("no file manager to show the file: {error}");
-                if let Some(parent) = parent {
-                    session::open_link(&niri, &parent);
+                log::info!("no file manager to show {method}: {error}");
+                if let Some(otherwise) = otherwise {
+                    session::open_link(&niri, &otherwise);
                 }
             }
         });

@@ -685,7 +685,7 @@ impl Shell {
             // No fading behind the lock screen.
             self.sync_wallpaper();
         }
-        self.wallpaper.desktop.check();
+        self.check_wallpaper();
     }
 
     fn configure_idle(&mut self) {

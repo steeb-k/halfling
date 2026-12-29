@@ -73,6 +73,7 @@ pub enum Unusable {
     TooManyPixels,
     Unreadable(String),
     Broken,
+    TooSlow,
 }
 
 impl fmt::Display for Unusable {
@@ -84,6 +85,7 @@ impl fmt::Display for Unusable {
             Self::TooManyPixels => f.write_str("the picture has too many pixels"),
             Self::Unreadable(error) => write!(f, "it cannot be read: {error}"),
             Self::Broken => f.write_str("it is not a picture that can be read"),
+            Self::TooSlow => f.write_str("it takes too long to draw"),
         }
     }
 }
@@ -626,6 +628,30 @@ pub(crate) mod tests {
             }
         }
         !crc
+    }
+
+    /// The package's tests run with the loader; elsewhere it may be missing.
+    #[test]
+    fn webp_is_read_where_there_is_a_loader() {
+        if !extensions().contains(&"webp") {
+            assert!(std::env::var_os("HALFLING_NEEDS_WEBP").is_none());
+            return;
+        }
+        let dir = Temp::new("webp");
+        let good: &[u8] = b"RIFF\x1c\x00\x00\x00WEBPVP8L\x0f\x00\x00\x00/\x08\x80\x01\x00\x07\x10\xfd\x8f\xfe\x07\x22\xa2\xff\x01\x00";
+        for (name, data, shown) in [
+            ("red.webp", good, true),
+            ("cut.webp", &good[..good.len() - 4], false),
+            ("header.webp", &good[..16], false),
+        ] {
+            let path = dir.0.join(name);
+            fs::write(&path, data).unwrap();
+            let found = render(&path, Fit::Fill, (18, 14), BLUE, 1.0);
+            assert_eq!(found.is_ok(), shown, "{name}");
+            if let Ok((canvas, _)) = found {
+                assert_eq!(at(&canvas, 9, 7), RED);
+            }
+        }
     }
 
     #[test]

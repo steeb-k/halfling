@@ -185,6 +185,10 @@ fn preview(choice: &Choice, screen: (u32, u32)) -> (Canvas, Option<String>) {
 /// What a display's row says under its name.
 fn describe(choice: &Choice) -> String {
     match &choice.picture {
+        // Its path says nothing to anybody.
+        Some(path) if packaged_directory().is_some_and(|own| path.starts_with(own)) => {
+            "The one that comes with halfling".into()
+        }
         Some(path) => path.display().to_string(),
         None => "The color alone".into(),
     }

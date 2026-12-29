@@ -13,7 +13,6 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk::prelude::*;
@@ -25,13 +24,15 @@ use halfling_screen::backdrop;
 use halfling_screen::picture::{Canvas, Stamp, Unusable};
 
 pub use worker::Done;
-use worker::{Copies, Job, Key, Rendered};
+use worker::{Copies, Job, Key, Overdue, Rendered, Worker};
 
 use crate::app::{Msg, WallpaperMsg};
 use crate::layer::{self, KeyboardMode, Layer, Zone};
 
 const NAMESPACE: &str = "halfling-wallpaper";
 const FADE: Duration = Duration::from_millis(300);
+/// Threads that may be left to finish something slow.
+const MOST_STUCK: usize = 3;
 
 /// What the screens are to show now.
 pub struct Wanted<'a> {
@@ -173,7 +174,10 @@ type Shown = (String, Option<(Key, Option<Stamp>)>);
 
 pub struct Desktop {
     input: relm4::Sender<Msg>,
-    jobs: mpsc::Sender<Job>,
+    worker: Worker,
+    /// Those given up on, until they end.
+    stuck: Vec<Worker>,
+    wanted: worker::Wanted,
     surfaces: Vec<Surface>,
     drawn: HashMap<Key, Rendered>,
     /// What could not be drawn, and the file as it was then.
@@ -213,16 +217,22 @@ fn key(choice: Choice, size: (u32, u32)) -> Key {
     }
 }
 
+fn start(input: &relm4::Sender<Msg>, wanted: &worker::Wanted) -> Worker {
+    let done = input.clone();
+    worker::start(wanted.clone(), move |result| {
+        done.send(Msg::Wallpaper(Box::new(WallpaperMsg::Done(result))))
+            .is_ok()
+    })
+}
+
 impl Desktop {
     pub fn new(input: &relm4::Sender<Msg>) -> Self {
-        let done = input.clone();
-        let jobs = worker::start(move |result| {
-            done.send(Msg::Wallpaper(Box::new(WallpaperMsg::Done(result))))
-                .is_ok()
-        });
+        let wanted = worker::Wanted::default();
         Self {
             input: input.clone(),
-            jobs,
+            worker: start(input, &wanted),
+            stuck: Vec::new(),
+            wanted,
             surfaces: Vec::new(),
             drawn: HashMap::new(),
             failed: HashMap::new(),
@@ -253,7 +263,6 @@ impl Desktop {
             _ => Vec::new(),
         };
         // An output's own settings go by its name, which comes a moment later.
-        let waiting = !monitors.iter().all(|m| m.connector().is_some());
         self.unnamed.retain(|monitor| monitors.contains(monitor));
         for monitor in &monitors {
             if monitor.connector().is_none() && !self.unnamed.contains(monitor) {
@@ -265,8 +274,9 @@ impl Desktop {
             }
         }
         monitors.retain(|monitor| monitor.connector().is_some());
-        // With nothing to show yet, the copies are not to be taken away.
-        self.publish &= !(waiting && monitors.is_empty());
+        // With no display, or none that has a name yet, the copies stay: the lock
+        // screen reads them when a display comes back.
+        self.publish &= !(wanted.config.enabled && monitors.is_empty());
         let mut kept = Vec::new();
         for surface in self.surfaces.drain(..) {
             if monitors.contains(&surface.monitor) {
@@ -301,6 +311,8 @@ impl Desktop {
         let wanted: HashSet<&Key> = self.surfaces.iter().map(|s| &s.wanted).collect();
         self.drawn.retain(|key, _| wanted.contains(key));
         self.failed.retain(|key, _| wanted.contains(key));
+        // What is asked for and no longer wanted is not drawn at all.
+        self.wanted.set(wanted.iter().map(|key| (*key).clone()));
         let missing: Vec<Key> = wanted
             .into_iter()
             .filter(|key| {
@@ -313,7 +325,7 @@ impl Desktop {
         for key in missing {
             self.pending.insert(key.clone());
             // The thread lives as long as this end of the channel.
-            let _ = self.jobs.send(Job::Render(key));
+            self.worker.send(Job::Render(key));
         }
         for surface in &mut self.surfaces {
             // A file that cannot be shown leaves the color.
@@ -344,6 +356,12 @@ impl Desktop {
     /// is returned.
     pub fn done(&mut self, done: Done) -> Option<Failure> {
         match done {
+            Done::Skipped(key) => {
+                self.pending.remove(&key);
+                // It may be wanted again by now.
+                self.update();
+                None
+            }
             Done::Rendered(key, result) => {
                 self.pending.remove(&key);
                 let failure = match *result {
@@ -358,16 +376,12 @@ impl Desktop {
                             }
                         }
                         self.published = None;
+                        // It may have been given up on.
+                        self.failed.remove(&key);
                         self.drawn.insert(key, rendered);
                         None
                     }
-                    Err((why, stamp)) => {
-                        let path = key.path.clone();
-                        self.published = None;
-                        self.failed.insert(key, (why.clone(), stamp));
-                        path.filter(|path| self.said.insert((path.clone(), stamp)))
-                            .map(|path| Failure { path, why })
-                    }
+                    Err((why, stamp)) => self.fail(key, why, stamp),
                 };
                 self.update();
                 failure
@@ -387,8 +401,56 @@ impl Desktop {
         }
     }
 
-    /// Looks whether a file in use has changed, gone or come back.
-    pub fn check(&mut self) {
+    /// Notes that `key` cannot be shown. The failure is returned if it has not
+    /// been told of yet.
+    fn fail(&mut self, key: Key, why: Unusable, stamp: Option<Stamp>) -> Option<Failure> {
+        let path = key.path.clone();
+        let wanted = self.surfaces.iter().any(|s| s.wanted == key);
+        self.published = None;
+        self.failed.insert(key, (why.clone(), stamp));
+        // Not of a preview that has been passed over.
+        path.filter(|_| wanted)
+            .filter(|path| self.said.insert((path.clone(), stamp)))
+            .map(|path| Failure { path, why })
+    }
+
+    /// Goes on with another thread when the one there is takes too long.
+    fn replace_worker(&mut self) -> Option<Failure> {
+        self.stuck.retain(|worker| !worker.finished());
+        if self.stuck.len() >= MOST_STUCK {
+            return None;
+        }
+        let overdue = self.worker.overdue()?;
+        let old = std::mem::replace(&mut self.worker, start(&self.input, &self.wanted));
+        old.give_up();
+        self.stuck.push(old);
+        // What was waiting is asked for again.
+        self.pending.clear();
+        self.published = None;
+        let failure = match overdue {
+            Overdue::Render(key, stamp) => {
+                self.checking = false;
+                self.fail(key, Unusable::TooSlow, stamp)
+            }
+            // A check stays open: the next one would wait as long.
+            Overdue::Other => {
+                log::warn!("a file of the wallpaper's does not answer");
+                None
+            }
+        };
+        self.update();
+        failure
+    }
+
+    /// Once a second: looks whether a file in use has changed, gone or come
+    /// back, and whether the drawing gets anywhere.
+    pub fn check(&mut self) -> Option<Failure> {
+        let failure = self.replace_worker();
+        self.check_files();
+        failure
+    }
+
+    fn check_files(&mut self) {
         if self.checking {
             return;
         }
@@ -405,10 +467,7 @@ impl Desktop {
             .filter_map(|(path, stamp)| Some((path.clone()?, stamp)))
             .collect();
         if !files.is_empty() {
-            self.checking = self
-                .jobs
-                .send(Job::Check(files.into_iter().collect()))
-                .is_ok();
+            self.checking = self.worker.send(Job::Check(files.into_iter().collect()));
         }
     }
 
@@ -477,7 +536,7 @@ impl Desktop {
             .to_str()
             .and_then(backdrop::login_directory)
             .map(|dir| (dir, first.filter(|_| self.use_on_login)));
-        let _ = self.jobs.send(Job::Publish(Copies { lock, login }));
+        self.worker.send(Job::Publish(Copies { lock, login }));
         self.published = Some(shown);
     }
 }
