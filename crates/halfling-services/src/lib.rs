@@ -14,6 +14,7 @@ pub mod brightness;
 mod dbus;
 pub mod network;
 pub mod notifications;
+mod objects;
 mod pending;
 pub mod power_profile;
 mod presence;

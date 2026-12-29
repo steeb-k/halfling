@@ -114,32 +114,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "astal-network"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11c503771cbabdffdd4d329a303aa592df6ef5aa451352a0599c3160802fd738"
-dependencies = [
- "astal-network-sys",
- "gio",
- "glib",
- "nm-rs",
-]
-
-[[package]]
-name = "astal-network-sys"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f7d751a76ae8e54e5e332ecabd3b21b5191acc4faf9639711f9bd37a2c35043"
-dependencies = [
- "gio-sys",
- "glib-sys",
- "gobject-sys",
- "libc",
- "nm-rs-sys",
- "system-deps",
-]
-
-[[package]]
 name = "astal-tray"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -945,7 +919,6 @@ name = "halfling-services"
 version = "0.1.0"
 dependencies = [
  "astal-bluetooth",
- "astal-network",
  "astal-wp",
  "gio",
  "glib",
@@ -1293,30 +1266,6 @@ checksum = "6a4adbddf4037ce047854d36a60b5bf80a7990b8db2f0a0b9ede7534b0bae09a"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "nm-rs"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fcfe3b4326b201e193be20143aed261044cf700de8f76b3fc45f85d78939fb2e"
-dependencies = [
- "gio",
- "glib",
- "nm-rs-sys",
-]
-
-[[package]]
-name = "nm-rs-sys"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "660e3f7dfce2de70f74e8538db12e8504372afcb57571ea674ab09ad2717307b"
-dependencies = [
- "gio-sys",
- "glib-sys",
- "gobject-sys",
- "libc",
- "system-deps",
 ]
 
 [[package]]
