@@ -373,8 +373,12 @@ impl Ui {
                         screen.stop_asking();
                         return glib::Propagation::Stop;
                     }
-                    // On to the entry, as below.
-                    WhileAsking::Typing(_) => screen.stop_asking(),
+                    // Not `stop_asking`: the key is already on its way to the
+                    // button, so the entry must not have the focus yet, for the
+                    // code below to put the character there.
+                    WhileAsking::Typing(_) => {
+                        screen.change_power(|menu| *menu = PowerMenu::Closed);
+                    }
                     WhileAsking::Button => return glib::Propagation::Proceed,
                 }
             }
