@@ -705,6 +705,7 @@ impl Displays {
         // Enter pressed blind, on a screen that went wrong, must not keep it.
         dialog.set_default_response(Some("revert"));
         dialog.set_close_response("revert");
+        super::focus_first(&dialog, "Revert");
         let this = self.this.clone();
         dialog.connect_response(None, move |_, response| {
             // Closing the dialog from here is a response too, but nobody's

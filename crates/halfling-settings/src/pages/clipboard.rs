@@ -124,6 +124,7 @@ fn clear_group() -> adw::PreferencesGroup {
         dialog.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
+        super::focus_first(&dialog, "Cancel");
         let target = target.clone();
         dialog.connect_response(Some("clear"), move |_, _| {
             if let Some(group) = target.upgrade() {
