@@ -310,6 +310,14 @@ impl Shell {
             self.capture_done(job, Target::default(), Outcome::Failed(why));
             return;
         }
+        // niri would say nothing.
+        if job.take.mode == CaptureMode::Window
+            && window.is_some_and(|id| !self.snapshot.windows.contains(&id))
+        {
+            let why = "the window has been closed".to_owned();
+            self.capture_done(job, Target::default(), Outcome::Failed(why));
+            return;
+        }
         let target = match self.capture_target(&job) {
             Ok(target) => target,
             Err(why) => {
@@ -505,6 +513,18 @@ impl Shell {
                 if let Err(error) = self.services.clipboard.put_png(png.to_vec()) {
                     log::warn!("{error}");
                 }
+            }
+            (DEFAULT | "open" | "show", Some(path)) if !Path::new(&path).exists() => {
+                self.capture_post(
+                    Post {
+                        icon: "dialog-error-symbolic",
+                        summary: "Screenshot Not Found".into(),
+                        body: format!("{path} is not there any more"),
+                        ..Post::default()
+                    },
+                    None,
+                    Vec::new(),
+                );
             }
             (DEFAULT | "open", Some(path)) => {
                 let uri = gio::File::for_path(path).uri();

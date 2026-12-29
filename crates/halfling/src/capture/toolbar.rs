@@ -27,7 +27,7 @@ const MARGIN: i32 = 24;
 const SWIPE: f64 = 48.0;
 
 const MODES: [(CaptureMode, &str, &str); 3] = [
-    (CaptureMode::Region, "Region", "selection-mode-symbolic"),
+    (CaptureMode::Region, "Region", "edit-select-all-symbolic"),
     (CaptureMode::Window, "Window", "focus-windows-symbolic"),
     (CaptureMode::Screen, "Screen", "video-display-symbolic"),
 ];
@@ -47,7 +47,7 @@ struct View {
     popover: gtk::Popover,
     pointer: gtk::CheckButton,
     save: gtk::CheckButton,
-    delays: [gtk::CheckButton; 4],
+    delays: [gtk::ToggleButton; 4],
     options: Cell<Options>,
     /// The widgets are being set; that is not the user.
     syncing: Cell<bool>,
@@ -63,6 +63,8 @@ impl View {
         self.syncing.set(true);
         for ((mode, ..), button) in MODES.iter().zip(&self.modes) {
             button.set_active(*mode == options.mode);
+            // One stop for Tab; the arrows go between them.
+            button.set_focusable(*mode == options.mode);
         }
         for (delay, button) in DELAYS.iter().zip(&self.delays) {
             button.set_active(*delay == options.delay);
@@ -101,25 +103,32 @@ impl View {
 
 pub struct Toolbar(Rc<View>);
 
-fn options_popover() -> (gtk::Popover, [gtk::CheckButton; 4], [gtk::CheckButton; 2]) {
+fn options_popover() -> (gtk::Popover, [gtk::ToggleButton; 4], [gtk::CheckButton; 2]) {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let heading = |text| {
-        let label = gtk::Label::new(Some(text));
-        label.set_xalign(0.0);
-        label.add_css_class("heading");
-        label
-    };
-    column.append(&heading("Delay"));
-    let delays = DELAYS.map(|delay| match delay {
-        0 => gtk::CheckButton::with_label("None"),
-        seconds => gtk::CheckButton::with_label(&format!("{seconds} seconds")),
+    let heading = gtk::Label::new(Some("Delay in Seconds"));
+    heading.set_xalign(0.0);
+    heading.add_css_class("heading");
+    column.append(&heading);
+    // In one row: the menu has to fit above the toolbar on a small screen.
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    row.add_css_class("linked");
+    row.set_homogeneous(true);
+    let delays = DELAYS.map(|delay| {
+        let (label, said) = match delay {
+            0 => ("None".to_owned(), "No delay".to_owned()),
+            seconds => (seconds.to_string(), format!("{seconds} seconds")),
+        };
+        let button = gtk::ToggleButton::with_label(&label);
+        button.update_property(&[Property::Label(&said)]);
+        button
     });
     for button in &delays[1..] {
         button.set_group(Some(&delays[0]));
     }
     for button in &delays {
-        column.append(button);
+        row.append(button);
     }
+    column.append(&row);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     // Copying is not a choice: niri always does.
     let checks = ["Include Pointer", "Save to Disk"].map(gtk::CheckButton::with_label);
@@ -224,16 +233,6 @@ impl Toolbar {
                 }
             });
         }
-        // Moving to a mode selects it, so that Enter takes what is focused.
-        for button in &view.modes {
-            let focus = gtk::EventControllerFocus::new();
-            focus.connect_enter(move |focus| {
-                if let Some(button) = focus.widget().and_downcast::<gtk::ToggleButton>() {
-                    button.set_active(true);
-                }
-            });
-            button.add_controller(focus);
-        }
         for (delay, button) in DELAYS.iter().zip(&view.delays) {
             let (delay, weak) = (*delay, weak.clone());
             button.connect_toggled(move |button| {
@@ -288,6 +287,19 @@ impl Toolbar {
                     if view.modes.iter().any(|button| button.has_focus()) =>
                 {
                     view.take(view.selected());
+                }
+                // The arrows go from mode to mode, selecting each.
+                gdk::Key::Left | gdk::Key::Right => {
+                    let next = match view.modes.iter().position(|button| button.has_focus()) {
+                        Some(at) if key == gdk::Key::Left => at.checked_sub(1),
+                        Some(at) => Some(at + 1).filter(|&next| next < MODES.len()),
+                        None => None,
+                    };
+                    let Some(next) = next else {
+                        return glib::Propagation::Proceed;
+                    };
+                    view.change(|options| options.mode = MODES[next].0);
+                    view.modes[next].grab_focus();
                 }
                 _ => return glib::Propagation::Proceed,
             }
@@ -358,12 +370,8 @@ impl Toolbar {
             layer::place(&view.window, monitor);
             view.monitor.replace(monitor.cloned());
         }
-        // GTK focuses the first button on the way, which would select it.
-        view.syncing.set(true);
         view.window.present();
         view.mode_button(options.mode).grab_focus();
-        view.syncing.set(false);
-        view.show_options();
     }
 
     pub fn hide(&self) {

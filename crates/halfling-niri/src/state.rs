@@ -1,6 +1,6 @@
 //! Turning niri's events into what the shell shows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use niri_ipc::Event;
 use niri_ipc::state::{EventStreamState, EventStreamStatePart};
@@ -10,6 +10,8 @@ use niri_ipc::state::{EventStreamState, EventStreamStatePart};
 pub struct Snapshot {
     /// Keyed by output (connector) name, such as `eDP-1`.
     pub outputs: BTreeMap<String, OutputState>,
+    /// The ids of every window there is.
+    pub windows: BTreeSet<u64>,
 }
 
 impl Snapshot {
@@ -61,7 +63,10 @@ impl Tracker {
         let mut workspaces: Vec<_> = self.state.workspaces.workspaces.values().collect();
         workspaces.sort_by_key(|ws| ws.idx);
 
-        let mut snapshot = Snapshot::default();
+        let mut snapshot = Snapshot {
+            windows: self.state.windows.windows.keys().copied().collect(),
+            ..Snapshot::default()
+        };
         for ws in workspaces {
             // Without an output there is no bar to show it on.
             let Some(output) = &ws.output else { continue };

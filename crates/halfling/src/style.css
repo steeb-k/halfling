@@ -220,6 +220,12 @@ window.halfling-clipboard {
     padding: 4px 0;
 }
 
+/* Waits for the keyboard while niri's picker is up. It has to draw something,
+   which cannot be seen: one pixel. */
+window.halfling-sentinel {
+    background: rgb(0 0 0 / 1%);
+}
+
 /* The capture toolbar and its countdown: only the bar shows. */
 window.halfling-capture {
     background: none;

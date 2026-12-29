@@ -4,6 +4,8 @@
 //! surface that asks for the keyboard therefore gets it at the moment the
 //! picker goes, whatever ended it and even with no window open; it then leaves
 //! at once. It is mapped after niri has taken its picture, so it is not in it.
+//! The stylesheet gives it a trace of color: GTK draws nothing for an empty
+//! window, and niri gives the keyboard to none that has not drawn.
 
 use gtk::prelude::*;
 
@@ -23,7 +25,7 @@ impl Sentinel {
             KeyboardMode::Exclusive,
             Zone::Ignore,
         );
-        window.add_css_class("halfling-capture");
+        window.add_css_class("halfling-sentinel");
         layer::anchor(&window, &[Edge::Top, Edge::Left]);
         window.set_hide_on_close(true);
         window.set_application(Some(&relm4::main_application()));

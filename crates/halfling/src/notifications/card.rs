@@ -219,6 +219,11 @@ impl Card {
         let actions = n.actions.iter().filter(|action| action.key != DEFAULT);
         if shown.live && actions.clone().next().is_some() {
             let grid = gtk::Grid::new();
+            // Four fill two rows, and their words get more room.
+            let in_a_row = match actions.clone().count() {
+                4 => 2,
+                _ => BUTTONS_IN_A_ROW,
+            };
             grid.set_column_homogeneous(true);
             grid.set_row_spacing(6);
             grid.set_column_spacing(6);
@@ -240,13 +245,7 @@ impl Card {
                 button.connect_clicked(move |_| {
                     send(&to_shell, NotificationMsg::Invoke(id, key.clone()));
                 });
-                grid.attach(
-                    &button,
-                    index % BUTTONS_IN_A_ROW,
-                    index / BUTTONS_IN_A_ROW,
-                    1,
-                    1,
-                );
+                grid.attach(&button, index % in_a_row, index / in_a_row, 1, 1);
             }
             self.root.append(&grid);
         }
