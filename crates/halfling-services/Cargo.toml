@@ -16,3 +16,7 @@ log.workspace = true
 unicode-normalization.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "pipe"] }
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true

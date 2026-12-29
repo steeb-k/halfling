@@ -26,5 +26,5 @@ notify.workspace = true
 relm4.workspace = true
 rustix.workspace = true
 serde_json.workspace = true
-wayland-client = "0.31.15"
-wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-client.workspace = true
+wayland-protocols.workspace = true

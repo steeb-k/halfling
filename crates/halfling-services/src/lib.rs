@@ -11,6 +11,7 @@ pub mod audio;
 pub mod battery;
 pub mod bluetooth;
 pub mod brightness;
+pub mod clipboard;
 mod dbus;
 pub mod network;
 pub mod notifications;
@@ -57,6 +58,7 @@ pub struct Services {
     pub power_profile: power_profile::PowerProfiles,
     pub brightness: brightness::Brightness,
     pub notifications: notifications::Notifications,
+    pub clipboard: clipboard::Clipboard,
 }
 
 impl Services {
@@ -72,6 +74,7 @@ impl Services {
             power_profile: power_profile::PowerProfiles::new(),
             brightness: brightness::Brightness::new(),
             notifications: notifications::Notifications::new(state_dir),
+            clipboard: clipboard::Clipboard::new(state_dir),
         }
     }
 
