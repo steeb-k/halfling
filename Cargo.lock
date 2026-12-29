@@ -90,30 +90,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "astal-bluetooth"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc8c8efc47ff12802d65c3d632d120da59c0b05e07f1b3d2f698bf9095b0d998"
-dependencies = [
- "astal-bluetooth-sys",
- "gio",
- "glib",
-]
-
-[[package]]
-name = "astal-bluetooth-sys"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c3200b66a50b7097ca0e293539724ea9bfb9ce38daf7fe8adc963e35c2ef0a4"
-dependencies = [
- "gio-sys",
- "glib-sys",
- "gobject-sys",
- "libc",
- "system-deps",
-]
-
-[[package]]
 name = "astal-tray"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -918,7 +894,6 @@ dependencies = [
 name = "halfling-services"
 version = "0.1.0"
 dependencies = [
- "astal-bluetooth",
  "astal-wp",
  "gio",
  "glib",

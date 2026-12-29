@@ -26,7 +26,6 @@ halfling-niri = { path = "crates/halfling-niri" }
 halfling-services = { path = "crates/halfling-services" }
 
 adw = { package = "libadwaita", version = "0.8" }
-astal-bluetooth = "0.1"
 astal-tray = "0.1"
 astal-wp = "0.1"
 gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }

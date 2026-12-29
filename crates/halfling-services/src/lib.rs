@@ -17,7 +17,6 @@ pub mod notifications;
 mod objects;
 mod pending;
 pub mod power_profile;
-mod presence;
 pub mod step;
 mod store;
 
