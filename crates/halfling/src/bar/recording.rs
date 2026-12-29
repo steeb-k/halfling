@@ -44,8 +44,16 @@ impl Recording {
         button.add_css_class("flat");
         button.add_css_class("status");
         button.add_css_class("recording");
-        button.set_halign(gtk::Align::Center);
-        button.set_valign(gtk::Align::Center);
+        // As thick as the bar, so that it is hit at the screen's edge too.
+        let (along, across) = (gtk::Align::Center, gtk::Align::Fill);
+        let vertical = context.config.position.is_vertical();
+        let (halign, valign) = if vertical {
+            (across, along)
+        } else {
+            (along, across)
+        };
+        button.set_halign(halign);
+        button.set_valign(valign);
         button.set_visible(false);
         button.update_property(&[Property::Label("Stop recording")]);
         let shell = context.shell.clone();
@@ -56,7 +64,7 @@ impl Recording {
         Self {
             button,
             time,
-            vertical: context.config.position.is_vertical(),
+            vertical,
         }
     }
 }
