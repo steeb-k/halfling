@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 
-use gtk::gdk::gdk_pixbuf::PixbufLoader;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use halfling_screen::picture::{self, Limits};
 use halfling_services::clipboard::{Data, Entry, dimensions};
 
 /// A thumbnail fits in this.
@@ -16,8 +16,11 @@ pub const HEIGHT: i32 = 90;
 /// Made this much larger, to be sharp on displays with a scale.
 const SHARP: i32 = 2;
 /// Larger pictures are not decoded at all.
-const SIDE: u32 = 16384;
-const PIXELS: u64 = 40_000_000;
+const LIMITS: Limits = Limits {
+    bytes: u64::MAX,
+    side: 16384,
+    pixels: 40_000_000,
+};
 
 /// The entry and when its content was set.
 pub type Key = (u64, u64);
@@ -26,35 +29,20 @@ pub fn key(entry: &Entry) -> Key {
     (entry.id, entry.content)
 }
 
-fn fits(width: u32, height: u32) -> bool {
-    width <= SIDE && height <= SIDE && u64::from(width) * u64::from(height) <= PIXELS
-}
-
 /// Blocks: not for the main loop.
 fn decode(data: &[u8]) -> Option<gdk::Texture> {
+    // Entries whose size cannot be read are not tried.
     let (width, height) = dimensions(data)?;
-    if !fits(width, height) {
+    if width > LIMITS.side || height > LIMITS.side {
         return None;
     }
-    let loader = PixbufLoader::new();
-    loader.connect_size_prepared(|loader, width, height| {
-        // The header may not have told the truth; no size stops the loading.
-        if !fits(width.max(0) as u32, height.max(0) as u32) {
-            loader.set_size(0, 0);
-            return;
-        }
-        let scale = (f64::from(WIDTH * SHARP) / f64::from(width))
+    let scale = |width: u32, height: u32, _| {
+        (f64::from(WIDTH * SHARP) / f64::from(width))
             .min(f64::from(HEIGHT * SHARP) / f64::from(height))
-            .min(1.0);
-        let side = |side: i32| ((f64::from(side) * scale).round() as i32).max(1);
-        loader.set_size(side(width), side(height));
-    });
-    let written = loader.write(data);
-    // Closed whatever came of writing.
-    let closed = loader.close();
-    written.ok()?;
-    closed.ok()?;
-    Some(gdk::Texture::for_pixbuf(&loader.pixbuf()?))
+            .min(1.0)
+    };
+    let picture = picture::decode(data, false, LIMITS, Box::new(scale)).ok()?;
+    Some(gdk::Texture::for_pixbuf(&picture.pixbuf))
 }
 
 /// The picture at the size it is shown at, which is less than it has pixels.

@@ -1,6 +1,6 @@
 //! The surfaces that open over the desktop, one at a time: quick settings, the
-//! notification list, the launcher, the clipboard picker and the capture toolbar. And
-//! where popups go meanwhile.
+//! notification list, the launcher, the clipboard picker, the capture toolbar and the
+//! wallpaper browser. And where popups go meanwhile.
 
 use halfling_config::{PopupPosition, Position};
 
@@ -13,14 +13,16 @@ pub enum Panel {
     Launcher,
     Clipboard,
     Capture,
+    Wallpapers,
 }
 
-const ALL: [Panel; 5] = [
+const ALL: [Panel; 6] = [
     Panel::QuickSettings,
     Panel::Notifications,
     Panel::Launcher,
     Panel::Clipboard,
     Panel::Capture,
+    Panel::Wallpapers,
 ];
 
 /// What gives way when `opening` opens.
@@ -47,10 +49,12 @@ pub fn popup_position(
     match open {
         None => configured,
         Some(Panel::QuickSettings | Panel::Notifications) => side(!corner(bar).right),
-        Some(Panel::Launcher | Panel::Clipboard | Panel::Capture) => match configured {
-            P::TopCenter | P::BottomCenter => side(true),
-            at_a_side => at_a_side,
-        },
+        Some(Panel::Launcher | Panel::Clipboard | Panel::Capture | Panel::Wallpapers) => {
+            match configured {
+                P::TopCenter | P::BottomCenter => side(true),
+                at_a_side => at_a_side,
+            }
+        }
     }
 }
 
@@ -62,7 +66,7 @@ mod tests {
     fn one_panel_at_a_time() {
         for opening in ALL {
             let closed: Vec<_> = others(opening).collect();
-            assert_eq!(closed.len(), 4);
+            assert_eq!(closed.len(), 5);
             assert!(!closed.contains(&opening));
         }
     }
@@ -97,7 +101,12 @@ mod tests {
                         right(at)
                     });
                 }
-                for panel in [Panel::Launcher, Panel::Clipboard, Panel::Capture] {
+                for panel in [
+                    Panel::Launcher,
+                    Panel::Clipboard,
+                    Panel::Capture,
+                    Panel::Wallpapers,
+                ] {
                     let at = popup_position(configured, Some(panel), bar);
                     assert!(left(at) || right(at));
                 }

@@ -721,6 +721,16 @@ fn default_binds() -> BTreeMap<String, Bind> {
         },
     );
 
+    add(
+        "Mod+Shift+W",
+        "spawn",
+        &spawn("halflingctl wallpaper browse"),
+        |bind| {
+            bind.title = Some("Wallpapers".into());
+            bind.repeat = false;
+        },
+    );
+
     for n in 1..=9 {
         add(
             &format!("Mod+{n}"),

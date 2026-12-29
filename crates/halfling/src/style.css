@@ -220,6 +220,42 @@ window.halfling-clipboard {
     padding: 4px 0;
 }
 
+window.halfling-wallpaper,
+window.halfling-wallpapers {
+    background: none;
+}
+
+/* The margins come from where the shell puts the sheet. */
+.halfling-wallpapers .wallpapers-content {
+    padding: 8px;
+    border-radius: 18px;
+    background-color: var(--popover-bg-color);
+    color: var(--popover-fg-color);
+    box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
+}
+
+.halfling-wallpapers gridview {
+    background: none;
+    padding: 0;
+}
+
+.halfling-wallpapers gridview > child {
+    padding: 4px;
+}
+
+.halfling-wallpapers .wallpaper-frame {
+    border-radius: 9px;
+    background-color: rgb(128 128 128 / 20%);
+}
+
+.halfling-wallpapers .wallpaper-check {
+    margin: 4px;
+    padding: 3px;
+    border-radius: 9999px;
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+}
+
 /* Waits for the keyboard while niri's picker is up. It has to draw something,
    which cannot be seen: one pixel. */
 window.halfling-sentinel {

@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::niri::Niri;
 use crate::strftime;
+use crate::wallpaper::Wallpaper;
 
 /// Smallest and largest bar thickness accepted, in logical pixels.
 const BAR_SIZES: std::ops::RangeInclusive<u32> = 16..=256;
@@ -30,6 +31,7 @@ pub struct Config {
     pub launcher: Launcher,
     pub clipboard: Clipboard,
     pub capture: Capture,
+    pub wallpaper: Wallpaper,
     pub niri: Niri,
 }
 

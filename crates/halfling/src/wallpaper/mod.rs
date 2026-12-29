@@ -1,0 +1,483 @@
+//! The desktop background: a layer surface at the bottom of every output,
+//! which takes no input, and what it shows.
+//!
+//! A picture is decoded once for each size it is shown at and drawn onto
+//! exactly the output's pixels, so that what is kept is one screen's worth
+//! however large the file. Outputs that show the same share it.
+
+pub mod browser;
+mod thumbnails;
+mod worker;
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use gtk::prelude::*;
+use gtk::{cairo, gdk, glib};
+use halfling_config::Wallpaper;
+use halfling_config::capture::Dirs;
+use halfling_config::wallpaper::Choice;
+use halfling_screen::backdrop;
+use halfling_screen::picture::{Canvas, Stamp, Unusable};
+
+pub use worker::Done;
+use worker::{Copies, Job, Key, Rendered};
+
+use crate::app::{Msg, WallpaperMsg};
+use crate::layer::{self, KeyboardMode, Layer, Zone};
+
+const NAMESPACE: &str = "halfling-wallpaper";
+const FADE: Duration = Duration::from_millis(300);
+
+/// What the screens are to show now.
+pub struct Wanted<'a> {
+    pub config: &'a Wallpaper,
+    pub dark: bool,
+    pub dirs: &'a Dirs,
+    pub packaged: Option<PathBuf>,
+    /// Whether a change may fade.
+    pub animate: bool,
+    /// Whether the lock and login screens are to get this; not a preview.
+    pub publish: bool,
+}
+
+/// One output's surface.
+struct Surface {
+    monitor: gdk::Monitor,
+    window: gtk::Window,
+    stack: gtk::Stack,
+    wanted: Key,
+    shown: Option<Key>,
+    /// What is shown has been drawn anew.
+    stale: bool,
+    /// Counts changes, so that only the last one clears up.
+    changes: Rc<Cell<u64>>,
+    signals: Vec<glib::SignalHandlerId>,
+}
+
+impl Surface {
+    fn new(monitor: &gdk::Monitor, wanted: Key, input: &relm4::Sender<Msg>) -> Self {
+        let window = layer::window(
+            NAMESPACE,
+            Layer::Background,
+            KeyboardMode::None,
+            Zone::Ignore,
+        );
+        layer::anchor(&window, &layer::ALL);
+        layer::place_on(&window, monitor);
+        window.add_css_class("halfling-wallpaper");
+        window.set_title(Some("halfling wallpaper"));
+        window.set_accessible_role(gtk::AccessibleRole::Presentation);
+        // Clicks and touches go to niri.
+        window.connect_realize(|window| {
+            if let Some(surface) = window.surface() {
+                surface.set_input_region(Some(&cairo::Region::create()));
+            }
+        });
+        let stack = gtk::Stack::new();
+        stack.set_hhomogeneous(false);
+        stack.set_vhomogeneous(false);
+        window.set_child(Some(&stack));
+        window.set_application(Some(&relm4::main_application()));
+        // A new mode or scale asks for a new drawing.
+        let mut signals = Vec::new();
+        for property in ["geometry", "scale"] {
+            let input = input.clone();
+            signals.push(monitor.connect_notify_local(Some(property), move |_, _| {
+                let _ = input.send(Msg::Wallpaper(Box::new(WallpaperMsg::Sync)));
+            }));
+        }
+        Self {
+            monitor: monitor.clone(),
+            window,
+            stack,
+            wanted,
+            shown: None,
+            stale: false,
+            changes: Rc::default(),
+            signals,
+        }
+    }
+
+    /// Puts `texture` up, fading from what was there if `animate`, and lets
+    /// the old picture go afterward.
+    fn show(&mut self, key: Key, texture: &gdk::Texture, animate: bool) {
+        let picture = gtk::Picture::for_paintable(texture);
+        picture.set_content_fit(gtk::ContentFit::Fill);
+        picture.set_can_shrink(true);
+        picture.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let fade = animate
+            && self.shown.is_some()
+            && gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+        self.stack.set_transition_type(if fade {
+            gtk::StackTransitionType::Crossfade
+        } else {
+            gtk::StackTransitionType::None
+        });
+        self.stack
+            .set_transition_duration(if fade { FADE.as_millis() as u32 } else { 0 });
+        self.stack.add_child(&picture);
+        self.stack.set_visible_child(&picture);
+        self.shown = Some(key);
+        self.stale = false;
+        let change = self.changes.get() + 1;
+        self.changes.set(change);
+        let (stack, changes) = (self.stack.downgrade(), self.changes.clone());
+        let clear = move || {
+            let Some(stack) = stack.upgrade() else { return };
+            if changes.get() != change {
+                return;
+            }
+            let shown = stack.visible_child();
+            let mut child = stack.first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                if shown.as_ref() != Some(&widget) {
+                    stack.remove(&widget);
+                }
+            }
+        };
+        if fade {
+            glib::timeout_add_local_once(FADE + Duration::from_millis(100), clear);
+        } else {
+            clear();
+        }
+        if !self.window.is_visible() {
+            self.window.present();
+        }
+    }
+
+    fn close(mut self) {
+        for signal in self.signals.drain(..) {
+            self.monitor.disconnect(signal);
+        }
+        self.window.destroy();
+    }
+}
+
+/// A picture that could not be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub path: PathBuf,
+    pub why: Unusable,
+}
+
+/// For which screens, and from what on each output.
+type Published = (bool, bool, Vec<Shown>);
+/// An output, and the picture on it with the file as it was.
+type Shown = (String, Option<(Key, Option<Stamp>)>);
+
+pub struct Desktop {
+    input: relm4::Sender<Msg>,
+    jobs: mpsc::Sender<Job>,
+    surfaces: Vec<Surface>,
+    drawn: HashMap<Key, Rendered>,
+    /// What could not be drawn, and the file as it was then.
+    failed: HashMap<Key, (Unusable, Option<Stamp>)>,
+    pending: HashSet<Key>,
+    checking: bool,
+    animate: bool,
+    publish: bool,
+    use_on_lock: bool,
+    use_on_login: bool,
+    /// What the copies were last made from.
+    published: Option<Published>,
+    /// Monitors whose name is waited for.
+    unnamed: Vec<gdk::Monitor>,
+    /// The files already complained about.
+    said: HashSet<(PathBuf, Option<Stamp>)>,
+}
+
+fn pixels(monitor: &gdk::Monitor) -> (u32, u32) {
+    let geometry = monitor.geometry();
+    let side = |logical: i32| (f64::from(logical) * monitor.scale()).round().max(1.0) as u32;
+    (side(geometry.width()), side(geometry.height()))
+}
+
+fn key(choice: Choice, size: (u32, u32)) -> Key {
+    let plain = choice.picture.is_none();
+    Key {
+        // For a color alone neither matters.
+        size: if plain { (1, 1) } else { size },
+        fit: if plain {
+            Default::default()
+        } else {
+            choice.fit
+        },
+        color: choice.color,
+        path: choice.picture,
+    }
+}
+
+impl Desktop {
+    pub fn new(input: &relm4::Sender<Msg>) -> Self {
+        let done = input.clone();
+        let jobs = worker::start(move |result| {
+            done.send(Msg::Wallpaper(Box::new(WallpaperMsg::Done(result))))
+                .is_ok()
+        });
+        Self {
+            input: input.clone(),
+            jobs,
+            surfaces: Vec::new(),
+            drawn: HashMap::new(),
+            failed: HashMap::new(),
+            pending: HashSet::new(),
+            checking: false,
+            animate: true,
+            publish: false,
+            use_on_lock: false,
+            use_on_login: false,
+            published: None,
+            unnamed: Vec::new(),
+            said: HashSet::new(),
+        }
+    }
+
+    /// Makes the surfaces and what they show match `wanted`.
+    pub fn sync(&mut self, wanted: &Wanted) {
+        self.animate = wanted.animate;
+        self.publish = wanted.publish;
+        self.use_on_lock = wanted.config.enabled && wanted.config.use_on_lock;
+        self.use_on_login = wanted.config.enabled && wanted.config.use_on_login;
+        let mut monitors: Vec<gdk::Monitor> = match gdk::Display::default() {
+            Some(display) if wanted.config.enabled => display
+                .monitors()
+                .iter::<gdk::Monitor>()
+                .filter_map(Result::ok)
+                .collect(),
+            _ => Vec::new(),
+        };
+        // An output's own settings go by its name, which comes a moment later.
+        let waiting = !monitors.iter().all(|m| m.connector().is_some());
+        self.unnamed.retain(|monitor| monitors.contains(monitor));
+        for monitor in &monitors {
+            if monitor.connector().is_none() && !self.unnamed.contains(monitor) {
+                let input = self.input.clone();
+                monitor.connect_connector_notify(move |_| {
+                    let _ = input.send(Msg::Wallpaper(Box::new(WallpaperMsg::Sync)));
+                });
+                self.unnamed.push(monitor.clone());
+            }
+        }
+        monitors.retain(|monitor| monitor.connector().is_some());
+        // With nothing to show yet, the copies are not to be taken away.
+        self.publish &= !(waiting && monitors.is_empty());
+        let mut kept = Vec::new();
+        for surface in self.surfaces.drain(..) {
+            if monitors.contains(&surface.monitor) {
+                kept.push(surface);
+            } else {
+                surface.close();
+            }
+        }
+        self.surfaces = kept;
+        for monitor in monitors {
+            let connector = monitor.connector();
+            let choice = wanted.config.choice(
+                connector.as_deref(),
+                wanted.dark,
+                wanted.dirs,
+                wanted.packaged.as_deref(),
+            );
+            let key = key(choice, pixels(&monitor));
+            match self.surfaces.iter_mut().find(|s| s.monitor == monitor) {
+                Some(surface) => surface.wanted = key,
+                None => {
+                    let surface = Surface::new(&monitor, key, &self.input);
+                    self.surfaces.push(surface);
+                }
+            }
+        }
+        self.update();
+    }
+
+    /// Draws what is missing and shows what is there.
+    fn update(&mut self) {
+        let wanted: HashSet<&Key> = self.surfaces.iter().map(|s| &s.wanted).collect();
+        self.drawn.retain(|key, _| wanted.contains(key));
+        self.failed.retain(|key, _| wanted.contains(key));
+        let missing: Vec<Key> = wanted
+            .into_iter()
+            .filter(|key| {
+                !self.drawn.contains_key(key)
+                    && !self.failed.contains_key(key)
+                    && !self.pending.contains(key)
+            })
+            .cloned()
+            .collect();
+        for key in missing {
+            self.pending.insert(key.clone());
+            // The thread lives as long as this end of the channel.
+            let _ = self.jobs.send(Job::Render(key));
+        }
+        for surface in &mut self.surfaces {
+            // A file that cannot be shown leaves the color.
+            let target = if self.failed.contains_key(&surface.wanted) {
+                Key {
+                    path: None,
+                    size: (1, 1),
+                    fit: Default::default(),
+                    color: surface.wanted.color,
+                }
+            } else {
+                surface.wanted.clone()
+            };
+            if surface.shown.as_ref() == Some(&target) && !surface.stale {
+                continue;
+            }
+            let texture = match (&target.path, self.drawn.get(&target)) {
+                (_, Some(drawn)) => drawn.texture.clone(),
+                (None, None) => Canvas::plain(1, 1, target.color).texture(),
+                (Some(_), None) => continue,
+            };
+            surface.show(target, &texture, self.animate);
+        }
+        self.publish_copies();
+    }
+
+    /// What came back from the thread. A failure that has not been told of yet
+    /// is returned.
+    pub fn done(&mut self, done: Done) -> Option<Failure> {
+        match done {
+            Done::Rendered(key, result) => {
+                self.pending.remove(&key);
+                let failure = match *result {
+                    Ok(rendered) => {
+                        if let Some(path) = &key.path {
+                            self.said.retain(|(said, _)| said != path);
+                        }
+                        // A file rewritten under the same name is drawn again.
+                        for surface in &mut self.surfaces {
+                            if surface.shown.as_ref() == Some(&key) {
+                                surface.stale = true;
+                            }
+                        }
+                        self.published = None;
+                        self.drawn.insert(key, rendered);
+                        None
+                    }
+                    Err((why, stamp)) => {
+                        let path = key.path.clone();
+                        self.published = None;
+                        self.failed.insert(key, (why.clone(), stamp));
+                        path.filter(|path| self.said.insert((path.clone(), stamp)))
+                            .map(|path| Failure { path, why })
+                    }
+                };
+                self.update();
+                failure
+            }
+            Done::Changed(paths) => {
+                self.checking = false;
+                if !paths.is_empty() {
+                    let kept =
+                        |key: &Key| key.path.as_ref().is_none_or(|path| !paths.contains(path));
+                    // The old picture stays up until the new one is drawn.
+                    self.drawn.retain(|key, _| kept(key));
+                    self.failed.retain(|key, _| kept(key));
+                    self.update();
+                }
+                None
+            }
+        }
+    }
+
+    /// Looks whether a file in use has changed, gone or come back.
+    pub fn check(&mut self) {
+        if self.checking {
+            return;
+        }
+        let drawn = self
+            .drawn
+            .iter()
+            .map(|(key, drawn)| (&key.path, drawn.stamp));
+        let failed = self
+            .failed
+            .iter()
+            .map(|(key, (_, stamp))| (&key.path, *stamp));
+        let files: HashSet<(PathBuf, Option<Stamp>)> = drawn
+            .chain(failed)
+            .filter_map(|(path, stamp)| Some((path.clone()?, stamp)))
+            .collect();
+        if !files.is_empty() {
+            self.checking = self
+                .jobs
+                .send(Job::Check(files.into_iter().collect()))
+                .is_ok();
+        }
+    }
+
+    /// Why `connector`'s picture is not on screen.
+    pub fn problem(&self, connector: &str) -> Option<String> {
+        let surface = self
+            .surfaces
+            .iter()
+            .find(|s| s.monitor.connector().as_deref() == Some(connector))?;
+        let (why, _) = self.failed.get(&surface.wanted)?;
+        Some(why.to_string())
+    }
+
+    /// Leaves the lock and login screens their copies, once every output has
+    /// what it is to show.
+    fn publish_copies(&mut self) {
+        let settled = self
+            .surfaces
+            .iter()
+            .all(|s| self.drawn.contains_key(&s.wanted) || self.failed.contains_key(&s.wanted));
+        if !self.publish || !settled {
+            return;
+        }
+        let outputs: Vec<Shown> = self
+            .surfaces
+            .iter()
+            .filter_map(|s| {
+                let connector = s.monitor.connector()?.to_string();
+                // Only a picture is copied: a color or a failure leaves the
+                // screens as they are without one.
+                let drawn = self
+                    .drawn
+                    .get(&s.wanted)
+                    .filter(|_| s.wanted.path.is_some());
+                Some((connector, drawn.map(|d| (s.wanted.clone(), d.stamp))))
+            })
+            .collect();
+        let shown = (self.use_on_lock, self.use_on_login, outputs);
+        if self.published.as_ref() == Some(&shown) {
+            return;
+        }
+        let soft = |entry: &Option<(Key, Option<Stamp>)>| -> Option<Canvas> {
+            let (key, _) = entry.as_ref()?;
+            Some(self.drawn.get(key)?.soft.clone())
+        };
+        let outputs = &shown.2;
+        let first = outputs.first().and_then(|(_, entry)| soft(entry));
+        let lock_dir = backdrop::lock_directory(
+            std::env::var_os("XDG_CACHE_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        );
+        let lock = lock_dir.map(|dir| {
+            let mut files: Vec<(String, Option<Canvas>)> = outputs
+                .iter()
+                .filter_map(|(connector, entry)| {
+                    let canvas = soft(entry).filter(|_| self.use_on_lock);
+                    Some((backdrop::lock_file(connector)?, canvas))
+                })
+                .collect();
+            let all = first.clone().filter(|_| self.use_on_lock);
+            files.push((backdrop::LOCK_FILE.into(), all));
+            (dir, files)
+        });
+        let user = glib::user_name();
+        let login = user
+            .to_str()
+            .and_then(backdrop::login_directory)
+            .map(|dir| (dir, first.filter(|_| self.use_on_login)));
+        let _ = self.jobs.send(Job::Publish(Copies { lock, login }));
+        self.published = Some(shown);
+    }
+}

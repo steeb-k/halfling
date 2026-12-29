@@ -329,6 +329,7 @@ pub fn run() -> ExitCode {
         if listed { accounts } else { Vec::new() },
         &sessions,
         time_format(&config),
+        config.wallpaper.enabled && config.wallpaper.use_on_login,
         {
             let sender = sender.clone();
             move |input| {

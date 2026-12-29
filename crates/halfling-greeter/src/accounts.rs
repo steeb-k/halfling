@@ -129,6 +129,26 @@ fn entries() -> Vec<Entry> {
     entries
 }
 
+/// The number of the account called `name`, which its files belong to.
+pub fn uid_of(name: &str) -> Option<u32> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut buffer = vec![0; 16 * 1024];
+    // SAFETY: an all-zero passwd is valid to be written over.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found = std::ptr::null_mut();
+    // SAFETY: every pointer is valid for the length given.
+    let failed = unsafe {
+        libc::getpwnam_r(
+            name.as_ptr(),
+            &mut entry,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut found,
+        )
+    };
+    (failed == 0 && !found.is_null()).then_some(entry.pw_uid)
+}
+
 /// The accounts of this machine.
 pub fn read() -> Vec<Account> {
     let defs = std::fs::read_to_string("/etc/login.defs").unwrap_or_default();

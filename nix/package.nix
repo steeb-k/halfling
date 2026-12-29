@@ -105,6 +105,12 @@ rustPlatform.buildRustPackage {
     substituteInPlace $out/lib/systemd/system/halfling-greeter-recover.service \
       --replace-fail @libexecdir@ $out/libexec
 
+    # The wallpaper shown until one is chosen, listed as GNOME's are.
+    install -Dm644 -t $out/share/backgrounds/halfling data/wallpapers/*.svg
+    install -Dm644 -t $out/share/gnome-background-properties data/wallpapers/halfling.xml
+    substituteInPlace $out/share/gnome-background-properties/halfling.xml \
+      --replace-fail @datadir@ $out/share
+
     # What launchers list as "Settings".
     install -Dm644 data/dev.halfling.Settings.desktop \
       $out/share/applications/dev.halfling.Settings.desktop

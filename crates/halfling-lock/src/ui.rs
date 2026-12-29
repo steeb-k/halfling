@@ -15,6 +15,8 @@ use gtk::{gdk, glib};
 
 use halfling_auth::secret::Secret;
 use halfling_lockinfo::user::User;
+use halfling_screen::backdrop::{self, Backdrop};
+use halfling_screen::picture::Canvas;
 use halfling_screen::power::{Confirmable, PowerMenu};
 use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, speaks_up, take_secret};
 
@@ -148,6 +150,8 @@ impl Screen {
 
 pub struct Ui {
     user: User,
+    /// Where the shell leaves the wallpaper's copies; `None` if not wanted.
+    wallpapers: Option<PathBuf>,
     send: Box<dyn Fn(Input)>,
     screens: RefCell<Vec<Rc<Screen>>>,
     view: RefCell<View>,
@@ -164,9 +168,14 @@ fn picture(user: &User) -> Option<gdk::Texture> {
 }
 
 impl Ui {
-    pub fn new(user: User, send: impl Fn(Input) + 'static) -> Rc<Self> {
+    pub fn new(
+        user: User,
+        wallpapers: Option<PathBuf>,
+        send: impl Fn(Input) + 'static,
+    ) -> Rc<Self> {
         Rc::new(Self {
             user,
+            wallpapers,
             send: Box::new(send),
             screens: RefCell::default(),
             view: RefCell::default(),
@@ -175,8 +184,17 @@ impl Ui {
         })
     }
 
+    /// The copy of the wallpaper for this output, or for all.
+    fn wallpaper(&self, connector: Option<&str>) -> Option<Canvas> {
+        let dir = self.wallpapers.as_ref()?;
+        connector
+            .and_then(backdrop::lock_file)
+            .and_then(|name| backdrop::read(&dir.join(name), None))
+            .or_else(|| backdrop::read(&dir.join(backdrop::LOCK_FILE), None))
+    }
+
     /// A window for one output, not yet realized.
-    pub fn window(self: &Rc<Self>) -> gtk::Window {
+    pub fn window(self: &Rc<Self>, connector: Option<&str>) -> gtk::Window {
         let window = gtk::Window::new();
         window.add_css_class("halfling-lock");
         window.set_title(Some("Screen locked"));
@@ -270,7 +288,15 @@ impl Ui {
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
         overlay.add_overlay(&question);
-        window.set_child(Some(&overlay));
+        // Small, and read without a decoder: the lock does not wait for it.
+        match self.wallpaper(connector) {
+            Some(canvas) => {
+                let backdrop = Backdrop::new();
+                backdrop.show(Some(&canvas));
+                window.set_child(Some(&backdrop.behind(&overlay)));
+            }
+            None => window.set_child(Some(&overlay)),
+        }
 
         let screen = Rc::new(Screen {
             window: window.clone(),

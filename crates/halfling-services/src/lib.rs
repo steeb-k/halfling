@@ -20,6 +20,7 @@ mod pending;
 pub mod power_profile;
 pub mod step;
 mod store;
+pub mod wallpaper;
 
 use std::fmt;
 use std::path::Path;

@@ -1,9 +1,14 @@
 //! What the lock screen and the login screen draw alike: the clock, the user,
 //! the password entry, the fingerprint and face indicators, and their styles.
+//!
+//! The reading and placing of pictures is here too, as the shell and the
+//! settings application draw the same wallpaper.
 
+pub mod backdrop;
 mod confirm;
 mod entry;
 mod indicator;
+pub mod picture;
 pub mod power;
 mod widgets;
 

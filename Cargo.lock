@@ -925,6 +925,7 @@ dependencies = [
  "halfling-auth",
  "halfling-config",
  "libadwaita",
+ "libc",
  "log",
 ]
 
@@ -939,6 +940,7 @@ dependencies = [
  "halfling-ipc",
  "log",
  "pulseaudio",
+ "quick-xml",
  "rustix",
  "serde",
  "serde_json",
@@ -958,6 +960,7 @@ dependencies = [
  "halfling-ipc",
  "halfling-lockinfo",
  "halfling-niri",
+ "halfling-screen",
  "libadwaita",
  "relm4",
  "serde_json",

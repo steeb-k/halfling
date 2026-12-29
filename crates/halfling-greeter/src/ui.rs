@@ -10,9 +10,10 @@ use gtk::{gdk, glib};
 
 use halfling_auth::greeter::Factor;
 use halfling_auth::secret::Secret;
-use halfling_greeter::accounts::{Account, usable_name};
+use halfling_greeter::accounts::{Account, uid_of, usable_name};
 use halfling_greeter::machine::View;
 use halfling_greeter::sessions::Session;
+use halfling_screen::backdrop::{self, Backdrop};
 use halfling_screen::power::{Confirmable, PowerMenu};
 use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, take_secret};
 
@@ -93,6 +94,8 @@ pub struct Ui {
     accounts: Vec<Account>,
     time_format: &'static str,
     window: gtk::Window,
+    /// `None` when wallpapers are not wanted here.
+    backdrop: Option<Backdrop>,
     clock: Clock,
     pages: gtk::Stack,
     avatar: adw::Avatar,
@@ -167,6 +170,7 @@ impl Ui {
         accounts: Vec<Account>,
         sessions: &[Session],
         time_format: &'static str,
+        wallpapers: bool,
         send: impl Fn(Input) + 'static,
     ) -> Rc<Self> {
         let window = gtk::Window::new();
@@ -292,13 +296,19 @@ impl Ui {
         page.set_child(Some(&middle));
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
-        window.set_child(Some(&overlay));
+        // The listed user's wallpaper goes behind everything.
+        let backdrop = wallpapers.then(Backdrop::new);
+        match &backdrop {
+            Some(backdrop) => window.set_child(Some(&backdrop.behind(&overlay))),
+            None => window.set_child(Some(&overlay)),
+        }
 
         let ui = Rc::new(Self {
             send: Box::new(send),
             accounts,
             time_format,
             window,
+            backdrop,
             clock,
             pages,
             avatar,
@@ -555,7 +565,24 @@ impl Ui {
             .unwrap_or_else(|| Account::named(name))
     }
 
+    /// The copy the user's shell left, if there is one. Only for an account
+    /// that is listed: for a typed name it would tell that the name exists.
+    fn show_wallpaper(&self, name: &str) {
+        let Some(backdrop) = &self.backdrop else {
+            return;
+        };
+        let listed = self.accounts.iter().any(|account| account.name == name);
+        let canvas = listed
+            .then(|| {
+                let path = backdrop::login_directory(name)?.join(backdrop::LOGIN_FILE);
+                backdrop::read(&path, Some(uid_of(name)?))
+            })
+            .flatten();
+        backdrop.show(canvas.as_ref());
+    }
+
     pub fn set_user(&self, account: &Account) {
+        self.show_wallpaper(&account.name);
         self.name.set_text(&account.real_name);
         self.avatar.set_text(Some(&account.real_name));
         self.avatar.set_custom_image(picture(account).as_ref());

@@ -34,9 +34,18 @@ pub type Files = BTreeMap<&'static str, String>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderError(pub String);
 
+/// The layer surface the shell draws the wallpaper on.
+const WALLPAPER: &str = "halfling-wallpaper";
+
 /// Every generated file, the entry included. `screenshot_path` is niri's
-/// setting of that name, from `[capture]`; `None` leaves niri's own.
-pub fn render(niri: &Niri, screenshot_path: Option<&str>) -> Result<Files, RenderError> {
+/// setting of that name, from `[capture]`; `None` leaves niri's own. With
+/// `backdrop` the wallpaper stays put behind the workspaces, in the overview
+/// too.
+pub fn render(
+    niri: &Niri,
+    screenshot_path: Option<&str>,
+    backdrop: bool,
+) -> Result<Files, RenderError> {
     Ok(Files::from([
         (ENTRY, entry(Some(USER))),
         ("halfling/input.kdl", input(niri)),
@@ -44,6 +53,7 @@ pub fn render(niri: &Niri, screenshot_path: Option<&str>) -> Result<Files, Rende
         ("halfling/binds.kdl", binds(niri)?),
         ("halfling/misc.kdl", misc(niri, screenshot_path)),
         ("halfling/outputs.kdl", outputs(niri)),
+        ("halfling/wallpaper.kdl", wallpaper(niri, backdrop)),
     ]))
 }
 
@@ -55,7 +65,7 @@ pub fn render(niri: &Niri, screenshot_path: Option<&str>) -> Result<Files, Rende
 /// names a monitor, so halfling's come after the user's.
 pub(crate) fn entry(user: Option<&str>) -> String {
     let mut text = format!("{MARKER}\n\n");
-    for name in ["input", "layout", "binds", "misc"] {
+    for name in ["input", "layout", "binds", "misc", "wallpaper"] {
         let _ = writeln!(text, "include \"halfling/{name}.kdl\"");
     }
     if let Some(user) = user {
@@ -297,6 +307,34 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
     text
 }
 
+/// niri draws a backdrop surface behind the workspaces, whose own color would
+/// hide it, so that color is made clear and moved to the backdrop for the
+/// moment before the shell draws.
+fn wallpaper(niri: &Niri, backdrop: bool) -> String {
+    let mut text = HEADER.to_owned();
+    if !backdrop {
+        return text;
+    }
+    let matched = format!("match namespace=\"^{WALLPAPER}$\"");
+    text.push_str(&block(
+        "layer-rule",
+        &[matched, "place-within-backdrop true".into()],
+    ));
+    text.push_str(&block(
+        "layout",
+        &["background-color \"transparent\"".into()],
+    ));
+    text.push_str(&block(
+        "overview",
+        &[
+            format!("backdrop-color {}", quote(&niri.layout.background_color)),
+            // Without a workspace color there is nothing for a shadow to lift.
+            block("workspace-shadow", &["off".into()]),
+        ],
+    ));
+    text
+}
+
 fn outputs(niri: &Niri) -> String {
     let mut text = HEADER.to_owned();
     for (name, output) in &niri.outputs {
@@ -360,7 +398,7 @@ pub(crate) mod tests {
         );
         niri.outputs.insert(NASTY.into(), Output::default());
 
-        let files = render(&niri, None).unwrap();
+        let files = render(&niri, None, false).unwrap();
         let document = parse(&files["halfling/binds.kdl"]);
         let node = document.nodes[0].children().next().unwrap();
         assert_eq!(&**node.node_name, "Mod+\"{");
@@ -380,7 +418,7 @@ pub(crate) mod tests {
 
     #[test]
     fn every_file_parses_and_the_entry_includes_every_other() {
-        let files = render(&Niri::default(), None).unwrap();
+        let files = render(&Niri::default(), None, false).unwrap();
         let entry = &files[ENTRY];
         assert!(entry.starts_with(MARKER));
         for (name, text) in &files {
@@ -403,7 +441,7 @@ pub(crate) mod tests {
 
     #[test]
     fn default_binds_are_written() {
-        let text = &render(&Niri::default(), None).unwrap()["halfling/binds.kdl"];
+        let text = &render(&Niri::default(), None, false).unwrap()["halfling/binds.kdl"];
         for line in [
             "Mod+1 { focus-workspace 1; }",
             "Mod+B hotkey-overlay-title=\"Toggle Bar\" { spawn \"halflingctl\" \"bar\" \"toggle\"; }",
@@ -425,17 +463,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_wallpaper_goes_behind_the_workspaces_when_asked() {
+        let niri = Niri::default();
+        let off = render(&niri, None, false).unwrap();
+        assert!(!off["halfling/wallpaper.kdl"].contains("layer-rule"));
+        let on = render(&niri, None, true).unwrap();
+        let text = &on["halfling/wallpaper.kdl"];
+        parse(text);
+        for line in [
+            "match namespace=\"^halfling-wallpaper$\"",
+            "place-within-backdrop true",
+            "background-color \"transparent\"",
+            "backdrop-color \"#1b1a22\"",
+        ] {
+            assert!(text.contains(line), "missing {line}\n{text}");
+        }
+        // After layout.kdl, whose color it replaces, and before user.kdl.
+        let entry = &on[ENTRY];
+        let at = |needle: &str| entry.find(needle).unwrap();
+        assert!(at("halfling/layout.kdl") < at("halfling/wallpaper.kdl"));
+        assert!(at("halfling/wallpaper.kdl") < at("\"user.kdl\""));
+    }
+
+    #[test]
     fn niris_own_screenshot_binds_are_replaced() {
-        let text = &render(&Niri::default(), None).unwrap()["halfling/binds.kdl"];
+        let text = &render(&Niri::default(), None, false).unwrap()["halfling/binds.kdl"];
         assert!(!text.contains("screenshot"), "{text}");
     }
 
     #[test]
     fn the_screenshot_path_is_quoted_or_left_to_niri() {
-        let files = render(&Niri::default(), Some("/a \"b\"/%Y.png")).unwrap();
+        let files = render(&Niri::default(), Some("/a \"b\"/%Y.png"), false).unwrap();
         let line = r#"screenshot-path "/a \"b\"/%Y.png""#;
         assert!(files["halfling/misc.kdl"].contains(line));
-        let files = render(&Niri::default(), None).unwrap();
+        let files = render(&Niri::default(), None, false).unwrap();
         assert!(!files["halfling/misc.kdl"].contains("screenshot-path"));
     }
 
@@ -443,10 +504,10 @@ pub(crate) mod tests {
     fn disabled_binds_are_left_out_and_actionless_ones_refused() {
         let mut niri = Niri::default();
         niri.binds.get_mut("Mod+T").unwrap().disabled = true;
-        assert!(!render(&niri, None).unwrap()["halfling/binds.kdl"].contains("Mod+T "));
+        assert!(!render(&niri, None, false).unwrap()["halfling/binds.kdl"].contains("Mod+T "));
 
         niri.binds.insert("Mod+Y".into(), Bind::default());
-        assert!(render(&niri, None).unwrap_err().0.contains("Mod+Y"));
+        assert!(render(&niri, None, false).unwrap_err().0.contains("Mod+Y"));
     }
 
     /// Everything the schema can express, to be checked by niri.

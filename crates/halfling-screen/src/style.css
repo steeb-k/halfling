@@ -21,3 +21,12 @@
 .halfling-confirm {
     padding: 12px;
 }
+
+/* Over the wallpaper behind the lock and login screens. */
+.halfling-dim {
+    background-color: rgb(255 255 255 / 55%);
+}
+
+.halfling-dim.dark-style {
+    background-color: rgb(0 0 0 / 55%);
+}

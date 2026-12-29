@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>halfling</name>
+    <filename>@datadir@/backgrounds/halfling/halfling.svg</filename>
+    <filename-dark>@datadir@/backgrounds/halfling/halfling-dark.svg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#222226</pcolor>
+  </wallpaper>
+</wallpapers>

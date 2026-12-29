@@ -9,6 +9,7 @@ pub mod displays;
 pub mod idle;
 pub mod launcher;
 pub mod notifications;
+pub mod wallpaper;
 
 use adw::prelude::*;
 

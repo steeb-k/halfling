@@ -42,9 +42,10 @@ type Listener = Rc<dyn Fn(&str)>;
 pub enum Slot {
     Screenshot,
     Recording,
+    Wallpaper,
 }
 
-const SLOTS: [Slot; 2] = [Slot::Screenshot, Slot::Recording];
+const SLOTS: [Slot; 3] = [Slot::Screenshot, Slot::Recording, Slot::Wallpaper];
 
 #[derive(Default)]
 struct Held {
@@ -54,7 +55,7 @@ struct Held {
 
 #[derive(Default)]
 pub(super) struct Own {
-    held: [Held; 2],
+    held: [Held; 3],
     /// The screenshot files halfling has asked niri for.
     niris: RefCell<Vec<PathBuf>>,
 }

@@ -129,7 +129,7 @@ const GAPS: &str = "[niri.layout]\ngaps = 16";
 fn first_run_creates_the_tree() {
     let dir = Dir::new("first");
     let report = dir.generate("");
-    assert_eq!(changed(&report).len(), 7, "{report:?}");
+    assert_eq!(changed(&report).len(), 8, "{report:?}");
     assert!(dir.read(ENTRY).starts_with(MARKER));
     assert_eq!(dir.read(USER), USER_TEMPLATE);
     assert!(dir.read("halfling/binds.kdl").contains("Mod+T "));
@@ -556,7 +556,7 @@ fn a_rejected_layer_keeps_the_existing_files() {
     // But with nothing there yet, what did load is used.
     let dir = Dir::new("kept-first");
     let report = dir.generate("[niri.layout]\ngaps = \"wide\"");
-    assert_eq!(changed(&report).len(), 7);
+    assert_eq!(changed(&report).len(), 8);
 }
 
 #[test]
@@ -566,7 +566,7 @@ fn dry_run_writes_nothing() {
         dry_run: true,
         ..Request::default()
     };
-    assert_eq!(changed(&dir.run("", dry, &accept)).len(), 7);
+    assert_eq!(changed(&dir.run("", dry, &accept)).len(), 8);
     assert!(!dir.niri().exists());
 
     dir.write(ENTRY, "// mine\n");

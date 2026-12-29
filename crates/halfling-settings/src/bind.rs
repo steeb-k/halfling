@@ -398,7 +398,8 @@ mod tests {
             .chain(pages::clipboard::SETTINGS)
             .chain(pages::capture::SETTINGS)
             .chain(pages::idle::SETTINGS)
-            .chain(pages::idle::ATTEMPTS);
+            .chain(pages::idle::ATTEMPTS)
+            .chain(pages::wallpaper::SETTINGS);
         for setting in all {
             let samples: Vec<Scalar> = match setting.kind {
                 Kind::Switch { .. } => vec![Scalar::Bool(false), Scalar::Bool(true)],
@@ -419,6 +420,12 @@ mod tests {
                         || setting.key == ["capture", "video_directory"] =>
                 {
                     vec![Scalar::Text("/srv/shots".into())]
+                }
+                Kind::Text { .. } if setting.key == ["wallpaper", "color"] => {
+                    vec![Scalar::Text("#102030".into())]
+                }
+                Kind::Text { .. } if setting.key[0] == "wallpaper" => {
+                    vec![Scalar::Text("/srv/a.png".into())]
                 }
                 Kind::Text { .. } => vec![Scalar::Text("%H".into())],
             };

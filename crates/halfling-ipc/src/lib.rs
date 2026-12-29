@@ -16,12 +16,14 @@ pub mod clipboard;
 pub mod display;
 pub mod notification;
 pub mod state;
+pub mod wallpaper;
 
 use apps::{AppEntry, LauncherAction};
 use capture::{CaptureAction, CaptureMode, RecordAction, RecordMode};
 use clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry};
 use display::{ChangeEnd, OutputChange};
 use notification::{DndAction, Entry, NotificationAction};
+use wallpaper::{WallpaperAction, WallpaperStatus};
 
 /// Overrides the socket path, used by tests.
 pub const SOCKET_ENV: &str = "HALFLING_SOCKET";
@@ -69,6 +71,11 @@ pub fn server_patience(request: &Request) -> Duration {
             RecordAction::Stop | RecordAction::Toggle => Duration::from_secs(90),
             RecordAction::Status => Duration::from_secs(4),
         },
+        // A folder is read first.
+        Request::Wallpaper {
+            // Both read pictures before they answer.
+            action: WallpaperAction::Step { .. } | WallpaperAction::Set { .. },
+        } => Duration::from_secs(10),
         _ => Duration::from_secs(4),
     }
 }
@@ -140,6 +147,10 @@ pub enum Request {
     Capture {
         action: CaptureAction,
     },
+    /// The desktop background.
+    Wallpaper {
+        action: WallpaperAction,
+    },
     Quit,
 }
 
@@ -159,6 +170,7 @@ pub enum SettingsPage {
     #[default]
     Displays,
     Appearance,
+    Wallpaper,
     Bar,
     Notifications,
     Launcher,
@@ -169,9 +181,10 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Displays,
         Self::Appearance,
+        Self::Wallpaper,
         Self::Bar,
         Self::Notifications,
         Self::Launcher,
@@ -186,6 +199,7 @@ impl SettingsPage {
         match self {
             Self::Displays => "displays",
             Self::Appearance => "appearance",
+            Self::Wallpaper => "wallpaper",
             Self::Bar => "bar",
             Self::Notifications => "notifications",
             Self::Launcher => "launcher",
@@ -319,6 +333,12 @@ pub enum Response {
     ClipboardEntry(ClipboardContent),
     /// The screen recorder's state.
     Recording(capture::Recording),
+    /// What the desktop background is.
+    Wallpaper(WallpaperStatus),
+    /// The picture that was just chosen.
+    WallpaperSet {
+        path: String,
+    },
     /// A capture was taken; the file, unless it was not kept.
     Captured {
         path: Option<String>,

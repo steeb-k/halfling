@@ -28,6 +28,12 @@ let
   haveGaze = options.security.pam.services.type.getSubOptions [ ] ? gaze;
   gazeOn = name: haveGaze && config.security.pam.services.${name}.gaze.enable;
 
+  # Where each person's shell leaves the login screen its copy of the wallpaper.
+  loginWallpapers = "/var/cache/halfling-wallpaper";
+  declaredPeople = lib.filter (user: user.enable && user.isNormalUser) (
+    lib.attrValues config.users.users
+  );
+
   greeterUser = config.services.greetd.settings.default_session.user;
   greeterGroup = config.users.users.${greeterUser}.group;
   # Fingerprint and face at the login screen.
@@ -175,6 +181,30 @@ in
       systemd.paths.halfling-greeter-recover.wantedBy = [ "paths.target" ];
       # NixOS gives a unit a PATH only when the module says something about it.
       systemd.services.halfling-greeter-recover.path = [ config.systemd.package ];
+
+      # A folder for each declared person, which only they can write to and only
+      # they and the login screen can read. The group is passed on to the copy.
+      # Nobody can make a folder for another, so nobody can plant a picture or a
+      # link where another's shell will write.
+      systemd.tmpfiles.settings."10-halfling-wallpaper" = {
+        ${loginWallpapers}.d = {
+          user = "root";
+          group = "root";
+          mode = "0755";
+        };
+      }
+      // lib.listToAttrs (
+        map (
+          user:
+          lib.nameValuePair "${loginWallpapers}/${user.name}" {
+            d = {
+              user = user.name;
+              group = greeterGroup;
+              mode = "2750";
+            };
+          }
+        ) declaredPeople
+      );
 
       systemd.tmpfiles.settings."10-halfling-greeter" = {
         # Who logged in last.
@@ -330,6 +360,13 @@ in
 
       # Where the color scheme is written for other programs to follow.
       programs.dconf.enable = lib.mkDefault true;
+
+      # So that the backgrounds other packages install are found, with their
+      # light and dark pairs.
+      environment.pathsToLink = [
+        "/share/backgrounds"
+        "/share/gnome-background-properties"
+      ];
 
       # "halfling" in display managers: generates niri's config, then starts niri.
       services.displayManager.sessionPackages = [ cfg.package ];

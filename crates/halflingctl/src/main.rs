@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use halfling_config::wallpaper::{Fit, parse_color};
 use halfling_config::{Loaded, Paths, edit};
 use halfling_ipc::state::{NetworkKind, Status};
 use halfling_ipc::{
@@ -20,6 +21,7 @@ use halfling_ipc::{
     },
     clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry},
     notification::{DndAction, Entry, NotificationAction, Urgency},
+    wallpaper::{WallpaperAction, WallpaperStatus, WallpaperStep},
 };
 
 /// Exit codes: 0 done, 1 failed, 2 usage (clap's own), then these.
@@ -83,6 +85,9 @@ enum Command {
     /// The applications the launcher lists.
     #[command(subcommand)]
     Apps(AppsCommand),
+    /// The desktop background.
+    #[command(subcommand)]
+    Wallpaper(WallpaperCommand),
     /// Take a screenshot or record the screen; without a mode, open the toolbar.
     Capture {
         #[command(subcommand)]
@@ -348,6 +353,110 @@ enum ClipboardCommand {
 }
 
 #[derive(Subcommand)]
+enum WallpaperCommand {
+    /// Show a picture, everywhere or on one output.
+    Set {
+        path: PathBuf,
+        /// A connector name, as `get` prints it.
+        #[arg(long)]
+        output: Option<String>,
+        /// fill, fit, stretch, center or tile.
+        #[arg(long, value_parser = fit_name)]
+        fit: Option<String>,
+        /// Only for the dark style.
+        #[arg(long)]
+        dark: bool,
+    },
+    /// No picture, only a color.
+    Color {
+        /// `#rgb` or `#rrggbb`.
+        #[arg(value_parser = color_name)]
+        color: String,
+    },
+    /// Print what each output shows.
+    Get,
+    /// The next picture in the folder of the one shown.
+    Next {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// The one before it.
+    Previous {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Any other one in that folder.
+    Random {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Open the wallpaper browser, or close it.
+    Browse,
+}
+
+fn fit_name(text: &str) -> Result<String, String> {
+    Fit::from_name(text)
+        .map(|fit| fit.name().to_owned())
+        .ok_or_else(|| Fit::ALL.map(Fit::name).join(", "))
+}
+
+fn color_name(text: &str) -> Result<String, String> {
+    parse_color(text)
+        .map(|_| text.to_owned())
+        .ok_or_else(|| "a color is #rgb or #rrggbb".into())
+}
+
+impl WallpaperCommand {
+    fn action(self) -> std::io::Result<WallpaperAction> {
+        let step = |step, output| WallpaperAction::Step { step, output };
+        Ok(match self {
+            Self::Set {
+                path,
+                output,
+                fit,
+                dark,
+            } => WallpaperAction::Set {
+                // The shell's working directory is not ours.
+                path: std::path::absolute(path)?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| std::io::Error::other("the path is not UTF-8"))?,
+                output,
+                fit,
+                dark,
+            },
+            Self::Color { color } => WallpaperAction::Color(color),
+            Self::Get => WallpaperAction::Get,
+            Self::Next { output } => step(WallpaperStep::Next, output),
+            Self::Previous { output } => step(WallpaperStep::Previous, output),
+            Self::Random { output } => step(WallpaperStep::Random, output),
+            Self::Browse => WallpaperAction::Browse,
+        })
+    }
+}
+
+/// `wallpaper get` for people: a line per output.
+fn wallpaper_lines(status: &WallpaperStatus) -> String {
+    if !status.enabled {
+        return "the wallpaper is off\n".into();
+    }
+    let mut text = String::new();
+    for shown in &status.outputs {
+        let picture = shown.path.as_deref().unwrap_or("no picture");
+        let problem = shown
+            .problem
+            .as_deref()
+            .map(|problem| format!(" (not shown: {problem})"))
+            .unwrap_or_default();
+        text += &format!(
+            "{}: {picture}, {}, {}{problem}\n",
+            shown.output, shown.fit, shown.color
+        );
+    }
+    text
+}
+
+#[derive(Subcommand)]
 enum AppsCommand {
     /// Print all of them, in the launcher's order.
     List,
@@ -379,6 +488,7 @@ enum PageName {
 enum SettingsName {
     Displays,
     Appearance,
+    Wallpaper,
     Bar,
     Notifications,
     Launcher,
@@ -393,6 +503,7 @@ impl From<SettingsName> for SettingsPage {
         match name {
             SettingsName::Displays => Self::Displays,
             SettingsName::Appearance => Self::Appearance,
+            SettingsName::Wallpaper => Self::Wallpaper,
             SettingsName::Bar => Self::Bar,
             SettingsName::Notifications => Self::Notifications,
             SettingsName::Launcher => Self::Launcher,
@@ -481,6 +592,13 @@ fn main() -> ExitCode {
                 Some(mode) => mode.action(),
                 None => CaptureAction::Toolbar,
             },
+        },
+        Command::Wallpaper(command) => match command.action() {
+            Ok(action) => Request::Wallpaper { action },
+            Err(error) => {
+                eprintln!("halflingctl: {error}");
+                return ExitCode::FAILURE;
+            }
         },
         Command::Apps(command) => Request::Apps {
             query: match command {
@@ -640,6 +758,8 @@ fn send(request: &Request, json: bool) -> ExitCode {
             }
             Response::Apps { apps } => print!("{}", applications(&apps)),
             Response::Recording(recording) => println!("{}", recording_line(&recording)),
+            Response::Wallpaper(status) => print!("{}", wallpaper_lines(&status)),
+            Response::WallpaperSet { path } => println!("{path}"),
             // Nothing to say when no file was kept.
             Response::Captured { path } => {
                 if let Some(path) = path {
@@ -966,6 +1086,57 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(usage.exit_code(), 2);
+    }
+
+    #[test]
+    fn wallpaper_commands_parse() {
+        let action = |line: &[&str]| {
+            let words = ["halflingctl", "wallpaper"].iter().chain(line);
+            match Cli::try_parse_from(words).map(|cli| cli.command) {
+                Ok(Command::Wallpaper(command)) => Some(command.action().unwrap()),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            action(&[
+                "set", "/a.png", "--output", "DP-1", "--fit", "tile", "--dark"
+            ]),
+            Some(WallpaperAction::Set {
+                path: "/a.png".into(),
+                output: Some("DP-1".into()),
+                fit: Some("tile".into()),
+                dark: true,
+            })
+        );
+        // A relative path is made absolute before it is sent.
+        let Some(WallpaperAction::Set { path, .. }) = action(&["set", "a.png"]) else {
+            panic!("set was not parsed");
+        };
+        assert!(path.starts_with('/') && path.ends_with("/a.png"), "{path}");
+        assert_eq!(
+            action(&["color", "#123"]),
+            Some(WallpaperAction::Color("#123".into()))
+        );
+        assert_eq!(action(&["get"]), Some(WallpaperAction::Get));
+        assert_eq!(action(&["browse"]), Some(WallpaperAction::Browse));
+        for (name, step) in [
+            ("next", WallpaperStep::Next),
+            ("previous", WallpaperStep::Previous),
+            ("random", WallpaperStep::Random),
+        ] {
+            assert_eq!(
+                action(&[name]),
+                Some(WallpaperAction::Step { step, output: None })
+            );
+        }
+        for bad in [
+            &["set"][..],
+            &["set", "/a", "--fit", "cover"],
+            &["color", "red"],
+            &["color"],
+        ] {
+            assert_eq!(action(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

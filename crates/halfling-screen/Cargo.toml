@@ -12,4 +12,5 @@ adw.workspace = true
 chrono.workspace = true
 glib.workspace = true
 gtk = { workspace = true, features = ["v4_18"] }
+libc.workspace = true
 log.workspace = true

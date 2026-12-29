@@ -14,7 +14,7 @@ use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::bind::Group;
 use crate::pages::{
-    about, appearance, bar, capture, clipboard, displays, idle, launcher, notifications,
+    about, appearance, bar, capture, clipboard, displays, idle, launcher, notifications, wallpaper,
 };
 use crate::store::Store;
 use crate::{APP_ID, shell};
@@ -46,6 +46,7 @@ fn title(page: SettingsPage) -> (&'static str, &'static str) {
     match page {
         SettingsPage::Displays => ("Displays", "video-display-symbolic"),
         SettingsPage::Appearance => ("Appearance", "preferences-desktop-appearance-symbolic"),
+        SettingsPage::Wallpaper => ("Wallpaper", "preferences-desktop-wallpaper-symbolic"),
         SettingsPage::Bar => ("Bar", "view-continuous-symbolic"),
         SettingsPage::Notifications => {
             ("Notifications", "preferences-system-notifications-symbolic")
@@ -72,6 +73,7 @@ pub struct Window {
     about: about::About,
     factors: idle::Factors,
     capture: capture::Page,
+    wallpaper: wallpaper::Page,
     page: SettingsPage,
     font: gtk::CssProvider,
     /// The window has been up: showing it again must ask niri to focus it.
@@ -111,6 +113,8 @@ impl SimpleComponent for Window {
         });
 
         let (appearance, mut groups) = appearance::build(&store, written.clone());
+        let wallpaper = wallpaper::build(&store, written.clone());
+        groups.push(wallpaper.group());
         let (bar, bar_groups) = bar::build(&store, written.clone());
         groups.extend(bar_groups);
         let (notifications, notification_groups) = notifications::build(&store, written.clone());
@@ -137,6 +141,7 @@ impl SimpleComponent for Window {
             let widget: gtk::Widget = match page {
                 SettingsPage::Displays => displays.widget().clone(),
                 SettingsPage::Appearance => appearance.clone().upcast(),
+                SettingsPage::Wallpaper => wallpaper.widget.clone().upcast(),
                 SettingsPage::Bar => bar.clone().upcast(),
                 SettingsPage::Notifications => notifications.clone().upcast(),
                 SettingsPage::Launcher => launcher.clone().upcast(),
@@ -251,6 +256,7 @@ impl SimpleComponent for Window {
             about,
             factors,
             capture,
+            wallpaper,
             page: SettingsPage::default(),
             font,
             shown: Cell::default(),
@@ -332,6 +338,7 @@ impl Window {
             SettingsPage::About => self.about.refresh(),
             SettingsPage::Idle => self.factors.refresh(),
             SettingsPage::Capture => self.capture.refresh(),
+            SettingsPage::Wallpaper => self.wallpaper.refresh(),
             SettingsPage::Appearance
             | SettingsPage::Bar
             | SettingsPage::Notifications
@@ -346,6 +353,7 @@ impl Window {
             group.refresh();
         }
         self.capture.refresh();
+        self.wallpaper.refresh();
         let loaded = self.store.loaded();
         match loaded.errors.first() {
             Some(error) => self

@@ -11,6 +11,7 @@ mod origin;
 mod paths;
 mod schema;
 pub mod strftime;
+pub mod wallpaper;
 
 pub use load::{ConfigError, Loaded, Warning, load, load_layers};
 pub use origin::{Origin, Origins};
@@ -20,6 +21,7 @@ pub use schema::{
     Idle, Launcher, Lock, Module, Notifications, Osd, PopupPosition, Position, Session,
     VideoFormat,
 };
+pub use wallpaper::Wallpaper;
 
 impl Config {
     /// The config as TOML, for `halflingctl config show`.

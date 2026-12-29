@@ -6,8 +6,10 @@ mod clipboard;
 mod displays;
 mod launcher;
 mod record;
+mod wallpaper;
 
 pub use record::RecordMsg;
+pub use wallpaper::WallpaperMsg;
 
 use std::cell::RefCell;
 use std::os::fd::OwnedFd;
@@ -25,6 +27,7 @@ use halfling_config::{
 };
 use halfling_ipc::clipboard::ClipboardAction;
 use halfling_ipc::display::Display;
+use halfling_ipc::wallpaper::WallpaperAction;
 use halfling_ipc::{
     BarAction, BrightnessAction, IdleAction, Page, ProfileAction, QuickSettingsAction, Request,
     Response, SettingsPage, VolumeAction,
@@ -110,6 +113,8 @@ pub enum Msg {
     Capture(CaptureMsg),
     /// Something happened around a screen recording.
     Record(Box<RecordMsg>),
+    /// Something happened around the wallpaper.
+    Wallpaper(Box<WallpaperMsg>),
     /// niri has taken a screenshot.
     Captured(Option<String>),
     /// The clipboard history changed.
@@ -192,6 +197,7 @@ pub struct Shell {
     picker: Picker,
     capture: capture::Capture,
     record: record::Recorder,
+    wallpaper: wallpaper::State,
     /// `None` until first read.
     apps: Option<Rc<Vec<App>>>,
     usage: Rc<RefCell<Usage>>,
@@ -203,7 +209,7 @@ pub struct Shell {
 }
 
 /// What niri's files depend on.
-type NiriInput = (NiriConfig, CaptureConfig, Option<Vec<u8>>);
+type NiriInput = (NiriConfig, CaptureConfig, bool, Option<Vec<u8>>);
 
 impl SimpleComponent for Shell {
     type Init = ();
@@ -286,6 +292,7 @@ impl SimpleComponent for Shell {
             picker: Picker::new(&input),
             capture: capture::Capture::new(&input),
             record: record::Recorder::new(&input),
+            wallpaper: wallpaper::State::new(&input),
             apps: None,
             usage,
             environment,
@@ -302,6 +309,8 @@ impl SimpleComponent for Shell {
         model.configure_idle();
         model.check_lock();
         model.apply_appearance();
+        wallpaper::watch_style(&input);
+        model.sync_wallpaper();
         model.panel.configure(&model.config);
         model.configure_notifications();
         model.configure_launcher();
@@ -407,7 +416,9 @@ impl SimpleComponent for Shell {
                 self.retry_revert();
                 let _ = self.reload(false);
             }
+            Msg::Wallpaper(message) => self.wallpaper_asked(*message),
             Msg::MonitorsChanged => {
+                self.sync_wallpaper();
                 self.sync_bars();
                 self.record_outputs_changed();
             }
@@ -430,6 +441,14 @@ impl SimpleComponent for Shell {
             }
             Msg::Ipc(Request::Capture { action }, _, reply) => {
                 self.capture_requested(action, reply);
+            }
+            Msg::Ipc(Request::Wallpaper { action }, _, reply)
+                if matches!(
+                    action,
+                    WallpaperAction::Set { .. } | WallpaperAction::Step { .. }
+                ) =>
+            {
+                self.wallpaper_later(action, reply);
             }
             Msg::Ipc(request, _, reply) => {
                 let reload = request == Request::Reload;
@@ -519,12 +538,11 @@ impl Shell {
                 action: ClipboardAction::Toggle,
             }
             | Request::Settings { .. }
-                if self.session_lock.is_locked() =>
-            {
-                Response::Error {
-                    message: LOCKED.into(),
-                }
-            }
+            | Request::Wallpaper {
+                action: WallpaperAction::Browse,
+            } if self.session_lock.is_locked() => Response::Error {
+                message: LOCKED.into(),
+            },
             Request::QuickSettings { action } => {
                 match action {
                     QuickSettingsAction::Toggle if self.panel.visible() => self.panel.hide(),
@@ -575,8 +593,10 @@ impl Shell {
                 self.picker.hide();
                 self.capture.toolbar.hide();
                 self.record_cancel();
+                self.close_wallpapers();
                 self.open_settings(page)
             }
+            Request::Wallpaper { action } => self.wallpaper_request(action),
             // Answered when the change is on screen, in `update`.
             Request::DisplayApply { .. } => Response::Error {
                 message: "a display change cannot be answered here".into(),
@@ -628,6 +648,7 @@ impl Shell {
         self.launcher.hide();
         self.picker.hide();
         self.capture.toolbar.hide();
+        self.close_wallpapers();
         // Before the lock is up: nothing of it, or behind it, is recorded.
         if action == SessionAction::Lock {
             self.record_stop(Reason::Locked);
@@ -655,12 +676,16 @@ impl Shell {
                 self.picker.hide();
                 self.capture_stop();
                 self.record_stop(Reason::Locked);
+                self.close_wallpapers();
                 let todo = self.session_lock.policy.locked();
                 self.idle_asked(todo);
             }
             self.sync_panels();
             self.notifications_changed();
+            // No fading behind the lock screen.
+            self.sync_wallpaper();
         }
+        self.wallpaper.desktop.check();
     }
 
     fn configure_idle(&mut self) {
@@ -828,6 +853,7 @@ impl Shell {
                 Panel::Notifications => self.center.hide(),
                 Panel::Launcher => self.launcher.hide(),
                 Panel::Clipboard => self.picker.hide(),
+                Panel::Wallpapers => self.close_wallpapers(),
                 Panel::Capture => {
                     self.capture.toolbar.hide();
                     if self.record.selecting() {
@@ -844,6 +870,7 @@ impl Shell {
             (self.center.visible(), Panel::Notifications),
             (self.launcher.visible(), Panel::Launcher),
             (self.picker.visible(), Panel::Clipboard),
+            (self.wallpaper.browser.visible(), Panel::Wallpapers),
             (
                 self.capture.toolbar.visible() || self.record.selecting(),
                 Panel::Capture,
@@ -1092,6 +1119,7 @@ impl Shell {
         let current = (
             loaded.config.niri.clone(),
             loaded.config.capture.clone(),
+            loaded.config.wallpaper.enabled && loaded.config.wallpaper.in_overview_backdrop,
             user,
         );
         if let Some(running) = &self.niri_running {
@@ -1232,6 +1260,9 @@ impl Shell {
             self.configure_clipboard();
             self.configure_idle();
             self.sync_tray();
+            if old.wallpaper != self.config.wallpaper {
+                self.sync_wallpaper();
+            }
             if old.bar != self.config.bar {
                 if old.bar.enabled != self.config.bar.enabled {
                     self.bar_override = None;

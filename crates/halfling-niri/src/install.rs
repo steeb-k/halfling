@@ -258,7 +258,9 @@ pub fn generate(
     };
     let screenshot_path = loaded.config.capture.niri_path(&Dirs::from_env());
     let screenshot_path = screenshot_path.as_deref();
-    let failed = match generator.run(niri, screenshot_path) {
+    let wallpaper = &loaded.config.wallpaper;
+    let backdrop = wallpaper.enabled && wallpaper.in_overview_backdrop;
+    let failed = match generator.run(niri, screenshot_path, backdrop) {
         Ok(done) => return done,
         Err(error) => error,
     };
@@ -268,7 +270,7 @@ pub fn generate(
         && entry_owner(dir) == Entry::Missing
         && *niri != Niri::default()
         && matches!(
-            generator.run(&Niri::default(), screenshot_path),
+            generator.run(&Niri::default(), screenshot_path, backdrop),
             Ok(Report {
                 outcome: Outcome::Installed { .. } | Outcome::UserError { .. },
                 ..
@@ -332,7 +334,7 @@ fn remove_stale_stages(dir: &Path) {
 
 /// Whether every file halfling generates is there.
 fn complete(dir: &Path) -> bool {
-    render::render(&Niri::default(), None)
+    render::render(&Niri::default(), None, false)
         .is_ok_and(|files| files.keys().all(|name| dir.join(name).exists()))
 }
 
@@ -344,8 +346,13 @@ struct Generator<'a> {
 
 impl Generator<'_> {
     /// Stages, validates and installs. An error means nothing was installed.
-    fn run(&self, niri: &Niri, screenshot_path: Option<&str>) -> Result<Report, String> {
-        let mut files = render::render(niri, screenshot_path).map_err(|error| error.0)?;
+    fn run(
+        &self,
+        niri: &Niri,
+        screenshot_path: Option<&str>,
+        backdrop: bool,
+    ) -> Result<Report, String> {
+        let mut files = render::render(niri, screenshot_path, backdrop).map_err(|error| error.0)?;
         let io = |error: io::Error| format!("{}: {error}", self.dir.display());
 
         // Beside the targets, so that installing is a rename.

@@ -20,6 +20,7 @@ use halfling_lockinfo::factors::{Availability, Cause};
 use halfling_lockinfo::marker::{Files, Marker, niri_instance};
 use halfling_lockinfo::user::{self, User};
 use halfling_lockinfo::{factors, logind, pam_service};
+use halfling_screen::backdrop;
 
 use crate::helper::Helper;
 use crate::machine::{Action, Event, Factor, Limits, Machine, Probe};
@@ -556,7 +557,15 @@ pub fn run() -> ExitCode {
     let config = halfling_config::load(&Paths::from_env()).config;
     halfling_screen::style(&config, "halfling-lock");
 
-    let ui = Ui::new(user.clone(), {
+    let wallpapers = (config.wallpaper.enabled && config.wallpaper.use_on_lock)
+        .then(|| {
+            backdrop::lock_directory(
+                std::env::var_os("XDG_CACHE_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            )
+        })
+        .flatten();
+    let ui = Ui::new(user.clone(), wallpapers, {
         let sender = sender.clone();
         move |input| sender.send(Msg::Input(input))
     });
@@ -606,7 +615,7 @@ pub fn run() -> ExitCode {
         let ui = ui.clone();
         let locker = Rc::downgrade(&locker);
         move |lock, monitor| {
-            let window = ui.window();
+            let window = ui.window(monitor.connector().as_deref());
             // The first thing to happen after the compositor was told.
             let locker = locker.clone();
             window.connect_unrealize(move |_| {
