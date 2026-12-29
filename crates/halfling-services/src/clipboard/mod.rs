@@ -169,4 +169,19 @@ impl Clipboard {
     pub fn clear(&self) {
         self.tell(Command::Clear);
     }
+
+    /// Puts a PNG on the clipboard.
+    pub fn put_png(&self, png: Vec<u8>) -> Result<(), Error> {
+        if !self.state().available {
+            return Err(Error::Unavailable("the clipboard cannot be reached"));
+        }
+        self.tell(Command::Put(png.into()));
+        Ok(())
+    }
+
+    /// The screenshot niri just took is not to stay on the clipboard: what was
+    /// there before is put back, as far as it was recorded.
+    pub fn undo_screenshot(&self) {
+        self.tell(Command::UndoScreenshot);
+    }
 }

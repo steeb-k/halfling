@@ -203,6 +203,13 @@ fn call(
                 );
                 return;
             };
+            if inner.own.is_niris(&request.notification) {
+                // halfling says it itself.
+                let id = inner.center.borrow_mut().unused_id();
+                invocation.return_value(Some(&(id,).to_variant()));
+                return;
+            }
+            inner.own.taken(request.replaces);
             let (id, signals) = inner.center.borrow_mut().notify(
                 request.notification,
                 request.replaces,

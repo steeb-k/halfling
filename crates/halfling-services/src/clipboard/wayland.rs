@@ -166,6 +166,15 @@ impl Link {
                     old.destroy();
                 }
             }
+            Action::Empty => {
+                match &self.device {
+                    Device::Ext(device) => device.set_selection(None),
+                    Device::Wlr(device) => device.set_selection(None),
+                }
+                if let Some((_, old)) = state.source.take() {
+                    old.destroy();
+                }
+            }
         }
     }
 }

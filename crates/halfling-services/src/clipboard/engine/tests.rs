@@ -566,3 +566,83 @@ fn what_cannot_be_written_does_not_keep_the_rest_from_disk() {
     assert_eq!(fs::read_dir(&clipboard).unwrap().count(), 4);
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// What the engine says to the compositor after `run`.
+fn said(test: &mut Test, command: Command) -> Vec<Action> {
+    test.engine.take_actions();
+    test.command(command);
+    test.engine.take_actions()
+}
+
+fn offered_text(test: &mut Test, actions: &[Action]) -> bool {
+    let [Action::Offer { serial, mimes }] = actions else {
+        return false;
+    };
+    test.engine
+        .selection(Some(mimes), |_, _| panic!("our own"), test.now);
+    *serial > 0 && mimes.iter().any(|mime| mime == TEXT)
+}
+
+#[test]
+fn an_unwanted_screenshot_gives_way_to_what_was_there() {
+    let mut test = Test::new(None, settings());
+    test.text("kept");
+    test.copy(&[(PNG, b"shot")]);
+    assert_eq!(test.engine.history.entries().len(), 2);
+    let actions = said(&mut test, Command::UndoScreenshot);
+    assert!(offered_text(&mut test, &actions), "{actions:?}");
+    assert_eq!(test.texts(), ["kept"]);
+    assert_eq!(test.engine.history.entries().len(), 1);
+}
+
+#[test]
+fn a_screenshot_announced_before_it_arrives_is_undone_on_arrival() {
+    let mut test = Test::new(None, settings());
+    test.text("kept");
+    assert!(said(&mut test, Command::UndoScreenshot).is_empty());
+    test.copy(&[(PNG, b"shot")]);
+    let actions = test.engine.take_actions();
+    assert!(offered_text(&mut test, &actions), "{actions:?}");
+    assert_eq!(test.engine.history.entries().len(), 1);
+    // Not for ever.
+    said(&mut test, Command::UndoScreenshot);
+    test.pass(Duration::from_secs(3));
+    test.copy(&[(PNG, b"wanted")]);
+    assert_eq!(test.engine.history.entries().len(), 2);
+}
+
+#[test]
+fn a_later_copy_is_not_undone_and_a_secret_is_not_brought_back() {
+    let mut test = Test::new(None, settings());
+    test.text("old");
+    test.copy(&[(PNG, b"shot")]);
+    test.text("newer");
+    assert!(said(&mut test, Command::UndoScreenshot).is_empty());
+    assert_eq!(test.engine.history.entries().len(), 3);
+
+    let mut test = Test::new(None, settings());
+    test.text("old");
+    test.copy(&[(TEXT, b"pw"), ("x-kde-passwordManagerHint", b"secret")]);
+    test.copy(&[(PNG, b"shot")]);
+    assert_eq!(said(&mut test, Command::UndoScreenshot), [Action::Empty]);
+    assert_eq!(test.texts(), ["old"]);
+}
+
+#[test]
+fn a_picture_given_by_the_shell_is_offered_even_with_the_history_off() {
+    for enabled in [true, false] {
+        let mut test = Test::new(
+            None,
+            Settings {
+                enabled,
+                ..settings()
+            },
+        );
+        let actions = said(&mut test, Command::Put(b"png".to_vec().into()));
+        assert!(
+            matches!(&actions[..], [Action::Offer { mimes, .. }] if mimes[0] == PNG),
+            "{actions:?}"
+        );
+        assert_eq!(test.engine.history.entries().len(), usize::from(enabled));
+    }
+}

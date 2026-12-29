@@ -243,6 +243,25 @@ impl Center {
         (id, self.settle(now))
     }
 
+    /// Whether `id` is there and came from `sender`.
+    pub fn from(&self, id: u32, sender: &str) -> bool {
+        self.position(id)
+            .is_some_and(|at| self.entries[at].sender == sender)
+    }
+
+    /// Takes a popup off the screen, keeping the notification in the list.
+    pub fn retire(&mut self, id: u32, now: Instant) -> Vec<Signal> {
+        if let Some(at) = self.position(id) {
+            self.entries[at].popup = Popup::None;
+        }
+        self.settle(now)
+    }
+
+    /// An id for a notification that is answered and not kept.
+    pub fn unused_id(&mut self) -> u32 {
+        self.free_id()
+    }
+
     /// The sender takes it back.
     pub fn close(&mut self, id: u32, now: Instant) -> Vec<Signal> {
         self.remove(id, Reason::Closed, now)

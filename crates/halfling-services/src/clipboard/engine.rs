@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rustix::event::PollFlags;
 
 use super::keeper::{Keeper, Kept};
-use super::model::{Entry, History, TEXT};
+use super::model::{Data, Entry, Format, History, TEXT};
 use super::offer::{self, Role, Skip, TEXT_NAMES, Want};
 use super::store::Disk;
 use super::transfer::{Incoming, Outgoing};
@@ -27,6 +27,12 @@ const SENDS: usize = 32;
 const BUDGET: usize = 256 * 1024 * 1024;
 /// How long after the files could not be written that is tried again.
 const SAVE_AGAIN: Duration = Duration::from_secs(60);
+/// niri offers a screenshot as this and nothing else.
+const PNG: &str = "image/png";
+/// How long ago a screenshot may have been offered and still be taken back,
+/// and how long one that is announced first is waited for.
+const SHOT_PAST: Duration = Duration::from_secs(10);
+const SHOT_COMING: Duration = Duration::from_secs(2);
 /// A type of our own on each offer, to know it by when it comes back.
 const MARKER: &str = "application/x-halfling-clipboard;offer=";
 
@@ -39,6 +45,11 @@ pub enum Command {
     Delete(u64),
     Pin(u64, bool),
     Clear,
+    /// Offer this PNG, and record it.
+    Put(Data),
+    /// The picture niri just copied was not wanted: forget it and offer what
+    /// was there before.
+    UndoScreenshot,
 }
 
 /// What the compositor is to be told.
@@ -48,6 +59,18 @@ pub enum Action {
     Offer { serial: u64, mimes: Vec<String> },
     /// Take the offer back.
     Withdraw,
+    /// Leave nothing on the clipboard, whoever holds it.
+    Empty,
+}
+
+/// The last offer from elsewhere of a PNG and nothing else.
+struct Shot {
+    token: u64,
+    /// What it took the place of.
+    before: Kept,
+    /// The entry made for it, if it was new to the history.
+    added: Option<u64>,
+    at: Instant,
 }
 
 struct Part {
@@ -83,6 +106,9 @@ pub struct Engine {
     save_again_at: Option<Instant>,
     /// The shell is behind.
     untold: bool,
+    shot: Option<Shot>,
+    /// An announced screenshot is to be undone when it arrives by then.
+    undo_until: Option<Instant>,
 }
 
 impl Engine {
@@ -102,6 +128,8 @@ impl Engine {
             unsaved: false,
             save_again_at: None,
             untold: true,
+            shot: None,
+            undo_until: None,
         }
     }
 
@@ -118,6 +146,8 @@ impl Engine {
             self.offers.clear();
             self.keeper.lost();
             self.restore_at = None;
+            self.shot = None;
+            self.undo_until = None;
         }
     }
 
@@ -192,8 +222,66 @@ impl Engine {
                 }
                 self.changed();
             }
+            Command::Put(data) => self.put(data),
+            Command::UndoScreenshot => {
+                let here = self.shot.as_ref().is_some_and(|shot| {
+                    now.saturating_duration_since(shot.at) <= SHOT_PAST
+                        && self.keeper.holds(shot.token)
+                });
+                if here {
+                    self.undo_shot();
+                } else {
+                    self.undo_until = Some(now + SHOT_COMING);
+                }
+            }
         }
         self.run(now);
+    }
+
+    fn put(&mut self, data: Data) {
+        let format = Format { mime: PNG, data };
+        let record = self.settings.as_ref().is_some_and(|s| s.enabled);
+        if record {
+            let seq = self.history.take_seq();
+            let id = self.history.insert(vec![format], seq);
+            self.changed();
+            self.offer(id);
+            self.trim();
+        } else {
+            // Offered without being remembered.
+            self.offer_entry(Arc::new(Entry {
+                id: 0,
+                seq: 0,
+                content: 0,
+                pinned: false,
+                formats: vec![format],
+            }));
+        }
+    }
+
+    /// Takes the screenshot in `shot` off the clipboard and out of the history.
+    fn undo_shot(&mut self) {
+        self.undo_until = None;
+        let Some(shot) = self.shot.take() else {
+            return;
+        };
+        self.captures.retain(|capture| capture.token != shot.token);
+        if let Some(id) = shot.added
+            && self.history.remove(id)
+        {
+            self.forget(id);
+            self.changed();
+        }
+        match shot.before {
+            Kept::Entry(id) if self.history.get(id).is_some() => self.offer(id),
+            // What was there cannot be had again: a password, say, or nothing.
+            _ => {
+                self.restore_at = None;
+                self.keeper.lost();
+                self.offers.clear();
+                self.actions.push(Action::Empty);
+            }
+        }
     }
 
     fn configure(&mut self, settings: Settings) {
@@ -241,10 +329,13 @@ impl Engine {
 
     /// Makes halfling the source of the clipboard, with the entry `id`.
     fn offer(&mut self, id: u64) {
-        let Some(entry) = self.history.get(id).cloned() else {
-            return;
-        };
-        let serial = self.keeper.serve(id);
+        if let Some(entry) = self.history.get(id).cloned() {
+            self.offer_entry(entry);
+        }
+    }
+
+    fn offer_entry(&mut self, entry: Arc<Entry>) {
+        let serial = self.keeper.serve(entry.id);
         self.restore_at = None;
         let mut mimes: Vec<String> = Vec::new();
         for format in &entry.formats {
@@ -296,7 +387,15 @@ impl Engine {
             return;
         }
         self.restore_at = None;
+        let before = self.keeper.current();
         let token = self.keeper.offered();
+        let is_shot = matches!(mimes, [only] if only == PNG);
+        self.shot = is_shot.then_some(Shot {
+            token,
+            before,
+            added: None,
+            at: now,
+        });
         let wanted = self
             .settings
             .as_ref()
@@ -310,6 +409,7 @@ impl Engine {
                     log::debug!("a password was copied, which is not recorded");
                 }
                 self.keeper.read(token, None);
+                self.undo_arrived(is_shot, now);
                 return;
             }
         };
@@ -344,6 +444,14 @@ impl Engine {
         // Taken now, so that the order is that of copying, not of arriving.
         let seq = self.history.take_seq();
         self.captures.push(Capture { token, seq, parts });
+        self.undo_arrived(is_shot, now);
+    }
+
+    /// A screenshot that was announced before it arrived.
+    fn undo_arrived(&mut self, is_shot: bool, now: Instant) {
+        if is_shot && self.undo_until.is_some_and(|until| now <= until) {
+            self.undo_shot();
+        }
     }
 
     /// A program pastes from our offer numbered `serial`.
@@ -458,7 +566,14 @@ impl Engine {
             .collect();
         let formats = (!text_lost).then(|| offer::build(parts)).flatten();
         let id = formats.map(|formats| {
+            let next = self.history.next_id();
             let id = self.history.insert(formats, capture.seq);
+            if id == next
+                && let Some(shot) = &mut self.shot
+                && shot.token == capture.token
+            {
+                shot.added = Some(id);
+            }
             let bytes = self.history.get(id).map_or(0, |entry| entry.bytes());
             log::debug!("clipboard entry {id}: {bytes} bytes");
             self.changed();

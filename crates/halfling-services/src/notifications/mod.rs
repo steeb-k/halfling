@@ -6,6 +6,7 @@
 mod image;
 mod markup;
 mod model;
+mod own;
 mod server;
 
 use std::cell::{Cell, RefCell};
@@ -21,6 +22,7 @@ pub use halfling_ipc::notification::{Action, Entry, Urgency};
 pub use image::Image;
 pub use markup::Body;
 pub use model::{DEFAULT, Limits, Notification, Shown, grouped};
+pub use own::{Niris, Post};
 
 use crate::Subscription;
 use crate::store::Store;
@@ -77,6 +79,8 @@ struct Inner {
     /// Wakes for the next popup to expire.
     timer: RefCell<Option<glib::SourceId>>,
     dnd_file: Option<PathBuf>,
+    /// halfling's own notification, and what hears its actions.
+    own: own::Own,
 }
 
 #[derive(Clone)]
@@ -95,6 +99,7 @@ impl Notifications {
             server: RefCell::default(),
             timer: RefCell::default(),
             dnd_file,
+            own: own::Own::default(),
         });
         let weak = Rc::downgrade(&inner);
         inner
@@ -191,9 +196,14 @@ impl Notifications {
 impl Inner {
     /// Tells senders, sets the clock and tells subscribers.
     fn after(self: &Rc<Self>, signals: &[Signal]) {
-        self.server.borrow().emit(signals);
+        let (invoked, others) = self.own.split(signals);
+        self.server.borrow().emit(&others);
         self.schedule();
         self.store.invalidate();
+        // Last: what hears it may ask for more.
+        for key in invoked {
+            self.own.heard(&key);
+        }
     }
 
     fn schedule(self: &Rc<Self>) {
