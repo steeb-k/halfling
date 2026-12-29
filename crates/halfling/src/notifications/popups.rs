@@ -194,7 +194,7 @@ fn only_cards_take_input(window: &gtk::Window, column: &gtk::Box) {
             next = card.next_sibling();
         }
         if last.borrow().as_ref() != Some(&cards) {
-            surface.set_input_region(&cairo::Region::create_rectangles(&cards));
+            surface.set_input_region(Some(&cairo::Region::create_rectangles(&cards)));
             last.replace(Some(cards));
         }
     });

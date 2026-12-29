@@ -310,7 +310,7 @@ impl SimpleComponent for Shell {
         // Stop cleanly, removing the socket.
         for signal in [libc::SIGINT, libc::SIGTERM] {
             let signal_input = input.clone();
-            glib::source::unix_signal_add_local(signal, move || {
+            glib_unix::unix_signal_add_local(signal, move || {
                 let _ = signal_input.send(Msg::Quit);
                 glib::ControlFlow::Continue
             });

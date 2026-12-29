@@ -82,7 +82,7 @@ impl Ticker {
         )?;
         arm(&timer, step)?;
         let fd = timer.as_raw_fd();
-        let source = glib::source::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
+        let source = glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
             // Fails with ECANCELED when the clock was set, which also means
             // the text should be redrawn.
             let _ = rustix::io::read(&timer, &mut [0u8; 8]);

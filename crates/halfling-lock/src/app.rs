@@ -574,7 +574,7 @@ pub fn run() -> ExitCode {
         (libc::SIGUSR2, Event::DisplayWoke),
     ] {
         let sender = sender.clone();
-        glib::unix_signal_add_local(signal, move || {
+        glib_unix::unix_signal_add_local(signal, move || {
             sender.event(event.clone());
             glib::ControlFlow::Continue
         });

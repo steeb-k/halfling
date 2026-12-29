@@ -25,10 +25,10 @@ halfling-lockinfo = { path = "crates/halfling-lockinfo" }
 halfling-niri = { path = "crates/halfling-niri" }
 halfling-services = { path = "crates/halfling-services" }
 
-adw = { package = "libadwaita", version = "0.8" }
-gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
-gtk4-layer-shell = "0.7"
-relm4 = { version = "0.10", features = ["libadwaita"] }
+adw = { package = "libadwaita", version = "0.9", features = ["gtk_v4_10"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+gtk4-layer-shell = "0.9"
+relm4 = { version = "0.11", features = ["libadwaita"] }
 
 # Must match the running niri; bump the two together.
 niri-ipc = "=26.4.0"
@@ -38,8 +38,9 @@ clap = { version = "4", features = ["derive"] }
 env_logger = "0.11"
 futures-channel = "0.3"
 futures-util = "0.3"
-gio = "0.21"
-glib = "0.21"
+gio = "0.22"
+glib = "0.22"
+glib-unix = "0.22"
 libc = "0.2"
 log = "0.4"
 notify = "8"

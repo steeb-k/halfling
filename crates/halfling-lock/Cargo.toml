@@ -14,8 +14,9 @@ chrono.workspace = true
 env_logger.workspace = true
 gio.workspace = true
 glib.workspace = true
+glib-unix.workspace = true
 gtk = { workspace = true, features = ["v4_18"] }
-gtk4-session-lock = { version = "0.3", features = ["v1_2"] }
+gtk4-session-lock = { version = "0.5", features = ["v1_2"] }
 libc.workspace = true
 log.workspace = true
 futures-channel = "0.3"
