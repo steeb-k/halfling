@@ -135,7 +135,13 @@ mod tests {
         drop(runtime);
         assert!(!greeter::exists(&dir.join(PASSWORD_ONLY)));
         assert!(!greeter::exists(&dir.join(CONFIRM)));
-        assert!(!Alive::open(&dir).unwrap().is_held());
+        // Another test starting a program holds a copy of every open file until
+        // that program runs, the lock's among them.
+        let released = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            !Alive::open(&dir).unwrap().is_held()
+        });
+        assert!(released);
         assert!(greeter::exists(&dir.join(greeter::FACE_WAITS)));
         let next = Runtime::open(&dir);
         assert!(greeter::exists(&dir.join(greeter::FACE_WAITS)));
