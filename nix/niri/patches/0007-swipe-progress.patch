@@ -1,0 +1,409 @@
+Adds an IPC request, "GestureEventStream", answered like "EventStream" and then
+sending one event per line while a sideways swipe is handled for the focused
+window: began (fingers, app ID, entry name), progressed (signed travel, where
+the next trigger is, triggers so far) and ended (completed or not). A stream of
+its own, so that other clients of the event stream see nothing new. Nothing is
+built when nobody listens.
+
+Why: to show how far a swipe has come.
+
+Used by: crates/halfling-niri/src/gestures.rs and the test area of the Gestures
+settings page.
+
+Present at run time: "swipe-progress" among the features.
+
+diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+index 8df5373..ea003fe 100644
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -123,6 +123,9 @@ pub enum Request {
+     ///
+     /// A niri without them answers with an error.
+     Features,
++    /// Start receiving [`GestureEvent`]s, one per line: swipes that niri handles for the focused
++    /// window. A stream of its own, so that [`Request::EventStream`] clients see nothing new.
++    GestureEventStream,
+     /// Perform one of the screenshot actions and reply once it is over.
+     ///
+     /// The reply is `Response::Screenshot`. For the screenshot UI it comes when the UI has been
+@@ -1632,6 +1635,39 @@ pub enum CastTarget {
+     },
+ }
+ 
++/// Progress of a sideways swipe handled for the focused window.
++///
++/// Travel is signed, negative to the left, in the units of the config's distances.
++#[derive(Debug, Serialize, Deserialize, Clone)]
++#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
++pub enum GestureEvent {
++    /// The swipe was taken for the focused window.
++    AppSwipeBegan {
++        /// Fingers on the touchpad.
++        fingers: u32,
++        /// The window's app ID.
++        app_id: Option<String>,
++        /// The name of the config entry that matched.
++        entry: Option<String>,
++    },
++    /// The fingers moved.
++    AppSwipeProgressed {
++        /// Travel since the swipe began.
++        travel: f64,
++        /// The travel at which the next trigger fires, if another can.
++        next: Option<f64>,
++        /// Triggers so far.
++        triggers: u32,
++    },
++    /// The swipe is over.
++    AppSwipeEnded {
++        /// False if it was canceled or interrupted.
++        completed: bool,
++        /// Triggers in all.
++        triggers: u32,
++    },
++}
++
+ /// A compositor event.
+ #[derive(Serialize, Deserialize, Debug, Clone)]
+ #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 4e8ac15..0efe272 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -3784,7 +3784,7 @@ impl State {
+         }
+ 
+         // Nothing is held for an unfinished swipe, so it can simply be forgotten.
+-        self.niri.split_swipe = None;
++        self.split_swipe_cancel();
+ 
+         let (window_fingers, overview_fingers) = self.swipe_finger_counts();
+         if event.fingers() == window_fingers {
+diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
+index 7e71115..f47ce57 100644
+--- a/src/input/swipe_split.rs
++++ b/src/input/swipe_split.rs
+@@ -9,6 +9,7 @@
+ 
+ use niri_config::gestures::{AppSwipe, SwipeAction};
+ use niri_config::{Key, Modifiers, Trigger};
++use niri_ipc::GestureEvent;
+ use smithay::backend::input::KeyState;
+ use smithay::input::keyboard::{xkb, KeyboardTarget as _, Keycode, Keysym};
+ use smithay::input::pointer::{
+@@ -201,6 +202,7 @@ impl State {
+         }
+ 
+         let target = self.app_swipe_target();
++        let app_id = target.as_ref().and_then(|(_, app_id)| app_id.clone());
+         let found = target.and_then(|(window, app_id)| {
+             let config = self.niri.config.borrow();
+             let swipes = config.gestures.swipes.as_ref()?;
+@@ -227,6 +229,11 @@ impl State {
+             SwipeAction::Keys(_) | SwipeAction::Nothing => (),
+         }
+ 
++        self.gesture_event(|| GestureEvent::AppSwipeBegan {
++            fingers,
++            app_id,
++            entry: entry.name.clone(),
++        });
+         let distance = entry.distance.map_or(DISTANCE, |d| d.0);
+         let steps = Steps::new(distance, entry.repeat_distance.map(|d| d.0));
+         self.niri.split_swipe = Some(SplitSwipe::App(Box::new(AppSwipeState {
+@@ -238,6 +245,30 @@ impl State {
+         self.app_swipe_update(x, time);
+     }
+ 
++    /// Built only if somebody listens.
++    fn gesture_event(&self, event: impl FnOnce() -> GestureEvent) {
++        if let Some(server) = &self.niri.ipc_server {
++            if server.has_gesture_streams() {
++                server.send_gesture_event(event());
++            }
++        }
++    }
++
++    fn app_swipe_ended(&self, state: &AppSwipeState, completed: bool) {
++        let triggers = state.steps.triggers;
++        self.gesture_event(|| GestureEvent::AppSwipeEnded {
++            completed,
++            triggers,
++        });
++    }
++
++    /// Forgets the swipe. Nothing is held for one, only listeners are told.
++    pub fn split_swipe_cancel(&mut self) {
++        if let Some(SplitSwipe::App(state)) = self.niri.split_swipe.take() {
++            self.app_swipe_ended(&state, false);
++        }
++    }
++
+     /// The focused window, if the keyboard is on it.
+     fn app_swipe_target(&self) -> Option<(MappedId, Option<String>)> {
+         let KeyboardFocus::Layout {
+@@ -261,12 +292,20 @@ impl State {
+             return;
+         };
+         if locked || target != Some(state.window) {
++            self.split_swipe_cancel();
+             self.niri.split_swipe = Some(SplitSwipe::Inert);
+             return;
+         }
+ 
+         let passed = state.steps.advance(if state.swap { x } else { -x });
+         let (left, right) = (state.entry.left, state.entry.right);
++        let (travel, next, triggers) =
++            (state.steps.travel, state.steps.next(), state.steps.triggers);
++        self.gesture_event(|| GestureEvent::AppSwipeProgressed {
++            travel,
++            next,
++            triggers,
++        });
+         for side in passed {
+             let action = match side {
+                 SwipeSide::Left => left,
+@@ -386,7 +425,11 @@ impl State {
+     /// Returns whether the event is used up; otherwise it goes the usual way.
+     pub fn split_swipe_end(&mut self, time: u32, cancelled: bool) -> bool {
+         match self.niri.split_swipe.take() {
+-            Some(SplitSwipe::Undecided { .. } | SplitSwipe::App(_) | SplitSwipe::Inert) => true,
++            Some(SplitSwipe::App(state)) => {
++                self.app_swipe_ended(&state, !cancelled);
++                true
++            }
++            Some(SplitSwipe::Undecided { .. } | SplitSwipe::Inert) => true,
+             Some(SplitSwipe::Forwarded) => {
+                 let pointer = self.niri.seat.get_pointer().unwrap();
+                 if self.update_pointer_contents() {
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index 03d14ba..992b150 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -17,8 +17,8 @@ use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, Fu
+ use niri_config::OutputName;
+ use niri_ipc::state::{EventStreamState, EventStreamStatePart as _};
+ use niri_ipc::{
+-    Action, Event, KeyboardLayouts, OutputConfigChanged, Overview, Reply, Request, Response,
+-    Timestamp, WindowLayout, Workspace,
++    Action, Event, GestureEvent, KeyboardLayouts, OutputConfigChanged, Overview, Reply, Request,
++    Response, Timestamp, WindowLayout, Workspace,
+ };
+ use smithay::desktop::layer_map_for_output;
+ use smithay::input::pointer::{
+@@ -48,6 +48,7 @@ const FEATURES: &[&str] = &[
+     "screenshot-notification-option",
+     "screenshot-result",
+     "swipe-gestures",
++    "swipe-progress",
+ ];
+ 
+ pub struct IpcServer {
+@@ -55,26 +56,28 @@ pub struct IpcServer {
+     ///
+     /// This is `None` when creating `IpcServer` without a socket.
+     pub socket_path: Option<PathBuf>,
+-    event_streams: Rc<RefCell<Vec<EventStreamSender>>>,
++    event_streams: Rc<RefCell<Vec<EventStreamSender<Event>>>>,
+     event_stream_state: Rc<RefCell<EventStreamState>>,
++    gesture_streams: Rc<RefCell<Vec<EventStreamSender<GestureEvent>>>>,
+ }
+ 
+ struct ClientCtx {
+     event_loop: LoopHandle<'static, State>,
+     scheduler: Scheduler<()>,
+     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
+-    event_streams: Rc<RefCell<Vec<EventStreamSender>>>,
++    event_streams: Rc<RefCell<Vec<EventStreamSender<Event>>>>,
+     event_stream_state: Rc<RefCell<EventStreamState>>,
++    gesture_streams: Rc<RefCell<Vec<EventStreamSender<GestureEvent>>>>,
+ }
+ 
+-struct EventStreamClient {
+-    events: Receiver<Event>,
++struct EventStreamClient<T> {
++    events: Receiver<T>,
+     disconnect: Receiver<()>,
+     write: Box<dyn AsyncWrite + Unpin>,
+ }
+ 
+-struct EventStreamSender {
+-    events: Sender<Event>,
++struct EventStreamSender<T> {
++    events: Sender<T>,
+     disconnect: Sender<()>,
+ }
+ 
+@@ -118,9 +121,30 @@ impl IpcServer {
+             socket_path,
+             event_streams: Rc::new(RefCell::new(Vec::new())),
+             event_stream_state: Rc::new(RefCell::new(EventStreamState::default())),
++            gesture_streams: Rc::new(RefCell::new(Vec::new())),
+         })
+     }
+ 
++    /// Whether anyone would receive a gesture event.
++    pub fn has_gesture_streams(&self) -> bool {
++        !self.gesture_streams.borrow().is_empty()
++    }
++
++    /// A reader that has fallen behind misses events; progress is not worth disconnecting for.
++    pub fn send_gesture_event(&self, event: GestureEvent) {
++        self.gesture_streams.borrow_mut().retain(|stream| {
++            !matches!(
++                stream.events.try_send(event.clone()),
++                Err(TrySendError::Closed(_))
++            )
++        });
++    }
++
++    #[cfg(test)]
++    pub fn watch_gestures(&self) -> (Receiver<GestureEvent>, Receiver<()>) {
++        watch(&self.gesture_streams)
++    }
++
+     fn send_event(&self, event: Event) {
+         let mut streams = self.event_streams.borrow_mut();
+         let mut to_remove = Vec::new();
+@@ -181,6 +205,7 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
+         ipc_outputs: state.backend.ipc_outputs(),
+         event_streams: ipc_server.event_streams.clone(),
+         event_stream_state: ipc_server.event_stream_state.clone(),
++        gesture_streams: ipc_server.gesture_streams.clone(),
+     };
+ 
+     let future = async move {
+@@ -216,6 +241,7 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+             .map_err(|err| err.to_string());
+         let requested_error = matches!(request, Ok(Request::ReturnError));
+         let requested_event_stream = matches!(request, Ok(Request::EventStream));
++        let requested_gesture_stream = matches!(request, Ok(Request::GestureEventStream));
+ 
+         let reply = match request {
+             Ok(request) => process(&ctx, request).await,
+@@ -233,6 +259,24 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+         buf.push(b'\n');
+         write.write_all(&buf).await.context("error writing reply")?;
+ 
++        if requested_gesture_stream {
++            let (events, disconnect) = watch(&ctx.gesture_streams);
++            let client = EventStreamClient {
++                events,
++                disconnect,
++                write: Box::new(write) as _,
++            };
++            let future = async move {
++                if let Err(err) = handle_event_stream_client(client).await {
++                    warn!("error handling IPC gesture stream client: {err:?}");
++                }
++            };
++            if let Err(err) = ctx.scheduler.schedule(future) {
++                warn!("error scheduling IPC gesture stream future: {err:?}");
++            }
++            return Ok(());
++        }
++
+         if requested_event_stream {
+             let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
+             let (disconnect_tx, disconnect_rx) = async_channel::bounded(1);
+@@ -277,6 +321,19 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+     }
+ }
+ 
++/// Adds a gesture stream and returns its receiving ends.
++fn watch(
++    streams: &RefCell<Vec<EventStreamSender<GestureEvent>>>,
++) -> (Receiver<GestureEvent>, Receiver<()>) {
++    // A swipe's worth of progress.
++    let (events, events_rx) = async_channel::bounded(256);
++    let (disconnect, disconnect_rx) = async_channel::bounded(1);
++    streams
++        .borrow_mut()
++        .push(EventStreamSender { events, disconnect });
++    (events_rx, disconnect_rx)
++}
++
+ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+     let response = match request {
+         Request::ReturnError => return Err(String::from("example compositor error")),
+@@ -471,7 +528,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+             let output = result.map_err(|_| String::from("error getting active output info"))?;
+             Response::FocusedOutput(output)
+         }
+-        Request::EventStream => Response::Handled,
++        Request::EventStream | Request::GestureEventStream => Response::Handled,
+         Request::OverviewState => {
+             let state = ctx.event_stream_state.borrow();
+             let is_open = state.overview.is_open;
+@@ -524,7 +581,9 @@ fn validate_action(action: &Action) -> Result<(), String> {
+     Ok(())
+ }
+ 
+-async fn handle_event_stream_client(client: EventStreamClient) -> anyhow::Result<()> {
++async fn handle_event_stream_client<T: serde::Serialize>(
++    client: EventStreamClient<T>,
++) -> anyhow::Result<()> {
+     let EventStreamClient {
+         events,
+         disconnect,
+@@ -987,6 +1046,21 @@ impl State {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_gesture_event_on_the_wire() {
++        let request: Request = serde_json::from_str("\"GestureEventStream\"").unwrap();
++        assert!(matches!(request, Request::GestureEventStream));
++        let event = GestureEvent::AppSwipeProgressed {
++            travel: -5.,
++            next: Some(-100.),
++            triggers: 0,
++        };
++        assert_eq!(
++            serde_json::to_string(&event).unwrap(),
++            r#"{"AppSwipeProgressed":{"travel":-5.0,"next":-100.0,"triggers":0}}"#
++        );
++    }
++
+     #[test]
+     fn features_on_the_wire() {
+         let request: Request = serde_json::from_str("\"Features\"").unwrap();
+diff --git a/src/tests/swipes.rs b/src/tests/swipes.rs
+index a7d95b0..7f6c2de 100644
+--- a/src/tests/swipes.rs
++++ b/src/tests/swipes.rs
+@@ -10,6 +10,7 @@ use wayland_client::protocol::wl_surface::WlSurface;
+ use super::client::{ClientId, LayerConfigureProps};
+ use super::*;
+ use crate::input::swipe_split::SplitSwipe;
++use crate::ipc::server::IpcServer;
+ 
+ /// niri with the given config and one focused window with the pointer over it.
+ fn set_up(config: &str, app_id: &str) -> (Fixture, ClientId, WlSurface) {
+@@ -306,3 +307,26 @@ fn nothing_is_typed_while_locked() {
+     swipe(&mut f, &[-200.]);
+     assert!(received(&mut f, id).is_empty());
+ }
++
++#[test]
++fn a_listener_is_told_how_far_a_swipe_has_come() {
++    let (mut f, id, _) = set_up(BROWSER, "browser");
++    let server = IpcServer::start(&f.niri_state().niri.event_loop, None).unwrap();
++    let (events, _disconnect) = server.watch_gestures();
++    f.niri().ipc_server = Some(server);
++    f.niri_state().ipc_keyboard_layouts_changed();
++    swipe(&mut f, &[-60., -60.]);
++    received(&mut f, id);
++    let lines: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
++        .map(|event| serde_json::to_string(&event).unwrap())
++        .collect();
++    assert_eq!(
++        lines,
++        [
++            r#"{"AppSwipeBegan":{"fingers":4,"app_id":"browser","entry":"Browser"}}"#,
++            r#"{"AppSwipeProgressed":{"travel":-60.0,"next":-100.0,"triggers":0}}"#,
++            r#"{"AppSwipeProgressed":{"travel":-120.0,"next":-200.0,"triggers":1}}"#,
++            r#"{"AppSwipeEnded":{"completed":true,"triggers":1}}"#,
++        ]
++    );
++}

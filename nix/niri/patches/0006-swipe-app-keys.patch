@@ -1,0 +1,896 @@
+`app` entries in `gestures { swipes }`, matched by the focused window's app ID
+(first match wins; one without `app-id` matches every window): what a sideways
+swipe does to the left and to the right. It types a key chord into the window,
+forwards the swipe (the default, also for windows without an entry) or does
+nothing; once per swipe or every `repeat-distance`.
+
+The chord goes to the focused client's wl_keyboard only, pressed and released
+within one call. niri's keyboard state is not changed and its binds are not
+looked at. Nothing is typed while locked, to layer surfaces, into the overview
+or after the focus has changed.
+
+Why: tab switching by touchpad.
+
+Used by: crates/halfling-niri/src/gestures.rs.
+
+Present at run time: "swipe-gestures" among the features.
+
+diff --git a/niri-config/src/gestures.rs b/niri-config/src/gestures.rs
+index 87d35d0..ff95671 100644
+--- a/niri-config/src/gestures.rs
++++ b/niri-config/src/gestures.rs
+@@ -1,4 +1,9 @@
+-use crate::utils::MergeWith;
++use std::str::FromStr;
++
++use miette::miette;
++
++use crate::binds::{Key, Modifiers, Trigger};
++use crate::utils::{MergeWith, RegexEq};
+ use crate::FloatOrInt;
+ 
+ #[derive(Debug, Default, Clone, PartialEq)]
+@@ -125,11 +130,18 @@ pub struct Swipes {
+     /// The finger count (3 or 4) that moves through columns and workspaces. The other one opens
+     /// and closes the overview vertically and belongs to the application horizontally.
+     pub window_fingers: u32,
++    pub swap_directions: bool,
++    /// What a sideways swipe does in each application; the first match wins.
++    pub apps: Vec<AppSwipe>,
+ }
+ 
+ impl Default for Swipes {
+     fn default() -> Self {
+-        Self { window_fingers: 3 }
++        Self {
++            window_fingers: 3,
++            swap_directions: false,
++            apps: Vec::new(),
++        }
+     }
+ }
+ 
+@@ -137,6 +149,10 @@ impl Default for Swipes {
+ pub struct SwipesPart {
+     #[knuffel(child, unwrap(argument))]
+     pub window_fingers: Option<FloatOrInt<3, 4>>,
++    #[knuffel(child)]
++    pub swap_directions: bool,
++    #[knuffel(children(name = "app"))]
++    pub apps: Vec<AppSwipe>,
+ }
+ 
+ impl MergeWith<SwipesPart> for Swipes {
+@@ -144,11 +160,66 @@ impl MergeWith<SwipesPart> for Swipes {
+         if let Some(fingers) = part.window_fingers {
+             self.window_fingers = fingers.0.round() as u32;
+         }
++        self.swap_directions |= part.swap_directions;
++        // A later section (such as one in an included file) is looked at first.
++        self.apps.splice(0..0, part.apps.iter().cloned());
++    }
++}
++
++#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
++pub struct AppSwipe {
++    #[knuffel(argument)]
++    pub name: Option<String>,
++    /// Without it, the entry matches every window.
++    #[knuffel(property, str)]
++    pub app_id: Option<RegexEq>,
++    #[knuffel(child, unwrap(argument, str))]
++    pub left: Option<SwipeAction>,
++    #[knuffel(child, unwrap(argument, str))]
++    pub right: Option<SwipeAction>,
++    /// Travel before the first trigger.
++    #[knuffel(child, unwrap(argument))]
++    pub distance: Option<FloatOrInt<1, 10000>>,
++    /// Travel between further triggers; without it, one per swipe.
++    #[knuffel(child, unwrap(argument))]
++    pub repeat_distance: Option<FloatOrInt<1, 10000>>,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum SwipeAction {
++    /// The application gets the swipe itself.
++    Forward,
++    Nothing,
++    /// Modifiers and one key, typed into the focused window.
++    Keys(Key),
++}
++
++impl FromStr for SwipeAction {
++    type Err = miette::Error;
++
++    fn from_str(s: &str) -> Result<Self, Self::Err> {
++        match s {
++            "forward" => Ok(Self::Forward),
++            "none" => Ok(Self::Nothing),
++            _ => {
++                let key: Key = s.parse()?;
++                let allowed =
++                    Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT | Modifiers::SUPER;
++                if !matches!(key.trigger, Trigger::Keysym(_)) {
++                    Err(miette!("only keyboard keys can be sent"))
++                } else if !allowed.contains(key.modifiers) {
++                    Err(miette!("only Ctrl, Shift, Alt and Super can be sent"))
++                } else {
++                    Ok(Self::Keys(key))
++                }
++            }
++        }
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
++    use crate::utils::MergeWith as _;
+     use crate::Config;
+ 
+     fn swipes(text: &str) -> Option<super::Swipes> {
+@@ -162,6 +233,41 @@ mod tests {
+         assert_eq!(swipes("gestures { swipes; }").unwrap().window_fingers, 3);
+     }
+ 
++    #[test]
++    fn app_entries_keep_their_order_and_later_sections_come_first() {
++        let mut first = swipes(
++            r#"gestures { swipes { app "one" app-id="a" { left "Ctrl+Page_Down"; right "none"; }
++                                  app "two" { distance 50; repeat-distance 80; }; }; }"#,
++        )
++        .unwrap();
++        let later =
++            swipes(r#"gestures { swipes { app "three" app-id="c" { left "forward"; }; }; }"#);
++        // As when an included file has its own section.
++        first.merge_with(&super::SwipesPart {
++            apps: later.unwrap().apps,
++            ..Default::default()
++        });
++        let swipes = first;
++        let names: Vec<_> = swipes.apps.iter().map(|a| a.name.as_deref()).collect();
++        assert_eq!(names, [Some("three"), Some("one"), Some("two")]);
++        assert_eq!(swipes.apps[0].left, Some(super::SwipeAction::Forward));
++        assert_eq!(swipes.apps[1].right, Some(super::SwipeAction::Nothing));
++    }
++
++    #[test]
++    fn only_key_chords_can_be_sent() {
++        for bad in [
++            "Mod+T",
++            "WheelScrollUp",
++            "MouseLeft",
++            "Ctrl+NoSuchKey",
++            "Ctrl+",
++        ] {
++            assert!(bad.parse::<super::SwipeAction>().is_err(), "{bad}");
++        }
++        assert!("Ctrl+Shift+Tab".parse::<super::SwipeAction>().is_ok());
++    }
++
+     #[test]
+     fn window_fingers_are_three_or_four() {
+         let four = swipes("gestures { swipes { window-fingers 4; }; }").unwrap();
+diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
+index 329b766..5749e47 100644
+--- a/niri-config/src/lib.rs
++++ b/niri-config/src/lib.rs
+@@ -1661,6 +1661,7 @@ mod tests {
+                     bottom_left: false,
+                     bottom_right: false,
+                 },
++                swipes: None,
+             },
+             overview: Overview {
+                 zoom: 0.5,
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 78ddf30..4e8ac15 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -3783,6 +3783,9 @@ impl State {
+             return;
+         }
+ 
++        // Nothing is held for an unfinished swipe, so it can simply be forgotten.
++        self.niri.split_swipe = None;
++
+         let (window_fingers, overview_fingers) = self.swipe_finger_counts();
+         if event.fingers() == window_fingers {
+             self.niri.gesture_swipe_3f_cumulative = Some((0., 0.));
+diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
+index b2a6fc9..7e71115 100644
+--- a/src/input/swipe_split.rs
++++ b/src/input/swipe_split.rs
+@@ -1,17 +1,110 @@
+ //! With `gestures { swipes }` configured, the finger count that opens the overview waits for the
+ //! same travel as the window control swipe and then goes by axis: vertical is the overview,
+-//! horizontal belongs to the application.
++//! horizontal belongs to the application: keys are typed into its window, it gets the swipe
++//! itself, or nothing happens.
++//!
++//! Keys go straight to the focused client's keyboard, all of them within one call, so no key or
++//! modifier stays down whatever happens next. niri's own keyboard state does not change and its
++//! binds are never looked at.
+ 
++use niri_config::gestures::{AppSwipe, SwipeAction};
++use niri_config::{Key, Modifiers, Trigger};
++use smithay::backend::input::KeyState;
++use smithay::input::keyboard::{xkb, KeyboardTarget as _, Keycode, Keysym};
+ use smithay::input::pointer::{
+     GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
+ };
++use smithay::reexports::wayland_server::Resource as _;
+ use smithay::utils::{Logical, Point, SERIAL_COUNTER};
++use smithay::wayland::input_method::InputMethodSeat as _;
+ 
+-use crate::niri::State;
++use crate::niri::{KeyboardFocus, LockState, State};
++use crate::utils::with_toplevel_role;
++use crate::window::mapped::MappedId;
+ 
+ /// Travel before the axis is decided, as for the window control swipe.
+ const THRESHOLD: f64 = 16.;
+ 
++/// Travel before the first trigger of an entry without its own.
++const DISTANCE: f64 = 100.;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum SwipeSide {
++    Left,
++    Right,
++}
++
++/// The travel of a swipe and the triggers it has set off.
++#[derive(Debug, Clone, PartialEq)]
++pub struct Steps {
++    /// Signed travel; negative is left.
++    pub travel: f64,
++    /// Travel at which the last trigger was due.
++    anchor: f64,
++    first: f64,
++    repeat: Option<f64>,
++    pub triggers: u32,
++}
++
++impl Steps {
++    pub fn new(first: f64, repeat: Option<f64>) -> Self {
++        Self {
++            travel: 0.,
++            anchor: 0.,
++            first,
++            repeat,
++            triggers: 0,
++        }
++    }
++
++    fn step(&self) -> Option<f64> {
++        if self.triggers == 0 {
++            Some(self.first)
++        } else {
++            self.repeat
++        }
++    }
++
++    /// Where the next trigger is, in the direction last moved in.
++    pub fn next(&self) -> Option<f64> {
++        let step = self.step()?;
++        Some(self.anchor + step.copysign(self.travel - self.anchor))
++    }
++
++    /// Moves on and returns the triggers passed. Going back by the repeat distance triggers the
++    /// other side.
++    pub fn advance(&mut self, delta: f64) -> Vec<SwipeSide> {
++        self.travel += delta;
++        let mut passed = Vec::new();
++        // The bound is for a wild delta.
++        while let Some(step) = self.step().filter(|_| passed.len() < 8) {
++            let side = if self.travel - self.anchor <= -step {
++                self.anchor -= step;
++                SwipeSide::Left
++            } else if self.travel - self.anchor >= step {
++                self.anchor += step;
++                SwipeSide::Right
++            } else {
++                break;
++            };
++            self.triggers += 1;
++            passed.push(side);
++        }
++        passed
++    }
++}
++
++/// A sideways swipe that niri is handling for the focused window.
++#[derive(Debug, Clone, PartialEq)]
++pub struct AppSwipeState {
++    /// The window it began over; nothing is sent to another one.
++    window: MappedId,
++    /// A copy, so that a config reload does not change a swipe in progress.
++    entry: AppSwipe,
++    swap: bool,
++    pub steps: Steps,
++}
++
+ #[derive(Debug, Clone, PartialEq)]
+ pub enum SplitSwipe {
+     /// Nothing decided. `travel` has natural scrolling applied, `raw` is what a client would get.
+@@ -24,6 +117,10 @@ pub enum SplitSwipe {
+     Overview,
+     /// The client under the pointer has been told about the swipe.
+     Forwarded,
++    /// Sideways, handled here for the focused window.
++    App(Box<AppSwipeState>),
++    /// Swallowed until the fingers lift.
++    Inert,
+ }
+ 
+ impl State {
+@@ -65,6 +162,11 @@ impl State {
+                 self.forward_swipe_update(raw_delta, time);
+                 return true;
+             }
++            Some(SplitSwipe::App(_)) => {
++                self.app_swipe_update(delta.0, time);
++                return true;
++            }
++            Some(SplitSwipe::Inert) => return true,
+             _ => return false,
+         };
+ 
+@@ -78,7 +180,7 @@ impl State {
+         }
+ 
+         if x.abs() > y.abs() {
+-            self.forward_swipe(fingers, raw, time);
++            self.begin_app_swipe(fingers, x, raw, time);
+             true
+         } else {
+             self.niri.split_swipe = Some(SplitSwipe::Overview);
+@@ -89,6 +191,168 @@ impl State {
+         }
+     }
+ 
++    /// Decides what a sideways swipe is for, by the focused window. `x` is its travel so far.
++    fn begin_app_swipe(&mut self, fingers: u32, x: f64, raw: Point<f64, Logical>, time: u32) {
++        self.niri.split_swipe = Some(SplitSwipe::Inert);
++        if !matches!(self.niri.lock_state, LockState::Unlocked)
++            || matches!(self.niri.keyboard_focus, KeyboardFocus::Overview)
++        {
++            return;
++        }
++
++        let target = self.app_swipe_target();
++        let found = target.and_then(|(window, app_id)| {
++            let config = self.niri.config.borrow();
++            let swipes = config.gestures.swipes.as_ref()?;
++            let entry = swipes.apps.iter().find(|entry| match &entry.app_id {
++                Some(re) => app_id.as_deref().is_some_and(|id| re.0.is_match(id)),
++                None => true,
++            })?;
++            Some((window, entry.clone(), swipes.swap_directions))
++        });
++        let Some((window, entry, swap)) = found else {
++            self.forward_swipe(fingers, raw, time);
++            return;
++        };
++
++        // `x` has natural scrolling applied, the same way columns move. Left is the fingers'
++        // movement with natural scrolling on.
++        let start = if swap { x } else { -x };
++        let action = if start < 0. { entry.left } else { entry.right };
++        // An entry that names no app says nothing about a window that asks for every key.
++        let inhibited = entry.app_id.is_none() && self.is_inhibiting_shortcuts();
++        match action.unwrap_or(SwipeAction::Forward) {
++            SwipeAction::Forward => return self.forward_swipe(fingers, raw, time),
++            SwipeAction::Keys(_) if inhibited => return self.forward_swipe(fingers, raw, time),
++            SwipeAction::Keys(_) | SwipeAction::Nothing => (),
++        }
++
++        let distance = entry.distance.map_or(DISTANCE, |d| d.0);
++        let steps = Steps::new(distance, entry.repeat_distance.map(|d| d.0));
++        self.niri.split_swipe = Some(SplitSwipe::App(Box::new(AppSwipeState {
++            window,
++            entry,
++            swap,
++            steps,
++        })));
++        self.app_swipe_update(x, time);
++    }
++
++    /// The focused window, if the keyboard is on it.
++    fn app_swipe_target(&self) -> Option<(MappedId, Option<String>)> {
++        let KeyboardFocus::Layout {
++            surface: Some(surface),
++        } = &self.niri.keyboard_focus
++        else {
++            return None;
++        };
++        let window = self.niri.layout.focus()?;
++        if window.toplevel().wl_surface() != surface {
++            return None;
++        }
++        let app_id = with_toplevel_role(window.toplevel(), |role| role.app_id.clone());
++        Some((window.id(), app_id))
++    }
++
++    fn app_swipe_update(&mut self, x: f64, time: u32) {
++        let target = self.app_swipe_target().map(|(window, _)| window);
++        let locked = !matches!(self.niri.lock_state, LockState::Unlocked);
++        let Some(SplitSwipe::App(state)) = &mut self.niri.split_swipe else {
++            return;
++        };
++        if locked || target != Some(state.window) {
++            self.niri.split_swipe = Some(SplitSwipe::Inert);
++            return;
++        }
++
++        let passed = state.steps.advance(if state.swap { x } else { -x });
++        let (left, right) = (state.entry.left, state.entry.right);
++        for side in passed {
++            let action = match side {
++                SwipeSide::Left => left,
++                SwipeSide::Right => right,
++            };
++            if let Some(SwipeAction::Keys(chord)) = action {
++                self.send_chord(chord, time);
++            }
++        }
++    }
++
++    /// Types a chord into the focused window. Returns false, with nothing sent, if the keyboard is
++    /// not on a window or the keymap cannot produce the chord.
++    pub fn send_chord(&mut self, chord: Key, time: u32) -> bool {
++        let Trigger::Keysym(sym) = chord.trigger else {
++            return false;
++        };
++        if !matches!(self.niri.lock_state, LockState::Unlocked) || self.app_swipe_target().is_none()
++        {
++            return false;
++        }
++        let keyboard = self.niri.seat.get_keyboard().unwrap();
++        let (Some(window), Some(focus)) =
++            (self.niri.keyboard_focus.surface(), keyboard.current_focus())
++        else {
++            return false;
++        };
++        // The window itself or one of its popups.
++        if !focus.id().same_client_as(&window.id()) {
++            return false;
++        }
++        let Some(client) = focus.client() else {
++            return false;
++        };
++
++        let keys = keyboard.with_xkb_state(self, |context| {
++            let xkb = context.xkb().lock().unwrap();
++            let layout = xkb.active_layout().0;
++            // SAFETY: the keymap is not kept beyond the lock.
++            chord_keys(unsafe { xkb.keymap() }, layout, sym, chord.modifiers)
++        });
++        let Some(mut keys) = keys else {
++            warn!("the keymap has no key for a swipe's chord");
++            return false;
++        };
++
++        // A key that is physically down stays as it is: releasing it would be a lie.
++        let held = keyboard.pressed_keys();
++        if held.contains(&keys.key) {
++            return false;
++        }
++        keys.modifiers.retain(|code| !held.contains(code));
++
++        let real = keyboard.modifier_state();
++        let mut chorded = real;
++        chorded.serialized.depressed = keys.mask;
++        chorded.serialized.latched = 0;
++
++        // An input method's grab would take the keys for itself, so they go past it.
++        let grabbed = self.niri.seat.input_method().keyboard_grabbed();
++        let seat = self.niri.seat.clone();
++        let send = |state: &mut State, code: Keycode, key_state: KeyState| {
++            let serial = SERIAL_COUNTER.next_serial();
++            if grabbed {
++                for kbd in keyboard.client_keyboards(&client) {
++                    kbd.key(serial.into(), time, code.raw() - 8, key_state.into());
++                }
++            } else {
++                // This also gives the client the seat's keymap again if it had another.
++                keyboard.input_forward(state, code, key_state, serial, time, false);
++            }
++        };
++
++        for &code in &keys.modifiers {
++            send(self, code, KeyState::Pressed);
++        }
++        focus.modifiers(&seat, self, chorded, SERIAL_COUNTER.next_serial());
++        send(self, keys.key, KeyState::Pressed);
++        send(self, keys.key, KeyState::Released);
++        for &code in keys.modifiers.iter().rev() {
++            send(self, code, KeyState::Released);
++        }
++        focus.modifiers(&seat, self, real, SERIAL_COUNTER.next_serial());
++        true
++    }
++
+     /// Tells the client about a swipe whose beginning was held back.
+     fn forward_swipe(&mut self, fingers: u32, travel: Point<f64, Logical>, time: u32) {
+         self.niri.split_swipe = Some(SplitSwipe::Forwarded);
+@@ -122,7 +386,7 @@ impl State {
+     /// Returns whether the event is used up; otherwise it goes the usual way.
+     pub fn split_swipe_end(&mut self, time: u32, cancelled: bool) -> bool {
+         match self.niri.split_swipe.take() {
+-            Some(SplitSwipe::Undecided { .. }) => true,
++            Some(SplitSwipe::Undecided { .. } | SplitSwipe::App(_) | SplitSwipe::Inert) => true,
+             Some(SplitSwipe::Forwarded) => {
+                 let pointer = self.niri.seat.get_pointer().unwrap();
+                 if self.update_pointer_contents() {
+@@ -144,3 +408,59 @@ impl State {
+         }
+     }
+ }
++
++/// What has to be typed for a chord.
++struct ChordKeys {
++    modifiers: Vec<Keycode>,
++    /// The modifiers as a depressed mask.
++    mask: u32,
++    key: Keycode,
++}
++
++/// The key with `sym` and whether it needs Shift, looking in the active layout first.
++fn find_key(keymap: &xkb::Keymap, active: u32, sym: Keysym) -> Option<(Keycode, bool)> {
++    let others = (0..keymap.num_layouts()).filter(|&layout| layout != active);
++    for layout in [active].into_iter().chain(others) {
++        for level in 0..2 {
++            let codes = keymap.min_keycode().raw()..=keymap.max_keycode().raw();
++            let found = codes
++                .map(Keycode::new)
++                .find(|&code| keymap.key_get_syms_by_level(code, layout, level) == [sym]);
++            if let Some(code) = found {
++                return Some((code, level == 1));
++            }
++        }
++    }
++    None
++}
++
++fn chord_keys(
++    keymap: &xkb::Keymap,
++    layout: u32,
++    sym: Keysym,
++    modifiers: Modifiers,
++) -> Option<ChordKeys> {
++    let (key, shifted) = find_key(keymap, layout, sym)?;
++    let mut keys = ChordKeys {
++        modifiers: Vec::new(),
++        mask: 0,
++        key,
++    };
++    let wanted = [
++        (Modifiers::CTRL, xkb::MOD_NAME_CTRL, Keysym::Control_L),
++        (Modifiers::SHIFT, xkb::MOD_NAME_SHIFT, Keysym::Shift_L),
++        (Modifiers::ALT, xkb::MOD_NAME_ALT, Keysym::Alt_L),
++        (Modifiers::SUPER, xkb::MOD_NAME_LOGO, Keysym::Super_L),
++    ];
++    for (modifier, name, modifier_sym) in wanted {
++        if modifiers.contains(modifier) || (shifted && modifier == Modifiers::SHIFT) {
++            let index = keymap.mod_get_index(name);
++            if index == xkb::MOD_INVALID {
++                return None;
++            }
++            keys.mask |= 1 << index;
++            keys.modifiers.push(find_key(keymap, 0, modifier_sym)?.0);
++        }
++    }
++    Some(keys)
++}
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index d852710..03d14ba 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -47,6 +47,7 @@ const FEATURES: &[&str] = &[
+     "screenshot-copy-option",
+     "screenshot-notification-option",
+     "screenshot-result",
++    "swipe-gestures",
+ ];
+ 
+ pub struct IpcServer {
+diff --git a/src/tests/client.rs b/src/tests/client.rs
+index a8d5054..96c8e47 100644
+--- a/src/tests/client.rs
++++ b/src/tests/client.rs
+@@ -37,6 +37,8 @@ use wayland_client::protocol::wl_output::{self, WlOutput};
+ use wayland_client::protocol::wl_pointer::WlPointer;
+ use wayland_client::protocol::wl_registry::{self, WlRegistry};
+ use wayland_client::protocol::wl_seat::WlSeat;
++use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
++use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
+ use wayland_client::protocol::wl_surface::{self, WlSurface};
+ use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
+ 
+@@ -70,6 +72,7 @@ pub struct State {
+     pub input: Vec<String>,
+     pub pointer: Option<WlPointer>,
+     pub gestures: Option<ZwpPointerGesturesV1>,
++    pub lock_manager: Option<ExtSessionLockManagerV1>,
+ }
+ 
+ pub struct Window {
+@@ -198,6 +201,7 @@ impl Client {
+             input: Vec::new(),
+             pointer: None,
+             gestures: None,
++            lock_manager: None,
+         };
+ 
+         Self {
+@@ -248,6 +252,11 @@ impl Client {
+         self.state.layer(surface)
+     }
+ 
++    pub fn lock(&mut self) -> ExtSessionLockV1 {
++        let manager = self.state.lock_manager.as_ref().unwrap();
++        manager.lock(&self.qh, ())
++    }
++
+     pub fn output(&mut self, name: &str) -> WlOutput {
+         self.state
+             .outputs
+@@ -537,6 +546,8 @@ impl Dispatch<WlRegistry, ()> for State {
+                 } else if interface == WpViewporter::interface().name {
+                     let version = min(version, WpViewporter::interface().version);
+                     state.viewporter = Some(registry.bind(name, version, qh, ()));
++                } else if interface == ExtSessionLockManagerV1::interface().name {
++                    state.lock_manager = Some(registry.bind(name, 1, qh, ()));
+                 } else if interface == WlSeat::interface().name {
+                     let seat: WlSeat = registry.bind(name, min(version, 5), qh, ());
+                     seat.get_keyboard(qh, ());
+@@ -897,3 +908,27 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for State {
+         state.input.push(line);
+     }
+ }
++
++impl Dispatch<ExtSessionLockManagerV1, ()> for State {
++    fn event(
++        _state: &mut Self,
++        _proxy: &ExtSessionLockManagerV1,
++        _event: <ExtSessionLockManagerV1 as wayland_client::Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++impl Dispatch<ExtSessionLockV1, ()> for State {
++    fn event(
++        _state: &mut Self,
++        _proxy: &ExtSessionLockV1,
++        _event: <ExtSessionLockV1 as wayland_client::Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
++    }
++}
+diff --git a/src/tests/swipes.rs b/src/tests/swipes.rs
+index b27c624..a7d95b0 100644
+--- a/src/tests/swipes.rs
++++ b/src/tests/swipes.rs
+@@ -1,8 +1,13 @@
+ use niri_config::Config;
+-use smithay::utils::Point;
++use smithay::backend::input::KeyState;
++use smithay::input::keyboard::{FilterResult, Keycode};
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::{
++    zwlr_layer_shell_v1, zwlr_layer_surface_v1,
++};
++use smithay::utils::{Point, SERIAL_COUNTER};
+ use wayland_client::protocol::wl_surface::WlSurface;
+ 
+-use super::client::ClientId;
++use super::client::{ClientId, LayerConfigureProps};
+ use super::*;
+ use crate::input::swipe_split::SplitSwipe;
+ 
+@@ -104,3 +109,200 @@ fn a_swipe_too_short_to_decide_does_nothing() {
+     f.roundtrip(id);
+     assert!(f.client(id).state.input.is_empty());
+ }
++
++const BROWSER: &str = r#"
++gestures { swipes {
++    app "Browser" app-id="^browser$" {
++        left "Ctrl+Page_Down"
++        right "Ctrl+Page_Up"
++        repeat-distance 100
++    }
++    app "Once" app-id="^once$" { left "Ctrl+Shift+Tab"; right "forward"; }
++    app "Quiet" app-id="^quiet$" { left "none"; right "plus"; }
++}; }
++binds { Ctrl+Page_Down { toggle-overview; }; }
++"#;
++
++/// Fingers moving by `x` with natural scrolling on, in one swipe.
++fn swipe(f: &mut Fixture, moves: &[f64]) {
++    f.niri_state().split_swipe_begin(4);
++    for x in moves {
++        // Natural scrolling turns the delta around before niri's gestures see it.
++        f.niri_state()
++            .split_swipe_update((-x, 0.), Point::from((*x, 0.)), 0);
++    }
++    f.niri_state().split_swipe_end(0, false);
++}
++
++fn received(f: &mut Fixture, id: ClientId) -> Vec<String> {
++    f.double_roundtrip(id);
++    std::mem::take(&mut f.client(id).state.input)
++}
++
++// Evdev codes.
++const CTRL: u32 = 29;
++const SHIFT: u32 = 42;
++const TAB: u32 = 15;
++const EQUAL: u32 = 13;
++const PAGE_UP: u32 = 104;
++const PAGE_DOWN: u32 = 109;
++
++fn typed(modifiers: &[u32], mask: u32, key: u32) -> Vec<String> {
++    let mut lines = Vec::new();
++    lines.extend(modifiers.iter().map(|m| format!("key {m} down")));
++    lines.push(format!("mods {mask}"));
++    lines.push(format!("key {key} down"));
++    lines.push(format!("key {key} up"));
++    lines.extend(modifiers.iter().rev().map(|m| format!("key {m} up")));
++    lines.push(String::from("mods 0"));
++    lines
++}
++
++#[test]
++fn a_chord_is_typed_whole_and_runs_no_bind() {
++    let (mut f, id, _) = set_up(BROWSER, "browser");
++    swipe(&mut f, &[-60., -60.]);
++    assert_eq!(received(&mut f, id), typed(&[CTRL], 4, PAGE_DOWN));
++    assert!(!f.niri().layout.is_overview_open());
++    swipe(&mut f, &[120.]);
++    assert_eq!(received(&mut f, id), typed(&[CTRL], 4, PAGE_UP));
++    assert!(f
++        .niri()
++        .seat
++        .get_keyboard()
++        .unwrap()
++        .pressed_keys()
++        .is_empty());
++}
++
++#[test]
++fn a_repeating_swipe_steps_and_steps_back() {
++    let (mut f, id, _) = set_up(BROWSER, "browser");
++    swipe(&mut f, &[-99.]);
++    assert!(received(&mut f, id).is_empty());
++    swipe(&mut f, &[-150., -200., 150.]);
++    let mut expected = Vec::new();
++    for _ in 0..3 {
++        expected.extend(typed(&[CTRL], 4, PAGE_DOWN));
++    }
++    expected.extend(typed(&[CTRL], 4, PAGE_UP));
++    assert_eq!(received(&mut f, id), expected);
++}
++
++#[test]
++fn a_swipe_fires_once_unless_told_to_repeat() {
++    let (mut f, id, _) = set_up(BROWSER, "once");
++    swipe(&mut f, &[-500., -500.]);
++    assert_eq!(received(&mut f, id), typed(&[CTRL, SHIFT], 5, TAB));
++    // The other side of the same entry is the client's own.
++    swipe(&mut f, &[500.]);
++    assert_eq!(
++        received(&mut f, id),
++        ["swipe begin 4", "swipe update 500 0", "swipe end 0"]
++    );
++}
++
++#[test]
++fn nothing_means_nothing_and_shift_comes_with_the_key() {
++    let (mut f, id, _) = set_up(BROWSER, "quiet");
++    swipe(&mut f, &[-500.]);
++    assert!(received(&mut f, id).is_empty());
++    swipe(&mut f, &[500.]);
++    assert_eq!(received(&mut f, id), typed(&[SHIFT], 1, EQUAL));
++}
++
++#[test]
++fn an_app_without_an_entry_gets_the_swipe() {
++    let (mut f, id, _) = set_up(BROWSER, "browser-like");
++    swipe(&mut f, &[-200.]);
++    assert_eq!(
++        received(&mut f, id),
++        ["swipe begin 4", "swipe update -200 0", "swipe end 0"]
++    );
++}
++
++#[test]
++fn directions_can_be_swapped() {
++    let config = BROWSER.replace("swipes {", "swipes { swap-directions;");
++    let (mut f, id, _) = set_up(&config, "browser");
++    swipe(&mut f, &[-120.]);
++    assert_eq!(received(&mut f, id), typed(&[CTRL], 4, PAGE_UP));
++}
++
++#[test]
++fn a_held_modifier_is_not_released() {
++    let (mut f, id, _) = set_up(BROWSER, "browser");
++    let keyboard = f.niri().seat.get_keyboard().unwrap();
++    let state = f.niri_state();
++    keyboard.input::<(), _>(
++        state,
++        Keycode::new(CTRL + 8),
++        KeyState::Pressed,
++        SERIAL_COUNTER.next_serial(),
++        0,
++        |_, _, _| FilterResult::Forward,
++    );
++    received(&mut f, id);
++    swipe(&mut f, &[-120.]);
++    let lines = received(&mut f, id);
++    assert!(!lines.iter().any(|l| l.starts_with("key 29 ")), "{lines:?}");
++    // The real state comes back: Ctrl still down.
++    assert_eq!(lines.last().unwrap(), "mods 4");
++}
++
++#[test]
++fn a_change_of_focus_ends_the_keys() {
++    let (mut f, id, _) = set_up(BROWSER, "browser");
++    f.niri_state().split_swipe_begin(4);
++    f.niri_state()
++        .split_swipe_update((120., 0.), Point::default(), 0);
++    received(&mut f, id);
++    open(&mut f, id, "browser");
++    received(&mut f, id);
++    f.niri_state()
++        .split_swipe_update((500., 0.), Point::default(), 0);
++    assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
++    assert!(received(&mut f, id).is_empty());
++}
++
++#[test]
++fn nothing_is_typed_into_a_layer_surface() {
++    let (mut f, id, _) = set_up(BROWSER, "browser");
++    let layer = f
++        .client(id)
++        .create_layer(None, zwlr_layer_shell_v1::Layer::Overlay, "panel");
++    let surface = layer.surface.clone();
++    layer.set_configure_props(LayerConfigureProps {
++        size: Some((100, 100)),
++        kb_interactivity: Some(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive),
++        ..Default::default()
++    });
++    layer.commit();
++    f.roundtrip(id);
++    let layer = f.client(id).layer(&surface);
++    layer.attach_new_buffer();
++    layer.set_size(100, 100);
++    layer.ack_last_and_commit();
++    f.double_roundtrip(id);
++    received(&mut f, id);
++
++    assert!(!f
++        .niri_state()
++        .send_chord("Ctrl+Page_Down".parse().unwrap(), 0));
++    swipe(&mut f, &[-200.]);
++    let lines = received(&mut f, id);
++    assert!(!lines.iter().any(|l| l.starts_with("key ")), "{lines:?}");
++}
++
++#[test]
++fn nothing_is_typed_while_locked() {
++    let (mut f, id, _) = set_up(BROWSER, "browser");
++    let _lock = f.client(id).lock();
++    f.double_roundtrip(id);
++    received(&mut f, id);
++    assert!(!f
++        .niri_state()
++        .send_chord("Ctrl+Page_Down".parse().unwrap(), 0));
++    swipe(&mut f, &[-200.]);
++    assert!(received(&mut f, id).is_empty());
++}

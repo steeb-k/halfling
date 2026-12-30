@@ -1,0 +1,656 @@
+With `gestures { swipes }` in the config, the finger count that opens the
+overview waits for the same travel as the window control swipe and then goes by
+axis: up and down open and close the overview, 1:1 as before; left and right are
+passed to the client through the pointer-gestures protocol. `window-fingers 4`
+swaps the two finger counts in all four directions. Without the section nothing
+changes.
+
+Why: a fixed layout of touchpad swipes with a place left for the application.
+
+Used by: the gesture settings written by crates/halfling-niri/src/gestures.rs.
+
+Present at run time: see "swipe-gestures" (the next patch).
+
+diff --git a/niri-config/src/gestures.rs b/niri-config/src/gestures.rs
+index dcf296a..87d35d0 100644
+--- a/niri-config/src/gestures.rs
++++ b/niri-config/src/gestures.rs
+@@ -1,14 +1,16 @@
+ use crate::utils::MergeWith;
+ use crate::FloatOrInt;
+ 
+-#[derive(Debug, Default, Clone, Copy, PartialEq)]
++#[derive(Debug, Default, Clone, PartialEq)]
+ pub struct Gestures {
+     pub dnd_edge_view_scroll: DndEdgeViewScroll,
+     pub dnd_edge_workspace_switch: DndEdgeWorkspaceSwitch,
+     pub hot_corners: HotCorners,
++    /// Present: the finger count that opens the overview is split by axis.
++    pub swipes: Option<Swipes>,
+ }
+ 
+-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
++#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+ pub struct GesturesPart {
+     #[knuffel(child)]
+     pub dnd_edge_view_scroll: Option<DndEdgeViewScrollPart>,
+@@ -16,6 +18,8 @@ pub struct GesturesPart {
+     pub dnd_edge_workspace_switch: Option<DndEdgeWorkspaceSwitchPart>,
+     #[knuffel(child)]
+     pub hot_corners: Option<HotCorners>,
++    #[knuffel(child)]
++    pub swipes: Option<SwipesPart>,
+ }
+ 
+ impl MergeWith<GesturesPart> for Gestures {
+@@ -26,6 +30,11 @@ impl MergeWith<GesturesPart> for Gestures {
+             dnd_edge_workspace_switch,
+         );
+         merge_clone!((self, part), hot_corners);
++        if let Some(part) = &part.swipes {
++            self.swipes
++                .get_or_insert_with(Swipes::default)
++                .merge_with(part);
++        }
+     }
+ }
+ 
+@@ -110,3 +119,53 @@ pub struct HotCorners {
+     #[knuffel(child)]
+     pub bottom_right: bool,
+ }
++
++#[derive(Debug, Clone, PartialEq)]
++pub struct Swipes {
++    /// The finger count (3 or 4) that moves through columns and workspaces. The other one opens
++    /// and closes the overview vertically and belongs to the application horizontally.
++    pub window_fingers: u32,
++}
++
++impl Default for Swipes {
++    fn default() -> Self {
++        Self { window_fingers: 3 }
++    }
++}
++
++#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
++pub struct SwipesPart {
++    #[knuffel(child, unwrap(argument))]
++    pub window_fingers: Option<FloatOrInt<3, 4>>,
++}
++
++impl MergeWith<SwipesPart> for Swipes {
++    fn merge_with(&mut self, part: &SwipesPart) {
++        if let Some(fingers) = part.window_fingers {
++            self.window_fingers = fingers.0.round() as u32;
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::Config;
++
++    fn swipes(text: &str) -> Option<super::Swipes> {
++        Config::parse_mem(text).unwrap().gestures.swipes
++    }
++
++    #[test]
++    fn swipes_are_off_unless_configured() {
++        assert_eq!(swipes(""), None);
++        assert_eq!(swipes("gestures { hot-corners { off; }; }"), None);
++        assert_eq!(swipes("gestures { swipes; }").unwrap().window_fingers, 3);
++    }
++
++    #[test]
++    fn window_fingers_are_three_or_four() {
++        let four = swipes("gestures { swipes { window-fingers 4; }; }").unwrap();
++        assert_eq!(four.window_fingers, 4);
++        assert!(Config::parse_mem("gestures { swipes { window-fingers 5; }; }").is_err());
++    }
++}
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 8902e23..78ddf30 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -64,6 +64,7 @@ pub mod resize_grab;
+ pub mod scroll_swipe_gesture;
+ pub mod scroll_tracker;
+ pub mod spatial_movement_grab;
++pub mod swipe_split;
+ pub mod swipe_tracker;
+ pub mod touch_overview_grab;
+ pub mod touch_resize_grab;
+@@ -3782,14 +3783,14 @@ impl State {
+             return;
+         }
+ 
+-        if event.fingers() == 3 {
++        let (window_fingers, overview_fingers) = self.swipe_finger_counts();
++        if event.fingers() == window_fingers {
+             self.niri.gesture_swipe_3f_cumulative = Some((0., 0.));
+ 
+             // We handled this event.
+             return;
+-        } else if event.fingers() == 4 {
+-            self.niri.layout.overview_gesture_begin();
+-            self.niri.queue_redraw_all();
++        } else if event.fingers() == overview_fingers {
++            self.split_swipe_begin(overview_fingers);
+ 
+             // We handled this event.
+             return;
+@@ -3840,6 +3841,11 @@ impl State {
+ 
+         let is_overview_open = self.niri.layout.is_overview_open();
+ 
++        if self.split_swipe_update((delta_x, delta_y), event.delta(), event.time_msec()) {
++            // We handled this event.
++            return;
++        }
++
+         if let Some((cx, cy)) = &mut self.niri.gesture_swipe_3f_cumulative {
+             *cx += delta_x;
+             *cy += delta_y;
+@@ -3936,6 +3942,11 @@ impl State {
+     fn on_gesture_swipe_end<I: InputBackend>(&mut self, event: I::GestureSwipeEndEvent) {
+         self.niri.gesture_swipe_3f_cumulative = None;
+ 
++        if self.split_swipe_end(event.time_msec(), event.cancelled()) {
++            // We handled this event.
++            return;
++        }
++
+         let mut handled = false;
+         let res = self.niri.layout.workspace_switch_gesture_end(Some(true));
+         if let Some(output) = res {
+diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
+new file mode 100644
+index 0000000..b2a6fc9
+--- /dev/null
++++ b/src/input/swipe_split.rs
+@@ -0,0 +1,146 @@
++//! With `gestures { swipes }` configured, the finger count that opens the overview waits for the
++//! same travel as the window control swipe and then goes by axis: vertical is the overview,
++//! horizontal belongs to the application.
++
++use smithay::input::pointer::{
++    GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
++};
++use smithay::utils::{Logical, Point, SERIAL_COUNTER};
++
++use crate::niri::State;
++
++/// Travel before the axis is decided, as for the window control swipe.
++const THRESHOLD: f64 = 16.;
++
++#[derive(Debug, Clone, PartialEq)]
++pub enum SplitSwipe {
++    /// Nothing decided. `travel` has natural scrolling applied, `raw` is what a client would get.
++    Undecided {
++        fingers: u32,
++        travel: (f64, f64),
++        raw: Point<f64, Logical>,
++    },
++    /// The overview gesture runs as usual.
++    Overview,
++    /// The client under the pointer has been told about the swipe.
++    Forwarded,
++}
++
++impl State {
++    /// The finger counts for window control, and for the overview and the application.
++    pub fn swipe_finger_counts(&self) -> (u32, u32) {
++        match &self.niri.config.borrow().gestures.swipes {
++            Some(swipes) => (swipes.window_fingers, 7 - swipes.window_fingers),
++            None => (3, 4),
++        }
++    }
++
++    pub fn split_swipe_begin(&mut self, fingers: u32) {
++        if self.niri.config.borrow().gestures.swipes.is_some() {
++            self.niri.split_swipe = Some(SplitSwipe::Undecided {
++                fingers,
++                travel: (0., 0.),
++                raw: Point::default(),
++            });
++        } else {
++            self.niri.layout.overview_gesture_begin();
++            self.niri.queue_redraw_all();
++        }
++    }
++
++    /// Returns whether the event is used up; otherwise it goes the usual way.
++    pub fn split_swipe_update(
++        &mut self,
++        delta: (f64, f64),
++        raw_delta: Point<f64, Logical>,
++        time: u32,
++    ) -> bool {
++        let (fingers, travel, raw) = match &mut self.niri.split_swipe {
++            Some(SplitSwipe::Undecided {
++                fingers,
++                travel,
++                raw,
++            }) => (fingers, travel, raw),
++            Some(SplitSwipe::Forwarded) => {
++                self.forward_swipe_update(raw_delta, time);
++                return true;
++            }
++            _ => return false,
++        };
++
++        travel.0 += delta.0;
++        travel.1 += delta.1;
++        *raw += raw_delta;
++        let (fingers, (x, y), raw) = (*fingers, *travel, *raw);
++
++        if x * x + y * y < THRESHOLD * THRESHOLD {
++            return true;
++        }
++
++        if x.abs() > y.abs() {
++            self.forward_swipe(fingers, raw, time);
++            true
++        } else {
++            self.niri.split_swipe = Some(SplitSwipe::Overview);
++            self.niri.layout.overview_gesture_begin();
++            self.niri.queue_redraw_all();
++            // This delta is the overview gesture's first.
++            false
++        }
++    }
++
++    /// Tells the client about a swipe whose beginning was held back.
++    fn forward_swipe(&mut self, fingers: u32, travel: Point<f64, Logical>, time: u32) {
++        self.niri.split_swipe = Some(SplitSwipe::Forwarded);
++
++        let pointer = self.niri.seat.get_pointer().unwrap();
++        if self.update_pointer_contents() {
++            pointer.frame(self);
++        }
++
++        let serial = SERIAL_COUNTER.next_serial();
++        pointer.gesture_swipe_begin(
++            self,
++            &GestureSwipeBeginEvent {
++                serial,
++                time,
++                fingers,
++            },
++        );
++        self.forward_swipe_update(travel, time);
++    }
++
++    fn forward_swipe_update(&mut self, delta: Point<f64, Logical>, time: u32) {
++        let pointer = self.niri.seat.get_pointer().unwrap();
++        if self.update_pointer_contents() {
++            pointer.frame(self);
++        }
++
++        pointer.gesture_swipe_update(self, &GestureSwipeUpdateEvent { time, delta });
++    }
++
++    /// Returns whether the event is used up; otherwise it goes the usual way.
++    pub fn split_swipe_end(&mut self, time: u32, cancelled: bool) -> bool {
++        match self.niri.split_swipe.take() {
++            Some(SplitSwipe::Undecided { .. }) => true,
++            Some(SplitSwipe::Forwarded) => {
++                let pointer = self.niri.seat.get_pointer().unwrap();
++                if self.update_pointer_contents() {
++                    pointer.frame(self);
++                }
++
++                let serial = SERIAL_COUNTER.next_serial();
++                pointer.gesture_swipe_end(
++                    self,
++                    &GestureSwipeEndEvent {
++                        serial,
++                        time,
++                        cancelled,
++                    },
++                );
++                true
++            }
++            Some(SplitSwipe::Overview) | None => false,
++        }
++    }
++}
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index 5c4dd63..00411cf 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -651,7 +651,7 @@ impl Options {
+         Self {
+             layout: config.layout.clone(),
+             animations: config.animations.clone(),
+-            gestures: config.gestures,
++            gestures: config.gestures.clone(),
+             overview: config.overview,
+             blur: config.blur,
+             disable_resize_throttling: config.debug.disable_resize_throttling,
+diff --git a/src/niri.rs b/src/niri.rs
+index c38d7b8..80c2c16 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -132,6 +132,7 @@ use crate::handlers::{configure_lock_surface, XDG_ACTIVATION_TOKEN_TIMEOUT};
+ use crate::input::pick_color_grab::PickColorGrab;
+ use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
+ use crate::input::scroll_tracker::ScrollTracker;
++use crate::input::swipe_split::SplitSwipe;
+ use crate::input::{
+     apply_libinput_settings, mods_with_finger_scroll_binds, mods_with_mouse_binds,
+     mods_with_wheel_binds, TabletData,
+@@ -372,6 +373,7 @@ pub struct Niri {
+     pub pointer_inside_hot_corner: bool,
+     pub tablet_cursor_location: Option<Point<f64, Logical>>,
+     pub gesture_swipe_3f_cumulative: Option<(f64, f64)>,
++    pub split_swipe: Option<SplitSwipe>,
+     pub overview_scroll_swipe_gesture: ScrollSwipeGesture,
+     pub vertical_wheel_tracker: ScrollTracker,
+     pub horizontal_wheel_tracker: ScrollTracker,
+@@ -2608,6 +2610,7 @@ impl Niri {
+             pointer_inside_hot_corner: false,
+             tablet_cursor_location: None,
+             gesture_swipe_3f_cumulative: None,
++            split_swipe: None,
+             overview_scroll_swipe_gesture: ScrollSwipeGesture::new(),
+             vertical_wheel_tracker: ScrollTracker::new(120),
+             horizontal_wheel_tracker: ScrollTracker::new(120),
+diff --git a/src/tests/client.rs b/src/tests/client.rs
+index 7776b6a..a8d5054 100644
+--- a/src/tests/client.rs
++++ b/src/tests/client.rs
+@@ -10,6 +10,10 @@ use std::time::Duration;
+ use calloop::EventLoop;
+ use calloop_wayland_source::WaylandSource;
+ use single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
++use smithay::reexports::wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::{
++    self, ZwpPointerGestureSwipeV1,
++};
++use smithay::reexports::wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
+ use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
+ use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+ use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+@@ -28,8 +32,11 @@ use wayland_client::protocol::wl_buffer::{self, WlBuffer};
+ use wayland_client::protocol::wl_callback::{self, WlCallback};
+ use wayland_client::protocol::wl_compositor::WlCompositor;
+ use wayland_client::protocol::wl_display::WlDisplay;
++use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
+ use wayland_client::protocol::wl_output::{self, WlOutput};
++use wayland_client::protocol::wl_pointer::WlPointer;
+ use wayland_client::protocol::wl_registry::{self, WlRegistry};
++use wayland_client::protocol::wl_seat::WlSeat;
+ use wayland_client::protocol::wl_surface::{self, WlSurface};
+ use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
+ 
+@@ -58,6 +65,11 @@ pub struct State {
+ 
+     pub windows: Vec<Window>,
+     pub layers: Vec<LayerSurface>,
++
++    /// What the keyboard and the pointer's swipe gesture received, one line per event.
++    pub input: Vec<String>,
++    pub pointer: Option<WlPointer>,
++    pub gestures: Option<ZwpPointerGesturesV1>,
+ }
+ 
+ pub struct Window {
+@@ -183,6 +195,9 @@ impl Client {
+             viewporter: None,
+             windows: Vec::new(),
+             layers: Vec::new(),
++            input: Vec::new(),
++            pointer: None,
++            gestures: None,
+         };
+ 
+         Self {
+@@ -369,6 +384,10 @@ impl Window {
+         self.xdg_toplevel.set_parent(parent);
+     }
+ 
++    pub fn set_app_id(&self, app_id: &str) {
++        self.xdg_toplevel.set_app_id(app_id.to_owned());
++    }
++
+     pub fn set_title(&self, title: &str) {
+         self.xdg_toplevel.set_title(title.to_owned());
+     }
+@@ -518,6 +537,20 @@ impl Dispatch<WlRegistry, ()> for State {
+                 } else if interface == WpViewporter::interface().name {
+                     let version = min(version, WpViewporter::interface().version);
+                     state.viewporter = Some(registry.bind(name, version, qh, ()));
++                } else if interface == WlSeat::interface().name {
++                    let seat: WlSeat = registry.bind(name, min(version, 5), qh, ());
++                    seat.get_keyboard(qh, ());
++                    let pointer = seat.get_pointer(qh, ());
++                    if let Some(gestures) = &state.gestures {
++                        gestures.get_swipe_gesture(&pointer, qh, ());
++                    }
++                    state.pointer = Some(pointer);
++                } else if interface == ZwpPointerGesturesV1::interface().name {
++                    let gestures: ZwpPointerGesturesV1 = registry.bind(name, 1, qh, ());
++                    if let Some(pointer) = &state.pointer {
++                        gestures.get_swipe_gesture(pointer, qh, ());
++                    }
++                    state.gestures = Some(gestures);
+                 } else if interface == WlOutput::interface().name {
+                     let version = min(version, WlOutput::interface().version);
+                     let output = registry.bind(name, version, qh, ());
+@@ -775,3 +808,92 @@ impl Dispatch<WpViewport, ()> for State {
+         unreachable!()
+     }
+ }
++
++impl Dispatch<WlSeat, ()> for State {
++    fn event(
++        _state: &mut Self,
++        _proxy: &WlSeat,
++        _event: <WlSeat as wayland_client::Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++impl Dispatch<WlPointer, ()> for State {
++    fn event(
++        _state: &mut Self,
++        _proxy: &WlPointer,
++        _event: <WlPointer as wayland_client::Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++impl Dispatch<WlKeyboard, ()> for State {
++    fn event(
++        state: &mut Self,
++        _proxy: &WlKeyboard,
++        event: <WlKeyboard as wayland_client::Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
++        let line = match event {
++            wl_keyboard::Event::Key {
++                key,
++                state: key_state,
++                ..
++            } => {
++                let down =
++                    key_state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed);
++                format!("key {key} {}", if down { "down" } else { "up" })
++            }
++            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
++                format!("mods {mods_depressed}")
++            }
++            _ => return,
++        };
++        state.input.push(line);
++    }
++}
++
++impl Dispatch<ZwpPointerGesturesV1, ()> for State {
++    fn event(
++        _state: &mut Self,
++        _proxy: &ZwpPointerGesturesV1,
++        _event: <ZwpPointerGesturesV1 as wayland_client::Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++impl Dispatch<ZwpPointerGestureSwipeV1, ()> for State {
++    fn event(
++        state: &mut Self,
++        _proxy: &ZwpPointerGestureSwipeV1,
++        event: <ZwpPointerGestureSwipeV1 as wayland_client::Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
++        let line = match event {
++            zwp_pointer_gesture_swipe_v1::Event::Begin { fingers, .. } => {
++                format!("swipe begin {fingers}")
++            }
++            zwp_pointer_gesture_swipe_v1::Event::Update { dx, dy, .. } => {
++                format!("swipe update {dx} {dy}")
++            }
++            zwp_pointer_gesture_swipe_v1::Event::End { cancelled, .. } => {
++                format!("swipe end {cancelled}")
++            }
++            _ => return,
++        };
++        state.input.push(line);
++    }
++}
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index d084dfa..b5917ce 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -10,5 +10,6 @@ mod fullscreen;
+ mod layer_shell;
+ mod remove_output;
+ mod screenshot;
++mod swipes;
+ mod transactions;
+ mod window_opening;
+diff --git a/src/tests/swipes.rs b/src/tests/swipes.rs
+new file mode 100644
+index 0000000..b27c624
+--- /dev/null
++++ b/src/tests/swipes.rs
+@@ -0,0 +1,106 @@
++use niri_config::Config;
++use smithay::utils::Point;
++use wayland_client::protocol::wl_surface::WlSurface;
++
++use super::client::ClientId;
++use super::*;
++use crate::input::swipe_split::SplitSwipe;
++
++/// niri with the given config and one focused window with the pointer over it.
++fn set_up(config: &str, app_id: &str) -> (Fixture, ClientId, WlSurface) {
++    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
++    f.add_output(1, (1920, 1080));
++    let id = f.add_client();
++    let surface = open(&mut f, id, app_id);
++    f.niri_state().move_cursor(Point::from((300., 300.)));
++    f.double_roundtrip(id);
++    f.client(id).state.input.clear();
++    (f, id, surface)
++}
++
++fn open(f: &mut Fixture, id: ClientId, app_id: &str) -> WlSurface {
++    let window = f.client(id).create_window();
++    let surface = window.surface.clone();
++    window.set_app_id(app_id);
++    window.commit();
++    f.roundtrip(id);
++
++    let window = f.client(id).window(&surface);
++    window.attach_new_buffer();
++    window.set_size(1920, 1080);
++    window.ack_last_and_commit();
++    f.double_roundtrip(id);
++    surface
++}
++
++/// One swipe update with natural scrolling already applied, the raw delta the same.
++fn update(f: &mut Fixture, dx: f64, dy: f64) -> bool {
++    f.niri_state()
++        .split_swipe_update((dx, dy), Point::from((dx, dy)), 0)
++}
++
++#[test]
++fn without_config_the_counts_and_the_overview_are_as_before() {
++    let (mut f, _, _) = set_up("", "a");
++    assert_eq!(f.niri_state().swipe_finger_counts(), (3, 4));
++    f.niri_state().split_swipe_begin(4);
++    assert_eq!(f.niri().split_swipe, None);
++    assert!(!update(&mut f, 100., 0.));
++    // The overview gesture is running from the start.
++    assert!(f.niri().layout.overview_gesture_end());
++}
++
++#[test]
++fn the_finger_counts_can_be_swapped() {
++    let (mut f, _, _) = set_up("gestures { swipes { window-fingers 4; }; }", "a");
++    assert_eq!(f.niri_state().swipe_finger_counts(), (4, 3));
++}
++
++#[test]
++fn a_mostly_vertical_swipe_is_the_overview() {
++    let (mut f, id, _) = set_up("gestures { swipes; }", "a");
++    f.niri_state().split_swipe_begin(4);
++    assert!(update(&mut f, 3., -10.));
++    assert!(!f.niri().layout.overview_gesture_end());
++    f.niri_state().split_swipe_begin(4);
++    assert!(update(&mut f, 3., -10.));
++    // Past the threshold: the event goes on to the overview gesture.
++    assert!(!update(&mut f, 8., -10.));
++    assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Overview));
++    assert!(!update(&mut f, 300., 0.));
++    assert!(!f.niri_state().split_swipe_end(0, false));
++    assert!(f.niri().layout.overview_gesture_end());
++    f.roundtrip(id);
++    assert!(f.client(id).state.input.is_empty());
++}
++
++#[test]
++fn a_sideways_swipe_reaches_the_client_whole() {
++    let (mut f, id, _) = set_up("gestures { swipes; }", "a");
++    f.niri_state().split_swipe_begin(4);
++    assert!(update(&mut f, 10., 1.));
++    assert!(update(&mut f, 10., 2.));
++    assert!(update(&mut f, 5., -50.));
++    assert!(f.niri_state().split_swipe_end(0, false));
++    assert!(!f.niri().layout.overview_gesture_end());
++    f.roundtrip(id);
++    assert_eq!(
++        f.client(id).state.input,
++        [
++            "swipe begin 4",
++            "swipe update 20 3",
++            "swipe update 5 -50",
++            "swipe end 0"
++        ]
++    );
++}
++
++#[test]
++fn a_swipe_too_short_to_decide_does_nothing() {
++    let (mut f, id, _) = set_up("gestures { swipes; }", "a");
++    f.niri_state().split_swipe_begin(4);
++    assert!(update(&mut f, 3., 3.));
++    assert!(f.niri_state().split_swipe_end(0, false));
++    f.roundtrip(id);
++    assert!(f.client(id).state.input.is_empty());
++}
