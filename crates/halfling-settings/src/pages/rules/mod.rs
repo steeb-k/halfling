@@ -154,12 +154,12 @@ impl Page {
         body.set_margin_end(12);
 
         let buttons = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let choose = gtk::Button::with_label("Choose a Window…");
+        let choose = gtk::Button::with_label("Choose a window…");
         choose.add_css_class("suggested-action");
         choose.add_css_class("pill");
-        let list = gtk::Button::with_label("From a List…");
+        let list = gtk::Button::with_label("From a list…");
         list.add_css_class("pill");
-        let add = gtk::Button::with_label("Empty Rule");
+        let add = gtk::Button::with_label("Empty rule");
         add.add_css_class("pill");
         let others = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         others.set_homogeneous(true);
@@ -187,7 +187,7 @@ impl Page {
         );
         let builtin_list = boxed();
         let builtin = group(
-            "Built In",
+            "Built in",
             "halfling writes this itself, before your rules.",
             &builtin_list,
         );
@@ -229,7 +229,7 @@ impl Page {
                     ..WindowRule::default()
                 };
                 let opened = Opened {
-                    heading: "New Rule",
+                    heading: "New rule",
                     rule,
                     window: None,
                 };
@@ -304,7 +304,7 @@ impl Page {
         if now.rules.is_empty() {
             self.own.append(&if now.unreadable {
                 row(
-                    "Not Shown",
+                    "Not shown",
                     "The config file has an error. The rules in it are back when it is fixed.",
                 )
             } else {
@@ -374,7 +374,7 @@ impl Page {
         line.connect_activated(move |_| {
             if let Some(page) = weak.upgrade() {
                 let opened = Opened {
-                    heading: "Edit Rule",
+                    heading: "Edit rule",
                     rule: old.clone(),
                     window: None,
                 };
@@ -434,8 +434,8 @@ impl Page {
             });
         };
         for (label, to, can) in [
-            ("Move Up", at.saturating_sub(1), at > 0),
-            ("Move Down", at + 1, at + 1 < count),
+            ("Move up", at.saturating_sub(1), at > 0),
+            ("Move down", at + 1, at + 1 < count),
         ] {
             let old = rule.clone();
             act(
@@ -723,7 +723,7 @@ impl Page {
                     &page.rules(),
                 );
                 let opened = Opened {
-                    heading: "New Rule",
+                    heading: "New rule",
                     rule,
                     window: Some(window),
                 };

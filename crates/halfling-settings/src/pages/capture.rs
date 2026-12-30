@@ -259,8 +259,8 @@ fn add_chooser(
     let choose = gtk::Button::from_icon_name("folder-open-symbolic");
     choose.set_valign(gtk::Align::Center);
     choose.add_css_class("flat");
-    choose.set_tooltip_text(Some("Choose a Folder"));
-    choose.update_property(&[gtk::accessible::Property::Label("Choose a Folder")]);
+    choose.set_tooltip_text(Some("Choose a folder"));
+    choose.update_property(&[gtk::accessible::Property::Label("Choose a folder")]);
     entry.add_suffix(&choose);
     let target = Rc::downgrade(group);
     choose.connect_clicked(move |button| {

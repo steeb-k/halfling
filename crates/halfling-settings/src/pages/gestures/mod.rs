@@ -206,17 +206,17 @@ impl Page {
 
         let options = group("", "");
         let enabled = adw::SwitchRow::new();
-        enabled.set_title("Gesture Settings");
+        enabled.set_title("Gesture settings");
         enabled.set_subtitle("Off, niri's own gestures");
         let swap = adw::SwitchRow::new();
-        swap.set_title("Swap Left and Right");
+        swap.set_title("Swap left and right");
         swap.set_subtitle("For the app swipes only");
         let distance = spin_row(
             (*DISTANCE_RANGE.start()).into(),
             (*DISTANCE_RANGE.end()).into(),
         );
         distance.adjustment().set_step_increment(10.0);
-        distance.set_title("Swipe Length");
+        distance.set_title("Swipe length");
         distance.set_subtitle("Travel before an app swipe triggers");
         options.add(&enabled);
         options.add(&swap);
@@ -228,12 +228,12 @@ impl Page {
         );
         let buttons = gtk::Box::new(gtk::Orientation::Vertical, 8);
         buttons.set_margin_bottom(12);
-        let choose = gtk::Button::with_label("Choose a Window…");
+        let choose = gtk::Button::with_label("Choose a window…");
         choose.add_css_class("suggested-action");
         choose.add_css_class("pill");
-        let list = gtk::Button::with_label("From a List…");
+        let list = gtk::Button::with_label("From a list…");
         list.add_css_class("pill");
-        let typed = gtk::Button::with_label("By App ID");
+        let typed = gtk::Button::with_label("By app ID");
         typed.add_css_class("pill");
         let others = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         others.set_homogeneous(true);
@@ -324,7 +324,7 @@ impl Page {
         let weak = Rc::downgrade(self);
         typed.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
-                page.edit("New Entry", GestureApp::default(), None);
+                page.edit("New entry", GestureApp::default(), None);
             }
         });
         for (button, list) in [(choose, false), (list, true)] {
@@ -476,7 +476,7 @@ impl Page {
         let old = app.clone();
         line.connect_activated(move |_| {
             if let Some(page) = weak.upgrade() {
-                page.edit("Edit Entry", old.clone(), Some(at));
+                page.edit("Edit entry", old.clone(), Some(at));
             }
         });
 
@@ -530,8 +530,8 @@ impl Page {
                 new
             })
         };
-        choice("Move Up", moved(at.checked_sub(1)), false);
-        choice("Move Down", moved(Some(at + 1)), false);
+        choice("Move up", moved(at.checked_sub(1)), false);
+        choice("Move down", moved(Some(at + 1)), false);
         let mut without = apps.to_vec();
         without.remove(at);
         choice("Delete", Some(without), true);
@@ -622,7 +622,7 @@ impl Page {
                     .map(|(_, app)| app.clone())
                     .collect();
                 if app.name.is_empty() {
-                    let base = app.app_id.as_ref().map_or("Every App", |id| &id.text);
+                    let base = app.app_id.as_ref().map_or("Every app", |id| &id.text);
                     app.name = unique_name(&others, &shorten(base, 60));
                 } else if others.iter().any(|other| other.name == app.name) {
                     return editor.refuse("Another entry already has this name");
@@ -688,7 +688,7 @@ impl Page {
                 match (answer, app_id) {
                     (Ok(Response::Picked { window: Some(_) }), Some(app_id)) => {
                         let app = for_app(&app_id, &page.gestures().apps);
-                        page.edit("New Entry", app, None);
+                        page.edit("New entry", app, None);
                     }
                     (Ok(Response::Picked { window: Some(_) }), None) => {
                         page.toast("That window has no app ID, or has closed");

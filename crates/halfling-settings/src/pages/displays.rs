@@ -83,7 +83,7 @@ impl Panel {
             .map(|&size| model::resolution_label(size))
             .collect();
         let resolution = combo("Resolution", &size_labels);
-        let refresh = combo("Refresh Rate", &[]);
+        let refresh = combo("Refresh rate", &[]);
         let scale = combo("Scale", &[]);
         let names: Vec<_> = ORIENTATIONS
             .iter()
@@ -92,7 +92,7 @@ impl Panel {
         let orientation = combo("Orientation", &names);
         let vrr = display
             .vrr_supported
-            .then(|| switch("Variable Refresh Rate"));
+            .then(|| switch("Variable refresh rate"));
         let position = with_position.then(|| (spin("X Position"), spin("Y Position")));
 
         group.add(&enabled);
@@ -305,7 +305,7 @@ impl Displays {
         root.add_bottom_bar(&bar);
         let banner = adw::Banner::new("");
         banner.set_use_markup(false);
-        banner.set_button_label(Some("Keep Changes"));
+        banner.set_button_label(Some("Keep changes"));
         banner.set_visible(false);
         root.add_top_bar(&banner);
 

@@ -90,32 +90,32 @@ macro_rules! colors {
         [
             field(
                 concat!($table, ".active_color"),
-                "Active Color",
+                "Active color",
                 Kind::Color,
             ),
             field(
                 concat!($table, ".inactive_color"),
-                "Inactive Color",
+                "Inactive color",
                 Kind::Color,
             ),
             field(
                 concat!($table, ".urgent_color"),
-                "Urgent Color",
+                "Urgent color",
                 Kind::Color,
             ),
             field(
                 concat!($table, ".active_gradient"),
-                "Active Gradient",
+                "Active gradient",
                 Kind::Gradient,
             ),
             field(
                 concat!($table, ".inactive_gradient"),
-                "Inactive Gradient",
+                "Inactive gradient",
                 Kind::Gradient,
             ),
             field(
                 concat!($table, ".urgent_gradient"),
-                "Urgent Gradient",
+                "Urgent gradient",
                 Kind::Gradient,
             ),
         ]
@@ -144,64 +144,64 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Opening",
         fields: &[
-            field("open_floating", "Open Floating", Kind::Flag),
-            field("open_maximized", "Open Maximized", Kind::Flag),
+            field("open_floating", "Open floating", Kind::Flag),
+            field("open_maximized", "Open maximized", Kind::Flag),
             field(
                 "open_maximized_to_edges",
-                "Open Maximized to Edges",
+                "Open maximized to edges",
                 Kind::Flag,
             ),
-            field("open_fullscreen", "Open Fullscreen", Kind::Flag),
-            field("open_focused", "Focus When Opening", Kind::Flag),
+            field("open_fullscreen", "Open fullscreen", Kind::Flag),
+            field("open_focused", "Focus when opening", Kind::Flag),
             field(
                 "open_on_output",
-                "Open on Output",
+                "Open on output",
                 Kind::Name(Suggest::Outputs),
             ),
             field(
                 "open_on_workspace",
-                "Open on Workspace",
+                "Open on workspace",
                 Kind::Name(Suggest::Workspaces),
             ),
-            field("default_column_width", "Default Width", Kind::Size),
-            field("default_window_height", "Default Height", Kind::Size),
+            field("default_column_width", "Default width", Kind::Size),
+            field("default_window_height", "Default height", Kind::Size),
             field(
                 "default_floating_position",
-                "Floating Position",
+                "Floating position",
                 Kind::Position,
             ),
             field(
                 "default_column_display",
-                "Column Display",
+                "Column display",
                 Kind::Choice(&[("normal", "Normal"), ("tabbed", "Tabbed")]),
             ),
         ],
     },
     Section {
-        title: "Size Limits",
+        title: "Size limits",
         fields: &[
-            pixels("min_width", "Minimum Width"),
-            pixels("max_width", "Maximum Width"),
-            pixels("min_height", "Minimum Height"),
-            pixels("max_height", "Maximum Height"),
+            pixels("min_width", "Minimum width"),
+            pixels("max_width", "Maximum width"),
+            pixels("min_height", "Minimum height"),
+            pixels("max_height", "Maximum height"),
         ],
     },
     Section {
         title: "Looks",
         fields: &[
             number("opacity", "Opacity", (0.0, 1.0, 0.05, 0.9)),
-            field("corner_radius", "Corner Radius", Kind::Corners),
-            field("clip_to_geometry", "Clip to Rounded Shape", Kind::Flag),
+            field("corner_radius", "Corner radius", Kind::Corners),
+            field("clip_to_geometry", "Clip to rounded shape", Kind::Flag),
             field(
                 "draw_border_with_background",
-                "Draw Border With Background",
+                "Draw border with background",
                 Kind::Flag,
             ),
-            field("tiled_state", "Tell the Window It Is Tiled", Kind::Flag),
+            field("tiled_state", "Tell the window it is tiled", Kind::Flag),
         ],
     },
     Section {
-        title: "Focus Ring",
+        title: "Focus ring",
         fields: line!("focus_ring"),
     },
     Section {
@@ -215,17 +215,17 @@ pub const SECTIONS: &[Section] = &[
             field("shadow.offset", "Offset", Kind::Offset),
             number("shadow.softness", "Softness", (0.0, 1024.0, 1.0, 30.0)),
             number("shadow.spread", "Spread", (-1024.0, 1024.0, 1.0, 5.0)),
-            field("shadow.draw_behind_window", "Behind the Window", Kind::Flag),
+            field("shadow.draw_behind_window", "Behind the window", Kind::Flag),
             field("shadow.color", "Color", Kind::Color),
-            field("shadow.inactive_color", "Inactive Color", Kind::Color),
+            field("shadow.inactive_color", "Inactive color", Kind::Color),
         ],
     },
     Section {
-        title: "Tab Indicator",
+        title: "Tab indicator",
         fields: &TAB_INDICATOR,
     },
     Section {
-        title: "Background Effect",
+        title: "Background effect",
         fields: &[
             field("background_effect.blur", "Blur", Kind::Flag),
             field("background_effect.xray", "X-Ray", Kind::Flag),
@@ -240,18 +240,18 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Popups",
         fields: &[
-            number("popups.opacity", "Popup Opacity", (0.0, 1.0, 0.05, 0.9)),
-            field("popups.corner_radius", "Popup Corner Radius", Kind::Corners),
-            field("popups.background_effect.blur", "Popup Blur", Kind::Flag),
+            number("popups.opacity", "Popup opacity", (0.0, 1.0, 0.05, 0.9)),
+            field("popups.corner_radius", "Popup corner radius", Kind::Corners),
+            field("popups.background_effect.blur", "Popup blur", Kind::Flag),
             field("popups.background_effect.xray", "Popup X-Ray", Kind::Flag),
             number(
                 "popups.background_effect.noise",
-                "Popup Noise",
+                "Popup noise",
                 (0.0, 1.0, 0.01, 0.02),
             ),
             number(
                 "popups.background_effect.saturation",
-                "Popup Saturation",
+                "Popup saturation",
                 (0.0, 10.0, 0.1, 1.0),
             ),
         ],
@@ -261,7 +261,7 @@ pub const SECTIONS: &[Section] = &[
         fields: &[
             field(
                 "block_out_from",
-                "Hide From Captures",
+                "Hide from captures",
                 // halfling's own recordings are screen captures to niri; only
                 // what goes through the portal counts as a screencast.
                 Kind::Choice(&[
@@ -269,10 +269,10 @@ pub const SECTIONS: &[Section] = &[
                     ("screen-capture", "All captures and recordings"),
                 ]),
             ),
-            field("variable_refresh_rate", "Variable Refresh Rate", Kind::Flag),
+            field("variable_refresh_rate", "Variable refresh rate", Kind::Flag),
             number(
                 "scroll_factor",
-                "Scroll Speed Factor",
+                "Scroll speed factor",
                 (0.0, 100.0, 0.1, 1.0),
             ),
             field(

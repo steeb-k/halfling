@@ -25,29 +25,29 @@ const SWITCH: Choices = &[
 ];
 
 const CHOICES: &[(&str, &str, &str, Choices)] = &[
-    ("tap", "Tap to Click", "", SWITCH),
+    ("tap", "Tap to click", "", SWITCH),
     (
         "natural_scroll",
-        "Natural Scrolling",
+        "Natural scrolling",
         "Content follows the fingers",
         SWITCH,
     ),
     (
         "click_method",
-        "Click Method",
+        "Click method",
         "",
         &[
             ("default", "niri's default"),
-            ("button-areas", "Bottom Corners"),
-            ("clickfinger", "Number of Fingers"),
+            ("button-areas", "Bottom corners"),
+            ("clickfinger", "Number of fingers"),
         ],
     ),
-    ("dwt", "Off While Typing", "", SWITCH),
-    ("dwtp", "Off While Using the Pointing Stick", "", SWITCH),
-    ("drag", "Tap and Drag", "", SWITCH),
+    ("dwt", "Off while typing", "", SWITCH),
+    ("dwtp", "Off while using the pointing stick", "", SWITCH),
+    ("drag", "Tap and drag", "", SWITCH),
     (
         "drag_lock",
-        "Drag Lock",
+        "Drag lock",
         "A drag survives lifting the finger briefly",
         SWITCH,
     ),
@@ -63,18 +63,18 @@ const CHOICES: &[(&str, &str, &str, Choices)] = &[
     ),
     (
         "scroll_method",
-        "Scroll Method",
+        "Scroll method",
         "",
         &[
             ("default", "niri's default"),
-            ("two-finger", "Two Fingers"),
+            ("two-finger", "Two fingers"),
             ("edge", "Edge"),
-            ("no-scroll", "No Scrolling"),
+            ("no-scroll", "No scrolling"),
         ],
     ),
     (
         "tap_button_map",
-        "Two and Three Finger Tap",
+        "Two and three finger tap",
         "",
         &[
             ("default", "niri's default"),
@@ -82,16 +82,16 @@ const CHOICES: &[(&str, &str, &str, Choices)] = &[
             ("left-middle-right", "Middle, Right"),
         ],
     ),
-    ("left_handed", "Left Handed", "Swaps the buttons", SWITCH),
+    ("left_handed", "Left handed", "Swaps the buttons", SWITCH),
     (
         "disabled_on_external_mouse",
-        "Off With a Mouse Plugged In",
+        "Off with a mouse plugged in",
         "",
         SWITCH,
     ),
     (
         "middle_emulation",
-        "Both Buttons for Middle Click",
+        "Both buttons for middle click",
         "",
         SWITCH,
     ),
@@ -99,8 +99,8 @@ const CHOICES: &[(&str, &str, &str, Choices)] = &[
 
 /// Key, title, range, and where an unset slider rests.
 const SCALES: &[(&str, &str, f64, f64, f64)] = &[
-    ("accel_speed", "Pointer Speed", -1.0, 1.0, 0.0),
-    ("scroll_factor", "Scroll Speed", 0.1, 3.0, 1.0),
+    ("accel_speed", "Pointer speed", -1.0, 1.0, 0.0),
+    ("scroll_factor", "Scroll speed", 0.1, 3.0, 1.0),
 ];
 
 /// The value of `key` as a choice list spells it, or as a number.

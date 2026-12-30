@@ -37,7 +37,7 @@ fn told(swipe: &Swipe) -> String {
 impl TestArea {
     pub fn new() -> Rc<Self> {
         let widget = adw::PreferencesGroup::new();
-        widget.set_title("Try It");
+        widget.set_title("Try it");
         let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
         card.add_css_class("card");
         card.set_height_request(140);

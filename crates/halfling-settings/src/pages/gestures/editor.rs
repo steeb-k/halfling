@@ -67,7 +67,7 @@ fn chord_of(key: gdk::Key, held: gdk::ModifierType) -> Option<String> {
 /// Asks for a chord, by pressing it or from the common ones.
 fn capture(parent: &impl IsA<gtk::Widget>, refuse: Refuse, chosen: Rc<dyn Fn(String)>) {
     let dialog = adw::Dialog::new();
-    dialog.set_title("Keys to Send");
+    dialog.set_title("Keys to send");
     dialog.set_content_width(420);
     dialog.set_content_height(560);
 
@@ -178,7 +178,7 @@ impl Side {
         };
         let keys = adw::ActionRow::new();
         keys.set_use_markup(false);
-        let button = gtk::Button::with_label("Press the Keys…");
+        let button = gtk::Button::with_label("Press the keys…");
         button.set_valign(gtk::Align::Center);
         button.set_height_request(40);
         keys.add_suffix(&button);
@@ -288,7 +288,7 @@ impl Editor {
         name.set_text(&app.name);
         naming.add(&name);
 
-        let matching = group("Which App", "Leave the text empty for every app.");
+        let matching = group("Which app", "Leave the text empty for every app.");
         let kind = adw::ComboRow::new();
         kind.set_title("App ID");
         let labels: Vec<&str> = TextKind::ALL.iter().map(|k| k.label()).collect();
@@ -310,10 +310,10 @@ impl Editor {
             "Swipes",
             "With natural scrolling, left and right are the way the fingers move.",
         );
-        let left = Side::new(&swipes, "Swipe Left", &app.left, &dialog, &refuse);
-        let right = Side::new(&swipes, "Swipe Right", &app.right, &dialog, &refuse);
+        let left = Side::new(&swipes, "Swipe left", &app.left, &dialog, &refuse);
+        let right = Side::new(&swipes, "Swipe right", &app.right, &dialog, &refuse);
 
-        let timing = group("How Often", "");
+        let timing = group("How often", "");
         let repeat = adw::SwitchRow::new();
         repeat.set_title("Repeat");
         repeat.set_subtitle("Trigger again the further the fingers go");
@@ -328,8 +328,8 @@ impl Editor {
             timing.add(&row);
             row
         };
-        let every = number("Repeat Every", app.repeat_distance);
-        let distance = number("First Trigger After", app.distance.unwrap_or(general));
+        let every = number("Repeat every", app.repeat_distance);
+        let distance = number("First trigger after", app.distance.unwrap_or(general));
         repeat
             .bind_property("active", &every, "visible")
             .sync_create()

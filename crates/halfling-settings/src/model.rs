@@ -14,7 +14,7 @@ const SMALLEST: (f64, f64) = (640.0, 360.0);
 pub const ORIENTATIONS: [(&str, &str); 8] = [
     ("normal", "Landscape"),
     ("90", "Portrait (90°)"),
-    ("180", "Upside Down (180°)"),
+    ("180", "Upside down (180°)"),
     ("270", "Portrait (270°)"),
     ("flipped", "Flipped"),
     ("flipped-90", "Flipped, 90°"),

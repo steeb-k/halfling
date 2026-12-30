@@ -249,10 +249,10 @@ fn gradient_row(title: &str, note: &str, value: Option<&Value>, set: Set) -> adw
     row.add_row(&angle.row);
     for (key, label, options) in [
         ("relative_to", "Across", &["window", "workspace-view"][..]),
-        ("in", "Color Space", &COLOR_SPACES[..]),
+        ("in", "Color space", &COLOR_SPACES[..]),
     ] {
         let current = text(key);
-        let mut labels = vec!["Not Set"];
+        let mut labels = vec!["Not set"];
         labels.extend(options);
         // A value written by hand is kept and shown.
         if !current.is_empty() && !options.contains(&current.as_str()) {
@@ -286,7 +286,7 @@ fn size_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Vec<gt
     };
     let choice = combo(
         title,
-        &["Not Set", "Window Decides", "Part of the Screen", "Fixed"],
+        &["Not set", "Window decides", "Part of the screen", "Fixed"],
         at,
     );
     choice.set_subtitle(note);
@@ -398,7 +398,7 @@ fn position_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Ve
             .unwrap_or("top-left")
             .to_owned()
     });
-    let mut labels = vec!["Not Set"];
+    let mut labels = vec!["Not set"];
     labels.extend(RELATIVE_TO);
     let at = anchor
         .and_then(|anchor| labels.iter().position(|l| *l == anchor))
@@ -429,9 +429,9 @@ fn corner_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Vec<
         Some(all) => (1, [as_number(Some(all)).unwrap_or(0.0); 4]),
         None => (0, [12.0; 4]),
     };
-    let choice = combo(title, &["Not Set", "All Corners", "Each Corner"], at);
+    let choice = combo(title, &["Not set", "All corners", "Each corner"], at);
     choice.set_subtitle(note);
-    let titles = ["Top Left", "Top Right", "Bottom Right", "Bottom Left"];
+    let titles = ["Top left", "Top right", "Bottom right", "Bottom left"];
     let numbers: Vec<_> = titles.into_iter().zip(radii).collect();
     let widgets = combined(
         choice.clone(),
@@ -471,7 +471,7 @@ fn corner_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Vec<
 fn offset_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Vec<gtk::Widget> {
     let table = value.and_then(Value::as_table);
     let part = |key: &str| as_number(table.and_then(|t| t.get(key))).unwrap_or(0.0);
-    let choice = combo(title, &["Not Set", "Set"], usize::from(value.is_some()));
+    let choice = combo(title, &["Not set", "Set"], usize::from(value.is_some()));
     choice.set_subtitle(note);
     combined(
         choice,
@@ -648,22 +648,22 @@ impl Editor {
         };
         let (title, subtitle) = match &*windows {
             Err(()) => match draft.expression_error() {
-                Some(error) => ("Matches Nothing".to_owned(), error),
+                Some(error) => ("Matches nothing".to_owned(), error),
                 None => (
-                    "Open Windows".to_owned(),
+                    "Open windows".to_owned(),
                     "niri does not say which are open".into(),
                 ),
             },
             Ok(windows) => match draft.matching(windows) {
                 Err(error) => (
-                    "Matches Nothing".into(),
+                    "Matches nothing".into(),
                     format!("Not a valid expression: {error}"),
                 ),
                 Ok(matched) => {
                     let count = matched.windows.len();
                     let title = match count {
                         1 => "Matches 1 Open Window".to_owned(),
-                        n => format!("Matches {n} Open Windows"),
+                        n => format!("Matches {n} Open windows"),
                     };
                     let text = |t: &Option<String>| shorten(t.as_deref().unwrap_or("(none)"), 40);
                     let mut lines: Vec<String> = matched
@@ -707,7 +707,7 @@ impl Editor {
         clear(&self.suggestions);
         let Some(window) = &self.window else { return };
         let list = adw::PreferencesGroup::new();
-        list.set_title("From This Window");
+        list.set_title("From this window");
         let offer = |title: String, apply: Box<dyn Fn(&mut WindowRule)>| {
             let row = adw::ActionRow::new();
             row.set_use_markup(false);
@@ -732,7 +732,7 @@ impl Editor {
             && window.app_id.as_ref().is_some_and(|a| !a.is_empty())
         {
             offer(
-                format!("Only With the Title \"{}\"", shorten(&title, 50)),
+                format!("Only with the title \"{}\"", shorten(&title, 50)),
                 Box::new(move |rule| {
                     if rule.matches.is_empty() {
                         rule.matches.push(Match::default());
@@ -743,7 +743,7 @@ impl Editor {
         }
         if window.is_floating {
             offer(
-                "Open Floating".into(),
+                "Open floating".into(),
                 Box::new(|rule| rule.open_floating = Some(true)),
             );
         }
@@ -767,14 +767,14 @@ impl Editor {
         if let Some(place) = &window.workspace {
             if let Some(output) = place.output.clone() {
                 offer(
-                    format!("Open on Output {output}"),
+                    format!("Open on output {output}"),
                     Box::new(move |rule| rule.open_on_output = Some(output.clone())),
                 );
             }
             // Only a named workspace can be asked for.
             if let Some(name) = place.name.clone() {
                 offer(
-                    format!("Open on Workspace {}", shorten(&name, 40)),
+                    format!("Open on workspace {}", shorten(&name, 40)),
                     Box::new(move |rule| rule.open_on_workspace = Some(name.clone())),
                 );
             }
@@ -792,19 +792,19 @@ impl Editor {
             &draft.matches
         };
         for (at, found) in matches.iter().enumerate() {
-            let title = if at == 0 { "Match" } else { "Or Match" };
+            let title = if at == 0 { "Match" } else { "Or match" };
             let removable = draft.matches.len() > at;
             self.matches
                 .append(&self.match_group(title, false, at, found, removable));
         }
         for (at, found) in draft.excludes.iter().enumerate() {
             self.matches
-                .append(&self.match_group("Except When", true, at, found, true));
+                .append(&self.match_group("Except when", true, at, found, true));
         }
         let buttons = gtk::FlowBox::new();
         buttons.set_selection_mode(gtk::SelectionMode::None);
         buttons.set_max_children_per_line(2);
-        for (label, exclude) in [("Add Another Match", false), ("Add an Exception", true)] {
+        for (label, exclude) in [("Add another match", false), ("Add an exception", true)] {
             let button = gtk::Button::with_label(label);
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
@@ -867,7 +867,7 @@ impl Editor {
             ("Title", true, &found.title),
         ] {
             let mut labels = vec!["Any"];
-            labels.extend(["Is", "Contains", "Starts With", "Regular Expression"]);
+            labels.extend(["Is", "Contains", "Starts with", "Regular expression"]);
             let selected = value.as_ref().map_or(0, |v| {
                 1 + TextKind::ALL.iter().position(|k| *k == v.kind).unwrap_or(0)
             });
@@ -906,7 +906,7 @@ impl Editor {
             group.add(&entry);
         }
 
-        let more = expander("More Conditions", "");
+        let more = expander("More conditions", "");
         for (key, label) in CONDITIONS {
             let selected = match found.condition(key) {
                 None => 0,
@@ -947,7 +947,7 @@ impl Editor {
     fn build_properties(self: &Rc<Self>) {
         clear(&self.properties);
         let list = adw::PreferencesGroup::new();
-        list.set_title("What the Rule Does");
+        list.set_title("What the rule does");
         let draft = self.draft.borrow().clone();
         for section in SECTIONS {
             let set = section
@@ -988,7 +988,7 @@ impl Editor {
                     Some(true) => 1,
                     Some(false) => 2,
                 };
-                let row = combo(title, &["Not Set", "Yes", "No"], selected);
+                let row = combo(title, &["Not set", "Yes", "No"], selected);
                 row.set_subtitle(note);
                 row.connect_selected_notify(move |row| {
                     set(match row.selected() {
@@ -1000,7 +1000,7 @@ impl Editor {
                 vec![row.upcast()]
             }
             Kind::Choice(options) => {
-                let mut labels = vec!["Not Set"];
+                let mut labels = vec!["Not set"];
                 labels.extend(options.iter().map(|(_, label)| *label));
                 let current = value.and_then(Value::as_str);
                 let selected = current
