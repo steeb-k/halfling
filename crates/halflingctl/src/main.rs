@@ -263,6 +263,9 @@ struct CaptureOptions {
     /// Do not keep a file, only copy.
     #[arg(long)]
     no_save: bool,
+    /// Do not put it on the clipboard (needs niri with halfling's patches).
+    #[arg(long)]
+    no_copy: bool,
 }
 
 impl CaptureCommand {
@@ -286,6 +289,7 @@ impl CaptureCommand {
             delay: options.delay,
             pointer: options.pointer,
             save: !options.no_save,
+            copy: options.no_copy.then_some(false),
         }
     }
 }
@@ -1215,6 +1219,9 @@ mod tests {
             (region.delay, region.pointer, region.save),
             (5, true, false)
         );
+        assert_eq!(region.copy, None);
+        let uncopied = take(&["x", "capture", "screen", "--no-copy"]).unwrap();
+        assert_eq!((uncopied.save, uncopied.copy), (true, Some(false)));
         assert!(Cli::try_parse_from(["x", "capture"]).is_ok());
         assert!(take(&["x", "capture", "window", "--delay", "61"]).is_none());
 

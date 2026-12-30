@@ -13,6 +13,7 @@ use gtk::{gdk, gio, glib};
 use halfling_config::capture::Dirs;
 use halfling_ipc::Response;
 use halfling_ipc::capture::{CaptureAction, CaptureMode, Take};
+use halfling_niri::{Screenshot, Shot, ShotResult};
 use halfling_services::notifications::{DEFAULT, Image, Post, Slot};
 
 use super::{LOCKED, Msg, Shell};
@@ -131,6 +132,9 @@ impl Shell {
             monitor.as_ref(),
             self.config.niri.input.touchpad.natural_scroll,
             self.config.capture.frame_rate,
+            self.niri_features
+                .copy_option
+                .then_some(self.config.capture.copy_to_clipboard),
             self.record.indicator.is_some(),
         );
         Response::Ok
@@ -146,6 +150,12 @@ impl Shell {
             CaptureAction::Toolbar => answer(Some(reply), self.capture_toolbar()),
             CaptureAction::Take(_) if self.session_lock.is_locked() => {
                 answer(Some(reply), refusal(LOCKED));
+            }
+            CaptureAction::Take(take)
+                if take.copy == Some(false) && !self.niri_features.copy_option =>
+            {
+                let why = "this niri cannot leave a screenshot off the clipboard";
+                answer(Some(reply), refusal(why));
             }
             CaptureAction::Take(take) => self.capture_start(take, None, None, Some(reply)),
             CaptureAction::Record(action) => self.record_requested(action, reply),
@@ -183,7 +193,9 @@ impl Shell {
 
     pub(super) fn captured(&mut self, path: Option<&str>) {
         let effects = self.capture.machine.captured(path, Instant::now());
-        if let (Some(path), true) = (path, effects.is_empty()) {
+        // A niri that answers its requests says there what came late; this
+        // event may be about a picture that is still being read.
+        if let (Some(path), true, false) = (path, effects.is_empty(), self.niri_features.result) {
             files::remove_late(runtime().as_deref(), Path::new(path));
         }
         self.capture_effects(effects);
@@ -224,6 +236,7 @@ impl Shell {
                 let effects = self.capture.machine.refused(ticket, why);
                 self.capture_effects(effects);
             }
+            CaptureMsg::Result(ticket, result) => self.capture_result(ticket, &result),
             CaptureMsg::PickerUp(ticket) => {
                 if self.capture.machine.choosing(ticket) {
                     self.capture.sentinel.watch();
@@ -242,6 +255,22 @@ impl Shell {
             CaptureMsg::Read(job, target, picture) => self.capture_read(job, target, picture),
             CaptureMsg::Action(number, key) => self.capture_action(number, &key),
         }
+    }
+
+    /// A patched niri's answer.
+    fn capture_result(&mut self, ticket: u64, result: &ShotResult) {
+        log::debug!("screen capture {ticket}: niri answers {result:?}");
+        if matches!(result, ShotResult::Failed { .. }) {
+            for path in self.capture.machine.paths(ticket) {
+                files::remove_partial(Path::new(&path));
+            }
+        }
+        let effects = self.capture.machine.result(ticket, result);
+        // Given up on already.
+        if let (true, ShotResult::Saved { path }) = (effects.is_empty(), result) {
+            files::remove_late(runtime().as_deref(), Path::new(path));
+        }
+        self.capture_effects(effects);
     }
 
     fn capture_effects(&mut self, effects: Vec<Effect>) {
@@ -311,7 +340,7 @@ impl Shell {
         places.target(job.take.save, job.ticket, &chrono::Local::now())
     }
 
-    fn capture_shoot(&mut self, job: Job) {
+    fn capture_shoot(&mut self, mut job: Job) {
         if self.session_lock.is_locked() {
             self.capture_done(job, Target::default(), Outcome::Canceled);
             return;
@@ -342,11 +371,26 @@ impl Shell {
                 return;
             }
         };
+        let features = self.niri_features;
+        let copy = !features.copy_option
+            || job
+                .take
+                .copy
+                .unwrap_or(self.config.capture.copy_to_clipboard);
+        job.take.copy = Some(copy);
         let machine = &mut self.capture.machine;
+        let standing = job.take.mode == CaptureMode::Region && machine.picker_standing();
         let effects = machine.shooting(job.clone(), target.clone(), Instant::now());
+        if features.result {
+            machine.answered(job.ticket);
+        }
         // Before niri is asked: it sends its notification before its event.
         self.capture_effects(effects);
         self.capture_expect();
+        // The picker is up and its request will be answered.
+        if standing {
+            return;
+        }
 
         let (niri, input) = (self.niri.clone(), self.input.clone());
         let elsewhere = job.output.clone().filter(|output| {
@@ -356,22 +400,27 @@ impl Shell {
             .name("capture".into())
             .spawn(move || {
                 let Take { mode, pointer, .. } = job.take;
-                let path = Some(target.path);
+                let shot = match (mode, window) {
+                    (CaptureMode::Region, _) => Shot::Region,
+                    (CaptureMode::Window, Some(id)) => Shot::Window(id),
+                    // Ruled out above.
+                    (CaptureMode::Window, None) => return,
+                    (CaptureMode::Screen, _) => Shot::Screen,
+                };
+                let screenshot = Screenshot {
+                    shot,
+                    pointer,
+                    path: Some(target.path),
+                    copy,
+                };
                 let asked = elsewhere
                     .map_or(Ok(()), |output| niri.focus_output(&output))
-                    .and_then(|()| match (mode, window) {
-                        (CaptureMode::Region, _) => niri.screenshot_region(pointer, path),
-                        (CaptureMode::Window, Some(id)) => {
-                            niri.screenshot_window(id, pointer, path)
-                        }
-                        // Ruled out above.
-                        (CaptureMode::Window, None) => Ok(()),
-                        (CaptureMode::Screen, _) => niri.screenshot_screen(pointer, path),
-                    });
+                    .and_then(|()| niri.screenshot(&screenshot, features));
                 let message = match asked {
+                    Ok(Some(result)) => CaptureMsg::Result(job.ticket, result),
                     // niri answers once its picker is up, or will not be.
-                    Ok(()) if mode == CaptureMode::Region => CaptureMsg::PickerUp(job.ticket),
-                    Ok(()) => return,
+                    Ok(None) if mode == CaptureMode::Region => CaptureMsg::PickerUp(job.ticket),
+                    Ok(None) => return,
                     Err(error) => CaptureMsg::Refused(job.ticket, format!("niri: {error}")),
                 };
                 let _ = input.send(Msg::Capture(message));
@@ -384,7 +433,10 @@ impl Shell {
     /// Tells the notification service which of niri's notifications are about
     /// captures that will be reported here.
     fn capture_expect(&self) {
-        let files = self.capture.machine.targets().filter_map(|target| {
+        // Nothing to hold back where niri is told not to notify.
+        let notifies = !self.niri_features.notification_option;
+        let targets = self.capture.machine.targets().filter(|_| notifies);
+        let files = targets.filter_map(|target| {
             // niri names the file by its canonical path.
             let path = Path::new(&target.path);
             Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
@@ -416,7 +468,7 @@ impl Shell {
         }
     }
 
-    /// niri copied the picture and wrote no file.
+    /// niri took the picture and wrote no file.
     fn capture_unwritten(&mut self, job: &Job, target: &Target) {
         let path = Path::new(&target.path);
         let partial = files::remove_partial(path);
@@ -426,11 +478,28 @@ impl Shell {
         // Ctrl+C in the picker copies without saving. A failed write reads the
         // same, unless the disk shows it.
         if job.take.mode != CaptureMode::Region || partial || !writable {
-            let why = "the picture could not be saved; it is on the clipboard".into();
-            self.capture_failed(job.ticket, why);
+            let why = if job.take.copy == Some(false) {
+                "the picture could not be saved"
+            } else {
+                "the picture could not be saved; it is on the clipboard"
+            };
+            self.capture_failed(job.ticket, why.into());
             return;
         }
-        // niri has said so itself, and there is no picture here to show.
+        // There is no picture here to show. niri has said so itself, unless it
+        // was told not to.
+        if self.niri_features.notification_option {
+            self.capture_post(
+                Post {
+                    icon: "camera-photo-symbolic",
+                    summary: "Screenshot Copied".into(),
+                    body: "Not saved to disk".into(),
+                    ..Post::default()
+                },
+                None,
+                Vec::new(),
+            );
+        }
         let reply = self.capture.replies.remove(&job.ticket);
         answer(reply, Response::Captured { path: None });
     }
@@ -439,7 +508,8 @@ impl Shell {
         match picture {
             Ok(picture) => {
                 let path = (!target.temporary).then_some(target.path);
-                self.capture_notify(path.clone(), picture);
+                let copied = job.take.copy != Some(false);
+                self.capture_notify(path.clone(), picture, copied);
                 let reply = self.capture.replies.remove(&job.ticket);
                 answer(reply, Response::Captured { path });
             }
@@ -464,7 +534,7 @@ impl Shell {
     }
 
     /// `path` is the file kept, `picture` what was read of it.
-    fn capture_notify(&mut self, path: Option<String>, picture: Picture) {
+    fn capture_notify(&mut self, path: Option<String>, picture: Picture, copied: bool) {
         let name = path
             .as_deref()
             .and_then(|path| Path::new(path).file_name())
@@ -484,12 +554,19 @@ impl Shell {
         self.capture_post(
             Post {
                 icon: "camera-photo-symbolic",
-                summary: if name.is_some() {
-                    "Screenshot Saved".into()
-                } else {
-                    "Screenshot Copied".into()
-                },
-                body: name.unwrap_or_else(|| "Not saved to disk".into()),
+                summary: match (&name, copied) {
+                    (Some(_), _) => "Screenshot Saved",
+                    (None, true) => "Screenshot Copied",
+                    (None, false) => "Screenshot Taken",
+                }
+                .into(),
+                body: name.unwrap_or_else(|| {
+                    if copied {
+                        "Not saved to disk".into()
+                    } else {
+                        "Not saved or copied".into()
+                    }
+                }),
                 image: picture.thumbnail.map(|(width, height, rgba)| Image {
                     width,
                     height,

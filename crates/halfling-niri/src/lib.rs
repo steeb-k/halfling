@@ -6,6 +6,7 @@ mod displays;
 mod install;
 mod render;
 pub mod rules;
+mod screenshot;
 mod socket;
 mod state;
 mod status;
@@ -24,6 +25,7 @@ pub use install::{
     user_skipped, validate_with_niri,
 };
 pub use render::{ENTRY, Files, MARKER, RenderError, USER, render};
+pub use screenshot::{Features, Screenshot, Shot, ShotResult};
 pub use socket::PATIENCE;
 pub use state::{OutputState, Snapshot, Workspace};
 pub use status::{Record, last_record, record};
@@ -205,40 +207,6 @@ impl Niri {
         self.socket.is_some()
     }
 
-    /// Has niri show its picker for a region, saving to `path` if one is
-    /// given. niri says nothing about what comes of it here. Blocks.
-    pub fn screenshot_region(&self, pointer: bool, path: Option<String>) -> io::Result<()> {
-        self.act(niri_ipc::Action::Screenshot {
-            show_pointer: pointer,
-            path,
-        })
-    }
-
-    /// Takes a picture of the focused output. Blocks.
-    pub fn screenshot_screen(&self, pointer: bool, path: Option<String>) -> io::Result<()> {
-        self.act(niri_ipc::Action::ScreenshotScreen {
-            write_to_disk: true,
-            show_pointer: pointer,
-            path,
-        })
-    }
-
-    /// Takes a picture of the window with this id. niri does nothing, and says
-    /// nothing, if there is none. Blocks.
-    pub fn screenshot_window(
-        &self,
-        id: u64,
-        pointer: bool,
-        path: Option<String>,
-    ) -> io::Result<()> {
-        self.act(niri_ipc::Action::ScreenshotWindow {
-            id: Some(id),
-            write_to_disk: true,
-            show_pointer: pointer,
-            path,
-        })
-    }
-
     /// Makes the output with this connector name the focused one. Blocks.
     pub fn focus_output(&self, name: &str) -> io::Result<()> {
         self.act(niri_ipc::Action::FocusMonitor {
@@ -260,11 +228,13 @@ impl Niri {
         request: niri_ipc::Request,
         patience: std::time::Duration,
     ) -> io::Result<niri_ipc::Response> {
-        let socket = self
-            .socket
-            .as_ref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "NIRI_SOCKET is not set"))?;
-        socket::send(socket, &request, patience)?.map_err(io::Error::other)
+        socket::send(self.path()?, &request, patience)?.map_err(io::Error::other)
+    }
+
+    fn path(&self) -> io::Result<&Path> {
+        self.socket
+            .as_deref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "NIRI_SOCKET is not set"))
     }
 
     /// Focuses the workspace with this [`Workspace::id`]. Does not block.

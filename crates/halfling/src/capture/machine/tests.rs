@@ -10,6 +10,7 @@ fn job(ticket: u64, mode: CaptureMode, delay: u32) -> Job {
             delay,
             pointer: false,
             save: true,
+            copy: None,
         },
         window: None,
         output: None,
@@ -220,4 +221,75 @@ fn locking_calls_everything_off() {
         [(2, Outcome::Canceled), (1, Outcome::Canceled)]
     );
     assert_eq!(machine.deadline(now), None);
+}
+
+/// A machine waiting for a patched niri to answer for the capture 1.
+fn answering(mode: CaptureMode, now: Instant) -> Machine {
+    let mut machine = asked(mode, now);
+    machine.answered(1);
+    machine
+}
+
+fn saved(path: &str) -> ShotResult {
+    ShotResult::Saved { path: path.into() }
+}
+
+#[test]
+fn an_answered_capture_goes_by_niris_answer_alone() {
+    let now = Instant::now();
+    let mut machine = answering(CaptureMode::Screen, now);
+    // Events say nothing about it, with a file or without.
+    assert!(machine.captured(Some("/s/a.png"), now).is_empty());
+    assert!(machine.captured(None, now).is_empty());
+    assert_eq!(machine.deadline(now), Some(after(now, 10)));
+    let done = machine.result(1, &saved("/s/a.png"));
+    assert_eq!(outcomes(&done), [(1, Outcome::File)]);
+    assert!(machine.result(1, &saved("/s/a.png")).is_empty());
+
+    for (result, outcome) in [
+        (ShotResult::Canceled, Outcome::Canceled),
+        (ShotResult::NotSaved, Outcome::NoFile),
+        (
+            ShotResult::Failed {
+                message: "full".into(),
+            },
+            Outcome::Failed("full".into()),
+        ),
+    ] {
+        let mut machine = answering(CaptureMode::Region, now);
+        assert_eq!(outcomes(&machine.result(1, &result)), [(1, outcome)]);
+        assert_eq!(machine.deadline(now), None);
+    }
+}
+
+#[test]
+fn a_second_region_capture_takes_over_the_standing_request() {
+    let now = Instant::now();
+    let mut machine = answering(CaptureMode::Region, now);
+    assert!(machine.picker_standing());
+    let second = job(2, CaptureMode::Region, 0);
+    let effects = machine.shooting(second, target("/s/b.png"), now);
+    assert_eq!(outcomes(&effects), [(1, Outcome::Canceled)]);
+    // What the shell does next does not move it to a request never made.
+    machine.answered(2);
+    assert_eq!(machine.paths(1), ["/s/b.png", "/s/a.png"]);
+    let done = machine.result(1, &saved("/s/a.png"));
+    let [Effect::Done(job, target, Outcome::File)] = &done[..] else {
+        panic!("{done:?}");
+    };
+    assert_eq!((job.ticket, target.path.as_str()), (2, "/s/a.png"));
+    assert!(!machine.picker_standing());
+}
+
+#[test]
+fn an_unanswered_request_still_ends() {
+    let now = Instant::now();
+    let mut machine = answering(CaptureMode::Window, now);
+    let done = machine.tick(after(now, 10));
+    assert!(matches!(&outcomes(&done)[..], [(1, Outcome::Failed(_))]));
+    assert!(machine.result(1, &saved("/s/a.png")).is_empty());
+
+    let mut machine = answering(CaptureMode::Screen, now);
+    let done = machine.refused(1, "gone".into());
+    assert_eq!(outcomes(&done), [(1, Outcome::Failed("gone".into()))]);
 }

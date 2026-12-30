@@ -68,6 +68,8 @@ struct View {
     /// The widgets are being set; that is not the user.
     syncing: Cell<bool>,
     natural_scroll: Cell<bool>,
+    /// Whether the config copies, where niri can be told not to.
+    copy: Cell<Option<bool>>,
     /// How far two fingers have moved toward the person in this gesture.
     swiped: Cell<f64>,
     monitor: RefCell<Option<gdk::Monitor>>,
@@ -125,6 +127,11 @@ impl View {
         self.menu.pointer.set_active(options.pointer);
         self.menu.save.set_active(options.save);
         self.menu.save.set_visible(!recording);
+        let copy = self.copy.get();
+        self.menu
+            .copy
+            .set_active(options.copy.or(copy).unwrap_or(true));
+        self.menu.copy.set_visible(!recording && copy.is_some());
         // A window keeps its size when what is in it gets smaller.
         self.window.set_default_size(-1, -1);
         self.syncing.set(false);
@@ -198,6 +205,7 @@ struct Menu {
     recording_only: [gtk::Widget; 2],
     pointer: gtk::CheckButton,
     save: gtk::CheckButton,
+    copy: gtk::CheckButton,
 }
 
 /// A row of linked buttons of which one is down, after its name.
@@ -252,10 +260,11 @@ fn options_menu() -> Menu {
         RATES.map(|rate| (rate.to_string(), format!("{rate} frames per second"))),
     );
     column.append(&rate_row);
-    // Copying is not a choice: niri always does.
-    let [pointer, save] = ["Include Pointer", "Save to Disk"].map(gtk::CheckButton::with_label);
+    let [pointer, save, copy] =
+        ["Include Pointer", "Save to Disk", "Copy to Clipboard"].map(gtk::CheckButton::with_label);
     column.append(&pointer);
     column.append(&save);
+    column.append(&copy);
     let popover = gtk::Popover::new();
     popover.set_child(Some(&column));
     popover.set_position(gtk::PositionType::Top);
@@ -268,6 +277,7 @@ fn options_menu() -> Menu {
         recording_only: [sound_row.upcast(), rate_row.upcast()],
         pointer,
         save,
+        copy,
     }
 }
 
@@ -373,6 +383,7 @@ impl Toolbar {
             frame_rate: Cell::new(30),
             syncing: Cell::default(),
             natural_scroll: Cell::new(true),
+            copy: Cell::default(),
             swiped: Cell::default(),
             monitor: RefCell::default(),
         });
@@ -410,9 +421,10 @@ impl Toolbar {
                 }
             });
         }
-        let checks: [Check; 2] = [
+        let checks: [Check; 3] = [
             (&view.menu.pointer, |options, on| options.pointer = on),
             (&view.menu.save, |options, on| options.save = on),
+            (&view.menu.copy, |options, on| options.copy = Some(on)),
         ];
         for (button, set) in checks {
             let weak = weak.clone();
@@ -552,9 +564,11 @@ impl Toolbar {
         monitor: Option<&gdk::Monitor>,
         natural_scroll: bool,
         frame_rate: u32,
+        copy: Option<bool>,
         recording: bool,
     ) {
         let view = &self.0;
+        view.copy.set(copy);
         view.options.set(options);
         view.natural_scroll.set(natural_scroll);
         view.frame_rate.set(frame_rate);

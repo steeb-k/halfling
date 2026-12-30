@@ -17,7 +17,7 @@ pub enum CaptureMode {
     Screen,
 }
 
-/// One capture to take. It always goes to the clipboard: niri has no way not to.
+/// One capture to take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Take {
     pub mode: CaptureMode,
@@ -26,6 +26,10 @@ pub struct Take {
     pub pointer: bool,
     /// Keep the file.
     pub save: bool,
+    /// Put it on the clipboard; unset is the config's `copy_to_clipboard`.
+    /// Only a niri with halfling's patches can leave it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

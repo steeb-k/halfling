@@ -6,7 +6,8 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use niri_ipc::{Reply, Request};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// How long niri has to answer.
 pub const PATIENCE: Duration = Duration::from_secs(3);
@@ -23,7 +24,13 @@ fn no_answer(error: io::Error) -> io::Error {
     }
 }
 
-pub(crate) fn send(socket: &Path, request: &Request, patience: Duration) -> io::Result<Reply> {
+/// Sends `request` and reads niri's reply: `niri_ipc`'s own types, or plain
+/// JSON for what they do not know.
+pub(crate) fn send<T: DeserializeOwned>(
+    socket: &Path,
+    request: &impl Serialize,
+    patience: Duration,
+) -> io::Result<Result<T, String>> {
     let start = Instant::now();
     let mut stream = UnixStream::connect(socket)?;
     stream.set_write_timeout(Some(patience))?;
@@ -48,6 +55,8 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::thread;
 
+    use niri_ipc::{Reply, Request};
+
     use super::*;
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -63,7 +72,8 @@ mod tests {
         // Accepts and says nothing, as a stopped process does.
         let listener = UnixListener::bind(&path).unwrap();
         let start = Instant::now();
-        let error = send(&path, &Request::Version, Duration::from_millis(100)).unwrap_err();
+        let patience = Duration::from_millis(100);
+        let error = send::<niri_ipc::Response>(&path, &Request::Version, patience).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert_eq!(error.to_string(), "niri did not answer");
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -82,7 +92,7 @@ mod tests {
             assert_eq!(line, "\"Version\"\n");
             stream.write_all(b"{\"Ok\":{\"Version\":\"x\"}}\n").unwrap();
         });
-        let reply = send(&path, &Request::Version, PATIENCE).unwrap();
+        let reply: Reply = send(&path, &Request::Version, PATIENCE).unwrap();
         assert!(matches!(reply, Ok(niri_ipc::Response::Version(v)) if v == "x"));
         server.join().unwrap();
         std::fs::remove_file(path).unwrap();

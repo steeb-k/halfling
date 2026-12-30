@@ -9,6 +9,7 @@ use halfling_config::capture::Dirs;
 use halfling_config::edit::Scalar;
 use halfling_config::{Capture, Config, VideoFormat};
 use halfling_ipc::capture::{Encoder, RECORDER_REPORT, RecorderReport};
+use halfling_niri::Niri;
 
 use crate::bind::{Group, Kind, Options, Setting};
 use crate::store::Store;
@@ -88,6 +89,15 @@ pub const SETTINGS: &[Setting] = &[
             get: |config| config.capture.hide_notifications,
         },
     },
+    // Last: shown only with a niri that can leave the copy out.
+    Setting {
+        key: &["capture", "copy_to_clipboard"],
+        title: "Copy to Clipboard",
+        subtitle: "",
+        kind: Kind::Switch {
+            get: |config| config.capture.copy_to_clipboard,
+        },
+    },
 ];
 
 /// As the shell's generated config binds them.
@@ -160,6 +170,7 @@ pub struct Page {
     folder_row: adw::ActionRow,
     video_folder_row: adw::ActionRow,
     recorder_row: adw::ActionRow,
+    copy_row: adw::PreferencesRow,
     group: Rc<Group>,
     recordings: Rc<Group>,
 }
@@ -183,6 +194,12 @@ impl Page {
                 .set_subtitle(&glib::markup_escape_text(says));
         }
         self.overridden.set_visible(users.is_some());
+        let copy_row = self.copy_row.clone();
+        glib::spawn_future_local(async move {
+            let asked = gio::spawn_blocking(|| Niri::from_env().features()).await;
+            let can = matches!(asked, Ok(Ok(features)) if features.copy_option);
+            copy_row.set_visible(can);
+        });
         let config = self.store.loaded().config.clone();
         self.folder_row
             .set_subtitle(&glib::markup_escape_text(&folder(&config)));
@@ -260,9 +277,12 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
         add_chooser(entry, &group, DIRECTORY, "Screenshot Folder");
     }
 
+    let copy_row = group.add(SETTINGS[SETTINGS.len() - 1]);
+    copy_row.set_visible(false);
+
     let recordings = Group::new(store, "Recordings", written);
     let video_entry = recordings.add(SETTINGS[2]).downcast::<adw::EntryRow>().ok();
-    for setting in &SETTINGS[3..] {
+    for setting in &SETTINGS[3..SETTINGS.len() - 1] {
         recordings.add(*setting);
     }
     if let Some(entry) = &video_entry {
@@ -304,6 +324,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
         folder_row,
         video_folder_row,
         recorder_row,
+        copy_row,
         group,
         recordings,
     };

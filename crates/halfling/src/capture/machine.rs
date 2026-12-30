@@ -2,7 +2,9 @@
 //! for niri to say what came of it. Plain data; the clock is the `now` passed
 //! in, and what niri does is told to it.
 //!
-//! niri says `ScreenshotCaptured` when there is a picture, and nothing at all
+//! A patched niri answers the request itself with what came of it (see
+//! [`Machine::answered`] and [`Machine::result`]). An unpatched one says
+//! `ScreenshotCaptured` when there is a picture, and nothing at all
 //! otherwise: not for a canceled picker, not for a window that is gone, not for
 //! a refusal. So a picture that does not come is given up on. For the picker
 //! the shell finds out when it has gone (see `sentinel`), and a picture not
@@ -12,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use halfling_ipc::CAPTURE_PATIENCE;
 use halfling_ipc::capture::{CaptureMode, Take};
+use halfling_niri::ShotResult;
 
 /// How long niri has for a picture that needs no one's hand.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -76,6 +79,9 @@ struct Waiting {
     /// Where earlier region captures, which this one took the place of, were
     /// told to save: niri's picker may still be the first one's.
     also: Vec<Target>,
+    /// niri will answer the request made under this ticket; its events say
+    /// nothing about this capture.
+    asked: Option<u64>,
 }
 
 impl Waiting {
@@ -163,15 +169,22 @@ impl Machine {
 
     /// niri is about to be asked. A region capture takes the place of one
     /// still waiting.
-    pub fn shooting(&mut self, job: Job, target: Target, now: Instant) -> Vec<Effect> {
+    pub fn shooting(&mut self, mut job: Job, target: Target, now: Instant) -> Vec<Effect> {
         let mut effects = Vec::new();
         let mut also = Vec::new();
+        let mut asked = None;
         if job.take.mode == CaptureMode::Region
             && let Some(at) = self.waiting.iter().position(Waiting::region)
         {
             let old = self.waiting.remove(at);
             also = old.also;
             also.push(old.target.clone());
+            // The answer to come is the old request's, and the picker that
+            // is up does what that one asked.
+            if old.asked.is_some() {
+                asked = old.asked;
+                job.take.copy = old.job.take.copy;
+            }
             effects.push(Effect::Done(old.job, old.target, Outcome::Canceled));
         }
         self.waiting.push(Waiting {
@@ -181,8 +194,69 @@ impl Machine {
             gone: None,
             unsaved: None,
             also,
+            asked,
         });
         effects
+    }
+
+    /// Whether a region capture waits for niri's answer: its picker is up, and
+    /// a second request would only be refused.
+    pub fn picker_standing(&self) -> bool {
+        self.waiting.iter().any(|w| w.region() && w.asked.is_some())
+    }
+
+    /// niri is asked for the capture `ticket` in a way that it answers.
+    pub fn answered(&mut self, ticket: u64) {
+        if let Some(waiting) = self.waiting.iter_mut().find(|w| w.job.ticket == ticket) {
+            waiting.asked.get_or_insert(ticket);
+        }
+    }
+
+    fn asked_as(&self, ticket: u64) -> Option<usize> {
+        self.waiting
+            .iter()
+            .position(|w| w.asked.unwrap_or(w.job.ticket) == ticket)
+    }
+
+    /// Where niri may have been told to write for the request `ticket`.
+    pub fn paths(&self, ticket: u64) -> Vec<String> {
+        self.asked_as(ticket).map_or_else(Vec::new, |at| {
+            let waiting = &self.waiting[at];
+            std::iter::once(&waiting.target)
+                .chain(&waiting.also)
+                .map(|target| target.path.clone())
+                .collect()
+        })
+    }
+
+    /// niri's answer to the request made under `ticket`.
+    pub fn result(&mut self, ticket: u64, result: &ShotResult) -> Vec<Effect> {
+        let Some(at) = self.asked_as(ticket) else {
+            return Vec::new();
+        };
+        let outcome = match result {
+            ShotResult::Saved { path } => {
+                let waiting = &mut self.waiting[at];
+                if waiting.target.path != *path {
+                    // A picker that was already up saves where it was first
+                    // told to.
+                    waiting.target = waiting
+                        .also
+                        .iter()
+                        .find(|target| target.path == *path)
+                        .cloned()
+                        .unwrap_or_else(|| Target {
+                            path: path.clone(),
+                            temporary: false,
+                        });
+                }
+                Outcome::File
+            }
+            ShotResult::NotSaved => Outcome::NoFile,
+            ShotResult::Canceled => Outcome::Canceled,
+            ShotResult::Failed { message } => Outcome::Failed(message.clone()),
+        };
+        vec![self.finish(at, outcome)]
     }
 
     /// Whether the region capture `ticket` is still open.
@@ -211,7 +285,7 @@ impl Machine {
 
     /// niri could not be asked, or said no.
     pub fn refused(&mut self, ticket: u64, why: String) -> Vec<Effect> {
-        match self.waiting.iter().position(|w| w.job.ticket == ticket) {
+        match self.asked_as(ticket) {
             Some(at) => vec![self.finish(at, Outcome::Failed(why))],
             None => Vec::new(),
         }
@@ -221,17 +295,23 @@ impl Machine {
     /// asked for says whose it is.
     pub fn captured(&mut self, path: Option<&str>, now: Instant) -> Vec<Effect> {
         let Some(path) = path else {
-            for waiting in &mut self.waiting {
+            for waiting in self.waiting.iter_mut().filter(|w| w.asked.is_none()) {
                 waiting.unsaved = Some(now);
             }
             return Vec::new();
         };
-        if let Some(at) = self.waiting.iter().position(|w| w.target.path == path) {
+        let unasked = |w: &Waiting| w.asked.is_none();
+        if let Some(at) = self
+            .waiting
+            .iter()
+            .position(|w| unasked(w) && w.target.path == path)
+        {
             return vec![self.finish(at, Outcome::File)];
         }
         // A picker that was already up saves where it was first told to.
         let earlier = self.waiting.iter().enumerate().find_map(|(at, w)| {
-            let target = w.also.iter().find(|target| target.path == path)?;
+            let target = w.also.iter().find(|target| target.path == path);
+            let target = target.filter(|_| unasked(w))?;
             Some((at, target.clone()))
         });
         match earlier {

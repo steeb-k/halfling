@@ -122,6 +122,8 @@ pub enum Msg {
     Rules(RulesMsg),
     /// Something was asked for in the list of windows.
     RuleList(ListMsg),
+    /// What the niri there now offers beyond an unpatched one.
+    NiriFeatures(halfling_niri::Features),
     /// niri has taken a screenshot.
     Captured(Option<String>),
     /// The clipboard history changed.
@@ -170,6 +172,7 @@ pub struct Shell {
     config: Config,
     niri: Niri,
     snapshot: Snapshot,
+    niri_features: halfling_niri::Features,
     styles: Styles,
     bars: Vec<(gdk::Monitor, Controller<BarWindow>)>,
     /// Set by `bar show`/`hide`/`toggle`, over `bar.enabled`.
@@ -281,6 +284,7 @@ impl SimpleComponent for Shell {
             config: loaded.config,
             niri: niri.clone(),
             snapshot: Snapshot::default(),
+            niri_features: Default::default(),
             bars: Vec::new(),
             bar_override: None,
             server,
@@ -341,6 +345,7 @@ impl SimpleComponent for Shell {
             niri_input
                 .send(match seen {
                     Seen::Snapshot(snapshot) => Msg::Niri(snapshot),
+                    Seen::Features(features) => Msg::NiriFeatures(features),
                     Seen::Captured(path) => Msg::Captured(path),
                 })
                 .is_ok()
@@ -386,6 +391,7 @@ impl SimpleComponent for Shell {
             }
             Msg::Capture(message) => self.capture_asked(message),
             Msg::Record(message) => self.record_asked(*message),
+            Msg::NiriFeatures(features) => self.niri_features = features,
             Msg::Captured(path) => self.captured(path.as_deref()),
             Msg::Rules(message) => self.rules_answered(message),
             Msg::RuleList(message) => self.rule_list_asked(message),

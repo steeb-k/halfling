@@ -1,7 +1,7 @@
 //! Screenshots and screen recording: the toolbar and the countdown (surfaces),
 //! what was last chosen (`options`), the files (`files`), what a screenshot
-//! goes through (`machine`) and when niri's picker has gone (`sentinel`). niri
-//! takes the pictures. Recording is in `record`, with its region (`region`,
+//! goes through (`machine`) and when an unpatched niri's picker has gone
+//! (`sentinel`). niri takes the pictures. Recording is in `record`, with its region (`region`,
 //! `selector`).
 
 mod countdown;
@@ -40,8 +40,10 @@ pub enum CaptureMsg {
     Cleared(Job),
     /// niri could not be asked.
     Refused(u64, String),
-    /// niri has put its picker up for this capture.
+    /// An unpatched niri has put its picker up for this capture.
     PickerUp(u64),
+    /// A patched niri's answer to the request made under this ticket.
+    Result(u64, halfling_niri::ShotResult),
     PickerGone,
     /// A time the machine waits for has come.
     Tick,

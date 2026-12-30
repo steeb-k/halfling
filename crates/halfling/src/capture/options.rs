@@ -19,6 +19,8 @@ pub struct Options {
     pub delay: u32,
     pub pointer: bool,
     pub save: bool,
+    /// `None` is the config's.
+    pub copy: Option<bool>,
     /// What is recorded was last a region.
     pub record_region: bool,
     pub sound: Sound,
@@ -33,6 +35,7 @@ impl Default for Options {
             delay: 0,
             pointer: false,
             save: true,
+            copy: None,
             record_region: false,
             sound: Sound::None,
             fps: None,
@@ -58,6 +61,7 @@ impl Options {
             delay: self.delay,
             pointer: self.pointer,
             save: self.save,
+            copy: self.copy,
         }
     }
 
@@ -147,6 +151,7 @@ mod tests {
             delay: 5,
             pointer: true,
             save: false,
+            copy: Some(false),
             record_region: true,
             sound: Sound::Both,
             fps: Some(60),

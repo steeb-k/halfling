@@ -584,6 +584,7 @@ mod tests {
                     delay: 3,
                     pointer: false,
                     save: true,
+                    copy: None,
                 }),
             },
             concat!(

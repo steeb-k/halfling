@@ -430,6 +430,9 @@ pub struct Capture {
     /// under the Videos directory.
     #[serde(deserialize_with = "capture_directory")]
     pub video_directory: String,
+    /// Whether a screenshot also goes to the clipboard. Only a niri with
+    /// halfling's patches can leave it off.
+    pub copy_to_clipboard: bool,
     /// As `filename`; the format's extension is added.
     #[serde(deserialize_with = "file_pattern")]
     pub video_filename: String,
@@ -450,6 +453,7 @@ impl Default for Capture {
             directory: String::new(),
             filename: crate::capture::DEFAULT_FILENAME.into(),
             video_directory: String::new(),
+            copy_to_clipboard: true,
             video_filename: crate::capture::DEFAULT_VIDEO_FILENAME.into(),
             video_format: VideoFormat::Mp4,
             frame_rate: 30,
