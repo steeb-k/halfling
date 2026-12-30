@@ -335,6 +335,8 @@ pub struct Group {
     syncing: Cell<bool>,
     /// The description, while a refusal stands in its place.
     said: RefCell<Option<Option<gtk::glib::GString>>>,
+    /// Whether the last refusal was over a config file with an error.
+    broken: Cell<bool>,
     /// The other groups show the same files.
     written: Rc<dyn Fn()>,
 }
@@ -349,6 +351,7 @@ impl Group {
             rows: RefCell::default(),
             syncing: Cell::default(),
             said: RefCell::default(),
+            broken: Cell::default(),
             written,
         })
     }
@@ -538,12 +541,11 @@ impl Group {
         };
         match self.store.change(&[edit]) {
             Ok(()) => {
-                if let Some(said) = self.said.take() {
-                    self.widget.set_description(said.as_deref());
-                }
+                self.unsay();
                 (self.written)();
             }
             Err(message) => {
+                self.broken.set(!self.store.loaded().errors.is_empty());
                 self.said
                     .borrow_mut()
                     .get_or_insert_with(|| self.widget.description());
@@ -559,8 +561,19 @@ impl Group {
         self.refresh();
     }
 
+    /// Puts the group's own description back after a refusal.
+    fn unsay(&self) {
+        self.broken.set(false);
+        if let Some(said) = self.said.take() {
+            self.widget.set_description(said.as_deref());
+        }
+    }
+
     /// Brings the rows up to the store's values.
     pub fn refresh(&self) {
+        if self.broken.get() && self.store.loaded().errors.is_empty() {
+            self.unsay();
+        }
         let rows = self.rows.borrow().clone();
         self.syncing.set(true);
         for bound in rows {

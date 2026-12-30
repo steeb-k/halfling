@@ -227,6 +227,23 @@ impl Device {
             .set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
         self.name.set_sensitive(!all.is_empty());
         self.syncing.set(false);
+        self.caption();
+    }
+
+    /// Writes the chosen device's name below the title. The row does so by
+    /// itself only when the choice changes, and one device is chosen from the
+    /// start: the text for no device would stay.
+    fn caption(&self) {
+        if !self.name.uses_subtitle() {
+            return;
+        }
+        if let Some(chosen) = self
+            .name
+            .selected_item()
+            .and_downcast::<gtk::StringObject>()
+        {
+            self.name.set_subtitle(&chosen.string());
+        }
     }
 
     fn show(&self, state: &State) {
@@ -247,7 +264,10 @@ impl Device {
         let there = name.is_some();
         // The whole name fits below the title, not beside it.
         self.name.set_use_subtitle(there);
-        if !there {
+        if there {
+            self.name.set_subtitle(name.as_deref().unwrap_or_default());
+            self.caption();
+        } else {
             self.name.set_subtitle(missing);
         }
         self.syncing.set(true);
