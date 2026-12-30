@@ -11,6 +11,7 @@ mod screenshot;
 mod socket;
 mod state;
 mod status;
+mod user;
 mod watch;
 mod windows;
 
@@ -28,6 +29,7 @@ pub use install::{
 pub use render::{ENTRY, Files, MARKER, RenderError, USER, render};
 pub use screenshot::{Features, Screenshot, Shot, ShotResult};
 pub use socket::PATIENCE;
+pub use user::{UserKdl, check_config, check_config_with_niri};
 pub use state::{OutputState, Snapshot, Workspace};
 pub use status::{Record, last_record, record};
 pub use watch::Seen;

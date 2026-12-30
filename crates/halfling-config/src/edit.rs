@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::gestures::GestureApp;
+use crate::niri::{Bind, canonical_key};
+use crate::shortcuts::Binds;
 use crate::wallpaper::string_array;
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Key, Table, TableLike, Value};
@@ -64,6 +66,7 @@ pub enum Scalar {
     Int(i64),
     Float(f64),
     Text(String),
+    List(Vec<Scalar>),
 }
 
 impl Scalar {
@@ -73,6 +76,7 @@ impl Scalar {
             Self::Int(value) => Value::from(*value),
             Self::Float(value) => Value::from(*value),
             Self::Text(value) => Value::from(value.as_str()),
+            Self::List(values) => Value::Array(values.iter().map(Self::value).collect()),
         }
     }
 }
@@ -123,6 +127,11 @@ pub struct Saved {
 }
 
 impl Prepared {
+    /// What halfling would read once this is written.
+    pub fn loaded(&self, paths: &Paths) -> Loaded {
+        check(paths, &self.saved.file, &self.saved.after)
+    }
+
     pub fn saved(&self) -> &Saved {
         &self.saved
     }
@@ -904,6 +913,150 @@ pub fn change_gesture_apps(
     write(file, &text, &after)
 }
 
+/// What the files say without the user's one: what "reset" goes back to.
+pub fn without_user(paths: &Paths) -> Loaded {
+    crate::load(&Paths {
+        user: None,
+        ..paths.clone()
+    })
+}
+
+/// Checks and readies a change of `[niri.binds]` from `old`, the merged table
+/// the change was made from, to `new`. Only the user file is written: an entry
+/// says what differs from the layers below, `disabled = true` for a key they
+/// bind and `new` does not, and entries the change does not touch stay as they
+/// are written.
+pub fn prepare_binds(paths: &Paths, old: &Binds, new: &Binds) -> Result<Prepared, EditError> {
+    let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
+    let _alone = exclusive(file);
+    let before = read_existing(file)?;
+    let text = before.clone().unwrap_or_default();
+    let mut document = parse(file, &text)?;
+    let checked = check(paths, file, &text);
+    if let Some(error) = checked.errors.iter().find(|error| error.file == file) {
+        return Err(EditError::Invalid(format!(
+            "{error}; this has to be fixed first"
+        )));
+    }
+    if checked.config.niri.binds != *old {
+        return Err(EditError::Invalid(
+            "the shortcuts were changed in the file meanwhile".into(),
+        ));
+    }
+    let base = without_user(paths).config.niri.binds;
+    write_binds(&mut document, &base, old, new);
+    let after = document.to_string();
+    accept(paths, file, &after, &checked).map_err(EditError::Invalid)?;
+    let got = check(paths, file, &after).config.niri.binds;
+    if working(&got) != working(new) {
+        return Err(EditError::Invalid(
+            "the shortcuts could not be written without changing them".into(),
+        ));
+    }
+    Ok(Prepared {
+        saved: Saved {
+            file: file.to_owned(),
+            before,
+            after,
+            previous: Vec::new(),
+            created: Vec::new(),
+        },
+    })
+}
+
+/// The binds that do something.
+fn working(binds: &Binds) -> Binds {
+    binds
+        .iter()
+        .filter(|(_, bind)| !bind.disabled && !bind.action.is_empty())
+        .map(|(key, bind)| (key.clone(), bind.clone()))
+        .collect()
+}
+
+fn write_binds(document: &mut DocumentMut, base: &Binds, old: &Binds, new: &Binds) {
+    let keys: std::collections::BTreeSet<&String> =
+        old.keys().chain(new.keys()).chain(base.keys()).collect();
+    let mut set: Vec<(&str, InlineTable)> = Vec::new();
+    let mut drop: Vec<&str> = Vec::new();
+    for key in keys {
+        let wanted = new.get(key);
+        if old.get(key) == wanted {
+            continue;
+        }
+        let below = base.get(key);
+        match wanted {
+            Some(bind) if Some(bind) == below => drop.push(key),
+            Some(bind) => {
+                let off = Bind {
+                    disabled: true,
+                    ..below.cloned().unwrap_or_default()
+                };
+                if below.is_some() && *bind == off {
+                    set.push((key, disable_table()));
+                } else {
+                    set.push((key, bind_table(bind)));
+                }
+            }
+            None if below.is_some() => set.push((key, disable_table())),
+            None => drop.push(key),
+        }
+    }
+    let held = |document: &DocumentMut| {
+        document
+            .get("niri")
+            .and_then(|niri| niri.get("binds"))
+            .is_some()
+    };
+    if held(document) {
+        // Another spelling of a key being written would be a second entry.
+        let spelled: Vec<String> = document
+            .get("niri")
+            .and_then(|niri| niri.get("binds"))
+            .and_then(Item::as_table_like)
+            .map(|table| table.iter().map(|(key, _)| key.to_owned()).collect())
+            .unwrap_or_default();
+        for known in spelled {
+            let touched = set
+                .iter()
+                .map(|(key, _)| *key)
+                .chain(drop.iter().copied())
+                .any(|key| canonical_key(key) == canonical_key(&known));
+            let kept = set.iter().any(|(key, _)| *key == known);
+            if touched && !kept {
+                remove(document, &[Key::new("niri"), Key::new("binds"), Key::new(&known)]);
+            }
+        }
+    }
+    for (key, table) in set {
+        let path = [Key::new("niri"), Key::new("binds"), Key::new(key)];
+        // A `[niri.binds."…"]` header cannot be replaced by a value in place.
+        remove(document, &path);
+        // The path is made of tables halfling accepted a moment ago.
+        let _ = set_in(document.as_table_mut(), false, &path, Value::InlineTable(table));
+    }
+}
+
+fn disable_table() -> InlineTable {
+    let mut table = InlineTable::new();
+    table.insert("disabled", Value::from(true));
+    table
+}
+
+fn bind_table(bind: &Bind) -> InlineTable {
+    // The schema is made of what TOML can say.
+    let mut values = toml::Table::try_from(bind).unwrap_or_default();
+    let mut table = InlineTable::new();
+    for key in ["action", "args", "title"] {
+        if let Some(value) = values.remove(key) {
+            table.insert(key, rule_value(&value));
+        }
+    }
+    for (key, value) in &values {
+        table.insert(key, rule_value(value));
+    }
+    table
+}
+
 /// The file that writing to `path` should replace: where its symlinks lead, so
 /// that a linked config (kept with other dotfiles, say) stays a link.
 fn resolve(path: &Path) -> PathBuf {
@@ -1594,5 +1747,96 @@ font = \"IBM Plex Sans\"
         assert!(listed().is_empty());
         assert!(fs::read_to_string(user).unwrap().starts_with("# mine\n"));
         assert!(std::path::Path::new(folder).join("a.png").is_file());
+    }
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::*;
+    use crate::shortcuts;
+
+    fn scratch(name: &str) -> (PathBuf, Paths) {
+        let dir = std::env::temp_dir().join(format!("halfling-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = Paths {
+            system: dir.join("system.toml"),
+            user: Some(dir.join("config.toml")),
+            style: None,
+            niri: None,
+            state: None,
+        };
+        (dir, paths)
+    }
+
+    fn commit(paths: &Paths, new: &Binds) {
+        let old = crate::load(paths).config.niri.binds;
+        prepare_binds(paths, &old, new).unwrap().commit().unwrap();
+        let got = crate::load(paths);
+        assert!(got.errors.is_empty(), "{:?}", got.errors);
+        assert_eq!(working(&got.config.niri.binds), working(new));
+    }
+
+    #[test]
+    fn shortcuts_are_written_as_what_differs() {
+        let (dir, paths) = scratch("binds");
+        let file = dir.join("config.toml");
+        let mine = "# mine\n[niri.binds.\"Mod+Alt+Y\"]\n# why\naction = \"close-window\"\n\n\
+                    [niri.binds]\n\"mod+e\" = { disabled = true }\n";
+        fs::write(&file, mine).unwrap();
+        fs::write(&paths.system, "[niri.binds]\n\"Mod+Alt+S\" = { action = \"quit\" }\n").unwrap();
+        let base = without_user(&paths).config.niri.binds;
+        let now = || crate::load(&paths).config.niri.binds;
+        let named = |name: &str| {
+            shortcuts::list(&now(), &base)
+                .into_iter()
+                .find(|s| s.name == name)
+                .unwrap()
+        };
+
+        // A default moved: its old key is switched off, the new one written.
+        commit(&paths, &shortcuts::with_key(&now(), &named("Terminal"), Some("Mod+T"), "Mod+Alt+T"));
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# mine\n"), "{text}");
+        assert!(text.contains("# why"), "{text}");
+        assert!(text.contains("\"Mod+T\" = { disabled = true }"), "{text}");
+
+        // And back: neither entry is left.
+        commit(&paths, &shortcuts::reset(&now(), &base, &named("Terminal")));
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("Mod+T\"") && !text.contains("Mod+Alt+T"), "{text}");
+
+        // A key spelled otherwise in the file is one entry, not two.
+        commit(&paths, &shortcuts::with_key(&now(), &named("Files"), None, "Mod+E"));
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("mod+e"), "{text}");
+
+        // Taking a key from the system file's bind.
+        commit(&paths, &shortcuts::with_key(&now(), &named("Terminal"), None, "Mod+Alt+S"));
+        assert_eq!(now()["Mod+Alt+S"].args, now()["Mod+T"].args);
+
+        // A command of one's own, off, on and away.
+        let added = shortcuts::added(&now(), "Mod+Alt+M", shortcuts::command_bind("M \"q\"\n", "a b"));
+        commit(&paths, &added);
+        commit(&paths, &shortcuts::disabled(&now(), &named("M \"q\"\n")));
+        assert!(now()["Mod+Alt+M"].disabled);
+        commit(&paths, &shortcuts::enabled(&now(), &named("M \"q\"\n")));
+        commit(&paths, &shortcuts::removed(&now(), &named("M \"q\"\n")));
+        assert!(!now().contains_key("Mod+Alt+M"));
+
+        // Made from a table that is no longer the file's.
+        assert!(prepare_binds(&paths, &base, &Binds::new()).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_file_is_not_written_over() {
+        let (dir, paths) = scratch("binds-broken");
+        let file = dir.join("config.toml");
+        fs::write(&file, "nonsense [").unwrap();
+        let binds = crate::load(&paths).config.niri.binds;
+        assert!(prepare_binds(&paths, &binds, &Binds::new()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "nonsense [");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

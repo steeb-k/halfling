@@ -12,8 +12,10 @@ mod origin;
 mod paths;
 pub mod rules;
 mod schema;
+pub mod shortcuts;
 pub mod strftime;
 pub mod wallpaper;
+pub mod xkb;
 
 pub use gestures::Gestures;
 pub use load::{ConfigError, Loaded, Warning, load, load_layers};
