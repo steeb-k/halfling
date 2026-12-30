@@ -118,8 +118,11 @@ impl Tab {
             }
         });
         // The text of an OSC 8 link can say anything; this says where it goes.
+        // The menu says it too, and must not be covered.
         tab.terminal.connect_hyperlink_hover_uri_notify(|terminal| {
-            let link = terminal.hyperlink_hover_uri();
+            let menu = std::iter::successors(terminal.first_child(), |w| w.next_sibling())
+                .any(|child| child.is::<gtk::Popover>() && child.is_visible());
+            let link = terminal.hyperlink_hover_uri().filter(|_| !menu);
             terminal.set_tooltip_text(link.map(|link| logic::clean(&link)).as_deref());
         });
         tab.configure(config);
