@@ -127,6 +127,8 @@ struct Scale {
     scale: gtk::Scale,
     reset: gtk::Button,
     state: gtk::Label,
+    /// The value is still changing, and is written once it stops.
+    waiting: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 pub struct Group {
@@ -137,7 +139,6 @@ pub struct Group {
     scales: Vec<Scale>,
     overridden: adw::ActionRow,
     syncing: Cell<bool>,
-    waiting: RefCell<Option<glib::SourceId>>,
 }
 
 impl Group {
@@ -169,6 +170,9 @@ impl Group {
                 let reset = gtk::Button::with_label("niri's Default");
                 reset.add_css_class("flat");
                 reset.set_height_request(36);
+                reset.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Use niri's default for {title}"
+                ))]);
                 head.append(&name);
                 head.append(&state);
                 head.append(&reset);
@@ -188,6 +192,7 @@ impl Group {
                     scale,
                     reset,
                     state,
+                    waiting: Rc::default(),
                 }
             })
             .collect();
@@ -213,7 +218,6 @@ impl Group {
             scales,
             overridden,
             syncing: Cell::default(),
-            waiting: RefCell::default(),
         });
         group.refresh();
         group.connect();
@@ -234,28 +238,30 @@ impl Group {
         }
         for (part, &(key, ..)) in self.scales.iter().zip(SCALES) {
             let weak = Rc::downgrade(self);
+            let waiting = part.waiting.clone();
             part.scale.connect_value_changed(move |scale| {
                 let Some(group) = weak.upgrade() else { return };
                 if group.syncing.get() {
                     return;
                 }
-                if let Some(source) = group.waiting.borrow_mut().take() {
+                if let Some(source) = waiting.borrow_mut().take() {
                     source.remove();
                 }
                 let value = (scale.value() * 100.0).round() / 100.0;
-                let weak = weak.clone();
+                let (weak, waited) = (weak.clone(), waiting.clone());
                 let source = glib::timeout_add_local_once(SETTLE, move || {
+                    waited.borrow_mut().take();
                     if let Some(group) = weak.upgrade() {
-                        group.waiting.borrow_mut().take();
                         group.write(key, Some(Scalar::Float(value)));
                     }
                 });
-                group.waiting.replace(Some(source));
+                waiting.replace(Some(source));
             });
             let weak = Rc::downgrade(self);
+            let waiting = part.waiting.clone();
             part.reset.connect_clicked(move |_| {
                 if let Some(group) = weak.upgrade() {
-                    if let Some(source) = group.waiting.borrow_mut().take() {
+                    if let Some(source) = waiting.borrow_mut().take() {
                         source.remove();
                     }
                     group.write(key, None);
@@ -299,7 +305,7 @@ impl Group {
         for (part, &(key, _, _, _, rest)) in self.scales.iter().zip(SCALES) {
             let value = current(touchpad, key).and_then(|text| text.parse::<f64>().ok());
             // Not while it is being dragged.
-            if self.waiting.borrow().is_none() {
+            if part.waiting.borrow().is_none() {
                 part.scale.set_value(value.unwrap_or(rest));
             }
             part.state.set_label(&match value {

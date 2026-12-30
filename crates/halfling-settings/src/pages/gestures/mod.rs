@@ -37,7 +37,8 @@ const LAYOUTS: [GestureLayout; 2] = [GestureLayout::ThreeWindow, GestureLayout::
 /// What the fingers of each count do.
 fn layout_text(layout: GestureLayout) -> String {
     format!(
-        "{} fingers: columns and workspaces\n{} fingers: overview (up, down), app (left, right)",
+        "{} fingers: columns and workspaces\n\
+         {} fingers: overview (up,\u{a0}down), app (left,\u{a0}right)",
         layout.window_fingers(),
         layout.app_fingers()
     )
@@ -187,6 +188,7 @@ impl Page {
             label.set_margin_bottom(8);
             let button = gtk::ToggleButton::new();
             button.set_child(Some(&label));
+            button.update_property(&[gtk::accessible::Property::Label(&layout_text(layout))]);
             choices.append(&button);
             button
         });
@@ -226,7 +228,7 @@ impl Page {
         choose.add_css_class("pill");
         let list = gtk::Button::with_label("From a List…");
         list.add_css_class("pill");
-        let typed = gtk::Button::with_label("Type an App ID");
+        let typed = gtk::Button::with_label("By App ID");
         typed.add_css_class("pill");
         let others = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         others.set_homogeneous(true);
@@ -322,11 +324,7 @@ impl Page {
         let weak = Rc::downgrade(self);
         typed.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
-                let app = GestureApp {
-                    left: halfling_config::gestures::SwipeAction::Nothing,
-                    ..GestureApp::default()
-                };
-                page.edit("New Entry", app, None);
+                page.edit("New Entry", GestureApp::default(), None);
             }
         });
         for (button, list) in [(choose, false), (list, true)] {
@@ -687,8 +685,7 @@ impl Page {
                 let Some(page) = weak.upgrade() else { return };
                 match (answer, app_id) {
                     (Ok(Response::Picked { window: Some(_) }), Some(app_id)) => {
-                        let mut app = for_app(&app_id, &page.gestures().apps);
-                        app.left = halfling_config::gestures::SwipeAction::Nothing;
+                        let app = for_app(&app_id, &page.gestures().apps);
                         page.edit("New Entry", app, None);
                     }
                     (Ok(Response::Picked { window: Some(_) }), None) => {

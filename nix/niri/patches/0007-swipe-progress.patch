@@ -13,20 +13,21 @@ settings page.
 Present at run time: "swipe-progress" among the features.
 
 diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
-index 8df5373..ea003fe 100644
+index 8df5373..c27feb0 100644
 --- a/niri-ipc/src/lib.rs
 +++ b/niri-ipc/src/lib.rs
-@@ -123,6 +123,9 @@ pub enum Request {
+@@ -123,6 +123,10 @@ pub enum Request {
      ///
      /// A niri without them answers with an error.
      Features,
 +    /// Start receiving [`GestureEvent`]s, one per line: swipes that niri handles for the focused
-+    /// window. A stream of its own, so that [`Request::EventStream`] clients see nothing new.
++    /// window. A stream of its own, so that [`Request::EventStream`] clients see nothing new. It
++    /// ends when the client closes its side, for writing too.
 +    GestureEventStream,
      /// Perform one of the screenshot actions and reply once it is over.
      ///
      /// The reply is `Response::Screenshot`. For the screenshot UI it comes when the UI has been
-@@ -1632,6 +1635,39 @@ pub enum CastTarget {
+@@ -1632,6 +1636,39 @@ pub enum CastTarget {
      },
  }
  
@@ -177,7 +178,7 @@ index 7e71115..f47ce57 100644
                  let pointer = self.niri.seat.get_pointer().unwrap();
                  if self.update_pointer_contents() {
 diff --git a/src/ipc/server.rs b/src/ipc/server.rs
-index 03d14ba..992b150 100644
+index 03d14ba..4c6710a 100644
 --- a/src/ipc/server.rs
 +++ b/src/ipc/server.rs
 @@ -17,8 +17,8 @@ use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, Fu
@@ -281,7 +282,7 @@ index 03d14ba..992b150 100644
  
          let reply = match request {
              Ok(request) => process(&ctx, request).await,
-@@ -233,6 +259,24 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+@@ -233,6 +259,30 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
          buf.push(b'\n');
          write.write_all(&buf).await.context("error writing reply")?;
  
@@ -293,7 +294,13 @@ index 03d14ba..992b150 100644
 +                write: Box::new(write) as _,
 +            };
 +            let future = async move {
-+                if let Err(err) = handle_event_stream_client(client).await {
++                // Between swipes nothing is written, so a client that has gone is found by reading.
++                let mut events = std::pin::pin!(handle_event_stream_client(client).fuse());
++                let res = select_biased! {
++                    _ = read.fill_buf().fuse() => Ok(()),
++                    res = events => res,
++                };
++                if let Err(err) = res {
 +                    warn!("error handling IPC gesture stream client: {err:?}");
 +                }
 +            };
@@ -306,7 +313,7 @@ index 03d14ba..992b150 100644
          if requested_event_stream {
              let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
              let (disconnect_tx, disconnect_rx) = async_channel::bounded(1);
-@@ -277,6 +321,19 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+@@ -277,6 +327,19 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
      }
  }
  
@@ -326,7 +333,7 @@ index 03d14ba..992b150 100644
  async fn process(ctx: &ClientCtx, request: Request) -> Reply {
      let response = match request {
          Request::ReturnError => return Err(String::from("example compositor error")),
-@@ -471,7 +528,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+@@ -471,7 +534,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
              let output = result.map_err(|_| String::from("error getting active output info"))?;
              Response::FocusedOutput(output)
          }
@@ -335,7 +342,7 @@ index 03d14ba..992b150 100644
          Request::OverviewState => {
              let state = ctx.event_stream_state.borrow();
              let is_open = state.overview.is_open;
-@@ -524,7 +581,9 @@ fn validate_action(action: &Action) -> Result<(), String> {
+@@ -524,7 +587,9 @@ fn validate_action(action: &Action) -> Result<(), String> {
      Ok(())
  }
  
@@ -346,7 +353,7 @@ index 03d14ba..992b150 100644
      let EventStreamClient {
          events,
          disconnect,
-@@ -987,6 +1046,21 @@ impl State {
+@@ -987,6 +1052,21 @@ impl State {
  mod tests {
      use super::*;
  

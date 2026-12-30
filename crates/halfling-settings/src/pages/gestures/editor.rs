@@ -118,7 +118,8 @@ fn capture(parent: &impl IsA<gtk::Widget>, refuse: Refuse, chosen: Rc<dyn Fn(Str
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(move |_, key, _, held| {
-        // Escape alone closes the dialog.
+        // Escape alone closes the dialog, also with Caps Lock on.
+        let held = held - gdk::ModifierType::LOCK_MASK;
         if key == gdk::Key::Escape && held.is_empty() {
             return glib::Propagation::Proceed;
         }
@@ -140,6 +141,16 @@ fn capture(parent: &impl IsA<gtk::Widget>, refuse: Refuse, chosen: Rc<dyn Fn(Str
     view.set_content(Some(&scrolled));
     dialog.set_child(Some(&view));
     dialog.present(Some(parent));
+
+    // So that niri's own binds arrive here, to be refused, and do not run.
+    let toplevel = parent
+        .native()
+        .and_then(|native| native.surface())
+        .and_downcast::<gdk::Toplevel>();
+    if let Some(toplevel) = toplevel {
+        toplevel.inhibit_system_shortcuts(None::<&gdk::Event>);
+        dialog.connect_closed(move |_| toplevel.restore_system_shortcuts());
+    }
 }
 
 /// The rows for one side.

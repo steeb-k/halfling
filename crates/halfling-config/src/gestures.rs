@@ -247,6 +247,7 @@ impl GestureApp {
         }
     }
 
+    /// What it does, then what it matches, which can be long.
     pub fn describe(&self) -> String {
         let matches = match &self.app_id {
             Some(app_id) => format!("app id {} \"{}\"", app_id.kind.label(), app_id.text),
@@ -257,7 +258,7 @@ impl GestureApp {
             Trigger::Repeat => ", repeating",
         };
         format!(
-            "{matches}\nleft: {}, right: {}{trigger}",
+            "left: {}, right: {}{trigger}\n{matches}",
             self.left.describe(),
             self.right.describe()
         )

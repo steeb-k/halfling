@@ -195,7 +195,7 @@ fn summary(outcome: &Outcome) -> (String, Option<&str>) {
         Outcome::Kept { errors } => ("config rejected, files kept".into(), Some(errors)),
         Outcome::RulesRejected { rejected, .. } => (
             format!(
-                "installed without {} window rule(s) niri rejects",
+                "installed without {} window rule(s) or swipe entries niri rejects",
                 rejected.len()
             ),
             rejected.first().map(|rule| rule.error.as_str()),
