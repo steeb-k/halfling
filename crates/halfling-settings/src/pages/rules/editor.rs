@@ -70,18 +70,6 @@ fn named(widget: &impl IsA<gtk::Accessible>, name: &str) {
     widget.update_property(&[gtk::accessible::Property::Label(name)]);
 }
 
-/// Has scrolling over a spin button scroll the page, not change the number.
-fn let_scroll_past(spin: &gtk::SpinButton) {
-    let controllers = spin.observe_controllers();
-    let scrolling: Vec<_> = (0..controllers.n_items())
-        .filter_map(|at| controllers.item(at))
-        .filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok())
-        .collect();
-    for controller in scrolling {
-        spin.remove_controller(&controller);
-    }
-}
-
 /// A number with its own unset state: a Set button, or a spin button and a
 /// button that unsets it again.
 struct NumberRow {
@@ -106,7 +94,7 @@ impl NumberRow {
         add.set_valign(gtk::Align::Center);
         named(&add, &format!("Set {title}"));
         let spin = gtk::SpinButton::with_range(min, max, step);
-        let_scroll_past(&spin);
+        crate::bind::let_scroll_past(&spin);
         spin.set_digits(digits);
         spin.set_valign(gtk::Align::Center);
         spin.set_value(value.unwrap_or(start));

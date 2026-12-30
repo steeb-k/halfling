@@ -340,6 +340,19 @@ pub fn spin_row(min: f64, max: f64) -> adw::SpinRow {
         .build()
 }
 
+/// Has scrolling over a slider or a spin button scroll the page, not change the
+/// number.
+pub fn let_scroll_past(widget: &impl IsA<gtk::Widget>) {
+    let controllers = widget.observe_controllers();
+    let scrolling: Vec<_> = (0..controllers.n_items())
+        .filter_map(|at| controllers.item(at))
+        .filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok())
+        .collect();
+    for controller in scrolling {
+        widget.remove_controller(&controller);
+    }
+}
+
 /// The values of a choice row and their names. The current value is always
 /// among them.
 fn choices(

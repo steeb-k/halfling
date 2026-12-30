@@ -177,6 +177,7 @@ impl Group {
                 head.append(&state);
                 head.append(&reset);
                 let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, 0.05);
+                crate::bind::let_scroll_past(&scale);
                 scale.set_draw_value(false);
                 scale.add_mark(rest, gtk::PositionType::Bottom, None);
                 scale.set_height_request(44);
