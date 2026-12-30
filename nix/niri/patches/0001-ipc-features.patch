@@ -4,7 +4,7 @@ build of niri has. An unpatched niri answers it with an error.
 Why: halfling chooses at run time between the additions and the ways around
 their absence.
 
-Used by: crates/halfling-niri/src/features.rs, asked on each new connection to
+Used by: crates/halfling-niri/src/screenshot.rs, asked on each new connection to
 the event stream (watch.rs).
 
 Present at run time: the request succeeds.
