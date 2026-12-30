@@ -7,8 +7,18 @@ use std::rc::Rc;
 use adw::prelude::*;
 use halfling_niri::{Entry, Niri, Outcome, Record};
 
+use crate::bind::{Kind, Setting};
 use crate::shell;
 use crate::store::Store;
+
+pub const SETTINGS: &[Setting] = &[Setting {
+    key: &["niri", "manage"],
+    title: "Let halfling write niri's config",
+    subtitle: "Off leaves niri's files alone, so these settings no longer reach niri",
+    kind: Kind::Switch {
+        get: |config| config.niri.manage,
+    },
+}];
 
 pub struct About {
     pub widget: adw::PreferencesPage,
@@ -48,13 +58,13 @@ impl About {
         row(&versions, "Settings").set_subtitle(env!("CARGO_PKG_VERSION"));
         let shell = row(&versions, "Shell");
         let niri = row(&versions, "niri");
-        let files = group(&widget, "Config Files");
+        let files = group(&widget, "Config files");
         let system = row(&files, "System");
         let user = row(&files, "User");
-        let style = row(&files, "User Stylesheet");
-        let generation = group(&widget, "niri Config");
+        let style = row(&files, "User stylesheet");
+        let generation = group(&widget, "niri config");
         let managed = row(&generation, "Managed by halfling");
-        let last = row(&generation, "Last Generation");
+        let last = row(&generation, "Last generation");
         let about = Self {
             widget,
             store: store.clone(),

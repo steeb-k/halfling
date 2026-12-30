@@ -107,6 +107,7 @@ enum Command {
     #[command(subcommand)]
     Idle(IdleCommand),
     /// Open the settings application, or raise it; works without the shell.
+    /// `settings open [PAGE]` is the same as `settings [PAGE]`.
     Settings { page: Option<SettingsName> },
     /// Show the displays as niri reports them; works without the shell.
     Displays,
@@ -509,6 +510,12 @@ enum SettingsName {
     Rules,
     Gestures,
     Idle,
+    Windows,
+    Shortcuts,
+    Keyboard,
+    Mouse,
+    Sound,
+    Lock,
     About,
 }
 
@@ -526,6 +533,12 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Rules => Self::Rules,
             SettingsName::Gestures => Self::Gestures,
             SettingsName::Idle => Self::Idle,
+            SettingsName::Windows => Self::Windows,
+            SettingsName::Shortcuts => Self::Shortcuts,
+            SettingsName::Keyboard => Self::Keyboard,
+            SettingsName::Mouse => Self::Mouse,
+            SettingsName::Sound => Self::Sound,
+            SettingsName::Lock => Self::Lock,
             SettingsName::About => Self::About,
         }
     }
@@ -558,8 +571,18 @@ enum Action {
     Hide,
 }
 
+/// `settings open [PAGE]` reads as `settings [PAGE]`.
+fn without_open(mut arguments: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    if let Some(at) = arguments.iter().position(|word| word == "settings")
+        && arguments.get(at + 1).is_some_and(|word| word == "open")
+    {
+        arguments.remove(at + 1);
+    }
+    arguments
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(without_open(std::env::args_os().collect()));
     let request = match cli.command {
         Command::Config(command) => return config(command),
         Command::Niri(command) => return niri::run(command),
@@ -1060,6 +1083,22 @@ pub(crate) fn report(loaded: &Loaded) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_settings_page_can_be_asked_for_both_ways() {
+        for page in SettingsPage::ALL {
+            for words in [
+                vec!["halflingctl", "settings", page.name()],
+                vec!["halflingctl", "settings", "open", page.name()],
+            ] {
+                let cli = Cli::parse_from(without_open(words.iter().map(Into::into).collect()));
+                let Command::Settings { page: asked } = cli.command else {
+                    panic!("not settings");
+                };
+                assert_eq!(asked.map(SettingsPage::from), Some(page));
+            }
+        }
+    }
 
     #[test]
     fn copied_text_cannot_steer_a_terminal_or_forge_lines() {

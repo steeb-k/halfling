@@ -12,13 +12,9 @@ use halfling_ipc::{Request, Response, SettingsPage};
 use halfling_niri::Niri;
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
-use crate::bind::Group;
-use crate::pages::{
-    about, appearance, bar, capture, clipboard, displays, gestures, idle, launcher, notifications,
-    rules, wallpaper,
-};
+use crate::pages::{self, View, section, title};
 use crate::store::Store;
-use crate::{APP_ID, shell};
+use crate::{APP_ID, bind, reset, search, settle, shell};
 
 /// How often the files are looked at.
 const FILES: Duration = Duration::from_secs(1);
@@ -43,25 +39,14 @@ pub enum Msg {
     Strayed,
     /// A page was picked in the sidebar, to be looked at.
     Picked(SettingsPage),
-}
-
-fn title(page: SettingsPage) -> (&'static str, &'static str) {
-    match page {
-        SettingsPage::Displays => ("Displays", "video-display-symbolic"),
-        SettingsPage::Appearance => ("Appearance", "preferences-desktop-appearance-symbolic"),
-        SettingsPage::Wallpaper => ("Wallpaper", "preferences-desktop-wallpaper-symbolic"),
-        SettingsPage::Bar => ("Bar", "view-continuous-symbolic"),
-        SettingsPage::Notifications => {
-            ("Notifications", "preferences-system-notifications-symbolic")
-        }
-        SettingsPage::Launcher => ("Launcher", "view-app-grid-symbolic"),
-        SettingsPage::Clipboard => ("Clipboard", "edit-paste-symbolic"),
-        SettingsPage::Capture => ("Screen Capture", "camera-photo-symbolic"),
-        SettingsPage::Rules => ("Window Rules", "focus-windows-symbolic"),
-        SettingsPage::Gestures => ("Gestures", "input-touchpad-symbolic"),
-        SettingsPage::Idle => ("Idle and Lock", "system-lock-screen-symbolic"),
-        SettingsPage::About => ("About", "help-about-symbolic"),
-    }
+    /// Search, with this typed.
+    StartSearch(Option<char>),
+    /// The words searched for changed.
+    Search,
+    /// A result of the search was chosen.
+    Found(usize),
+    /// Reset the page on screen, after asking.
+    AskReset,
 }
 
 pub struct Window {
@@ -69,24 +54,33 @@ pub struct Window {
     root: adw::ApplicationWindow,
     split: adw::NavigationSplitView,
     sidebar: gtk::ListBox,
+    search: search::Search,
     content: adw::NavigationPage,
     stack: gtk::Stack,
+    toasts: adw::ToastOverlay,
+    reset: gtk::Button,
     shell_banner: adw::Banner,
     config_banner: adw::Banner,
-    groups: Vec<Rc<Group>>,
-    displays: Rc<displays::Displays>,
-    about: about::About,
-    factors: idle::Factors,
-    capture: capture::Page,
-    wallpaper: wallpaper::Page,
-    rules: Rc<rules::Page>,
-    gestures: Rc<gestures::Page>,
+    /// Built when first looked at, in the order of `SettingsPage::ALL`.
+    views: Vec<Option<View>>,
+    written: Rc<dyn Fn()>,
+    /// Whether the shell answers, and its version, once it has been asked.
+    shell: Option<Option<String>>,
     page: SettingsPage,
     font: gtk::CssProvider,
     /// The window has been up: showing it again must ask niri to focus it.
     shown: Cell<bool>,
     ticks: u32,
 }
+
+/// What a finger can hit, and the mark on a row the search led to.
+const STYLE: &str = "
+window.halfling-settings row button,
+window.halfling-settings row spinbutton > button,
+window.halfling-settings dialog button.pill { min-height: 44px; min-width: 44px; }
+window.halfling-settings .navigation-sidebar > row { min-height: 44px; }
+window.halfling-settings row.found { background-color: alpha(@accent_bg_color, 0.35); }
+";
 
 impl SimpleComponent for Window {
     type Init = ();
@@ -119,26 +113,6 @@ impl SimpleComponent for Window {
             let _ = input.send(Msg::Written);
         });
 
-        let (appearance, mut groups) = appearance::build(&store, written.clone());
-        let wallpaper = wallpaper::build(&store, written.clone());
-        groups.push(wallpaper.group());
-        let (bar, bar_groups) = bar::build(&store, written.clone());
-        groups.extend(bar_groups);
-        let (notifications, notification_groups) = notifications::build(&store, written.clone());
-        groups.extend(notification_groups);
-        let (launcher, launcher_groups) = launcher::build(&store, written.clone());
-        groups.extend(launcher_groups);
-        let (clipboard, clipboard_groups) = clipboard::build(&store, written.clone());
-        groups.extend(clipboard_groups);
-        let capture = capture::build(&store, written.clone());
-        groups.extend(capture.groups());
-        let rules = rules::Page::new(&store, written.clone());
-        let gestures = gestures::Page::new(&store, written.clone());
-        let (idle, idle_groups, factors) = idle::build(&store, written);
-        groups.extend(idle_groups);
-        let displays = displays::Displays::new(&store);
-        let about = about::About::new(&store);
-
         let stack = gtk::Stack::new();
         let sidebar = gtk::ListBox::new();
         sidebar.add_css_class("navigation-sidebar");
@@ -147,39 +121,44 @@ impl SimpleComponent for Window {
         sidebar.set_tab_behavior(gtk::ListTabBehavior::Item);
         sidebar.update_property(&[gtk::accessible::Property::Label("Pages")]);
         for page in SettingsPage::ALL {
-            let widget: gtk::Widget = match page {
-                SettingsPage::Displays => displays.widget().clone(),
-                SettingsPage::Appearance => appearance.clone().upcast(),
-                SettingsPage::Wallpaper => wallpaper.widget.clone().upcast(),
-                SettingsPage::Bar => bar.clone().upcast(),
-                SettingsPage::Notifications => notifications.clone().upcast(),
-                SettingsPage::Launcher => launcher.clone().upcast(),
-                SettingsPage::Clipboard => clipboard.clone().upcast(),
-                SettingsPage::Capture => capture.widget.clone().upcast(),
-                SettingsPage::Rules => rules.widget.clone().upcast(),
-                SettingsPage::Gestures => gestures.widget.clone().upcast(),
-                SettingsPage::Idle => idle.clone().upcast(),
-                SettingsPage::About => about.widget.clone().upcast(),
-            };
-            stack.add_named(&widget, Some(page.name()));
-
             let (name, icon) = title(page);
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             line.append(&gtk::Image::from_icon_name(icon));
             let label = gtk::Label::new(Some(name));
             label.set_xalign(0.0);
+            label.set_wrap(true);
             line.append(&label);
             let row = gtk::ListBoxRow::new();
             row.set_child(Some(&line));
             row.update_property(&[gtk::accessible::Property::Label(name)]);
             sidebar.append(&row);
         }
+        sidebar.set_header_func(|row, before| {
+            let of = |row: &gtk::ListBoxRow| {
+                SettingsPage::ALL
+                    .get(row.index() as usize)
+                    .map(|page| section(*page))
+            };
+            let here = of(row);
+            if before.and_then(of) == here {
+                row.set_header(None::<&gtk::Widget>);
+            } else {
+                let label = gtk::Label::new(here);
+                label.set_xalign(0.0);
+                label.add_css_class("heading");
+                label.add_css_class("dim-label");
+                label.set_margin_start(12);
+                label.set_margin_top(10);
+                label.set_margin_bottom(4);
+                row.set_header(Some(&label));
+            }
+        });
+        let search = search::Search::new(&sidebar);
 
         let side = adw::ToolbarView::new();
         side.add_top_bar(&adw::HeaderBar::new());
-        let scrolled = gtk::ScrolledWindow::new();
-        scrolled.set_child(Some(&sidebar));
-        side.set_content(Some(&scrolled));
+        side.add_top_bar(&search.entry);
+        side.set_content(Some(&search.widget));
 
         let shell_banner = adw::Banner::new(
             "The halfling shell is not running. Settings are saved and apply when it starts.",
@@ -187,10 +166,19 @@ impl SimpleComponent for Window {
         let config_banner = adw::Banner::new("");
         config_banner.set_use_markup(false);
         let main = adw::ToolbarView::new();
-        main.add_top_bar(&adw::HeaderBar::new());
+        let header = adw::HeaderBar::new();
+        let reset = gtk::Button::with_label("Reset…");
+        reset.update_property(&[gtk::accessible::Property::Label(
+            "Reset this page to defaults",
+        )]);
+        reset.set_tooltip_text(Some("Reset this page to defaults"));
+        header.pack_end(&reset);
+        main.add_top_bar(&header);
         main.add_top_bar(&shell_banner);
         main.add_top_bar(&config_banner);
-        main.set_content(Some(&stack));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&stack));
+        main.set_content(Some(&toasts));
         let content = adw::NavigationPage::new(&main, "Settings");
 
         let split = adw::NavigationSplitView::new();
@@ -246,6 +234,13 @@ impl SimpleComponent for Window {
 
         let font = gtk::CssProvider::new();
         if let Some(display) = gdk::Display::default() {
+            let style = gtk::CssProvider::new();
+            style.load_from_string(&format!("{STYLE}{}", bind::swatch_css()));
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &style,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
             gtk::style_context_add_provider_for_display(
                 &display,
                 &font,
@@ -253,23 +248,64 @@ impl SimpleComponent for Window {
             );
         }
 
+        let input = sender.input_sender().clone();
+        reset.connect_clicked(move |_| {
+            let _ = input.send(Msg::AskReset);
+        });
+        let input = sender.input_sender().clone();
+        search.connect(move |found| {
+            let _ = input.send(match found {
+                search::Event::Changed => Msg::Search,
+                search::Event::Chosen(at) => Msg::Found(at),
+            });
+        });
+        // Ctrl+F, or just typing, searches.
+        let input = sender.input_sender().clone();
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |controller, key, _, held| {
+            let dialog = controller
+                .widget()
+                .and_downcast::<adw::ApplicationWindow>()
+                .is_some_and(|window| window.visible_dialog().is_some());
+            let ctrl = held.contains(gdk::ModifierType::CONTROL_MASK);
+            let other =
+                held.intersects(gdk::ModifierType::SUPER_MASK | gdk::ModifierType::ALT_MASK);
+            if dialog || other {
+                return glib::Propagation::Proceed;
+            }
+            let typed = key.to_unicode().filter(|c| c.is_alphanumeric());
+            let message = match (ctrl, typed) {
+                (true, Some('f')) => Msg::StartSearch(None),
+                (false, Some(c)) => Msg::StartSearch(Some(c)),
+                _ => return glib::Propagation::Proceed,
+            };
+            let _ = input.send(message);
+            glib::Propagation::Stop
+        });
+        // After whatever has the focus has had the key.
+        root.add_controller(keys);
+
+        // What is still settling is written before the window goes.
+        root.connect_close_request(|_| {
+            settle::flush();
+            glib::Propagation::Proceed
+        });
+
         let mut model = Window {
             store,
             root,
             split,
             sidebar,
+            search,
             content,
             stack,
+            toasts,
+            reset,
             shell_banner,
             config_banner,
-            groups,
-            displays,
-            about,
-            factors,
-            capture,
-            wallpaper,
-            rules,
-            gestures,
+            views: SettingsPage::ALL.iter().map(|_| None).collect(),
+            written,
+            shell: None,
             page: SettingsPage::default(),
             font,
             shown: Cell::default(),
@@ -294,7 +330,11 @@ impl SimpleComponent for Window {
                 }
                 self.show_page();
             }
-            Msg::NewRule(window) => self.rules.new_for_window(window),
+            Msg::NewRule(window) => {
+                if let Some(rules) = &self.view(SettingsPage::Rules).rules {
+                    rules.new_for_window(window);
+                }
+            }
             Msg::Selected(page) => {
                 if page != self.page {
                     self.select(page);
@@ -315,8 +355,9 @@ impl SimpleComponent for Window {
             Msg::Tick => {
                 self.ticks = self.ticks.wrapping_add(1);
                 if self.store.refresh() {
+                    // Without a shell, a hand edit reaches niri from here.
+                    self.store.generate();
                     self.apply_config();
-                    self.displays.fetch();
                 }
                 if self.ticks.is_multiple_of(2) {
                     check_shell(&sender);
@@ -325,20 +366,79 @@ impl SimpleComponent for Window {
             }
             Msg::Shell(version) => {
                 reveal(&self.shell_banner, version.is_none());
-                self.displays.set_shell(version.is_some());
-                self.about.set_shell(version);
+                self.store.set_shell(version.is_some());
+                for view in self.views.iter().flatten() {
+                    view.set_shell(version.as_deref());
+                }
+                self.shell = Some(version);
             }
             Msg::Written => self.apply_config(),
+            Msg::StartSearch(typed) => {
+                self.split.set_show_content(false);
+                self.search.start(typed);
+            }
+            Msg::Search => {
+                if self.search.is_searching() {
+                    // Every page's rows are searched, so every page is built.
+                    for page in SettingsPage::ALL {
+                        self.view(page);
+                    }
+                }
+                let views = self
+                    .views
+                    .iter()
+                    .map(|view| view.as_ref().map(|v| &v.widget));
+                self.search.fill(views);
+            }
+            Msg::Found(at) => {
+                if let Some(found) = self.search.found(at) {
+                    self.select(found.page);
+                    self.split.set_show_content(true);
+                    self.show_page();
+                    found.highlight();
+                }
+            }
+            Msg::AskReset => {
+                let input = sender.input_sender().clone();
+                reset::ask(
+                    &self.root,
+                    &self.store,
+                    self.page,
+                    &self.toasts,
+                    move || {
+                        let _ = input.send(Msg::Written);
+                    },
+                );
+            }
         }
     }
 }
 
 impl Window {
+    /// The page, built if this is the first time.
+    fn view(&mut self, page: SettingsPage) -> &View {
+        let at = SettingsPage::ALL
+            .iter()
+            .position(|known| *known == page)
+            .unwrap_or_default();
+        let (store, written, stack, shell) = (&self.store, &self.written, &self.stack, &self.shell);
+        self.views[at].get_or_insert_with(|| {
+            let view = pages::build(page, store, written.clone());
+            stack.add_named(&view.widget, Some(page.name()));
+            if let Some(version) = shell {
+                view.set_shell(version.as_deref());
+            }
+            view
+        })
+    }
+
     /// The page's row in the sidebar.
     fn select(&mut self, page: SettingsPage) -> Option<gtk::ListBoxRow> {
         self.page = page;
+        self.view(page);
         self.stack.set_visible_child_name(page.name());
         self.content.set_title(title(page).0);
+        self.reset.set_visible(page != SettingsPage::About);
         let index = SettingsPage::ALL.iter().position(|known| *known == page)?;
         let row = self.sidebar.row_at_index(index as i32)?;
         self.sidebar.select_row(Some(&row));
@@ -346,32 +446,16 @@ impl Window {
     }
 
     /// Fetches what the page on screen shows from elsewhere.
-    fn show_page(&self) {
-        match self.page {
-            SettingsPage::Displays => self.displays.fetch(),
-            SettingsPage::About => self.about.refresh(),
-            SettingsPage::Idle => self.factors.refresh(),
-            SettingsPage::Capture => self.capture.refresh(),
-            SettingsPage::Wallpaper => self.wallpaper.refresh(),
-            // Follows `user.kdl` too, and the editor the open windows.
-            SettingsPage::Rules => self.rules.refresh(),
-            SettingsPage::Gestures => self.gestures.refresh(),
-            SettingsPage::Appearance
-            | SettingsPage::Bar
-            | SettingsPage::Notifications
-            | SettingsPage::Launcher
-            | SettingsPage::Clipboard => {}
-        }
+    fn show_page(&mut self) {
+        let page = self.page;
+        self.view(page).refresh();
     }
 
     /// Brings rows, banners and this window's own look up to the files.
     fn apply_config(&mut self) {
-        for group in &self.groups {
-            group.refresh();
+        for view in self.views.iter().flatten() {
+            view.apply();
         }
-        self.capture.refresh();
-        self.wallpaper.refresh();
-        self.gestures.fill();
         let loaded = self.store.loaded();
         match loaded.errors.first() {
             Some(error) => self

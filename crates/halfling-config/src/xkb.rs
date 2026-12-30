@@ -121,7 +121,9 @@ pub fn parse(text: &str) -> Rules {
         }
         entries += 1;
     }
-    rules.layouts.sort_by_key(|entry| entry.label.to_lowercase());
+    rules
+        .layouts
+        .sort_by_key(|entry| entry.label.to_lowercase());
     rules
 }
 
@@ -251,12 +253,18 @@ mod tests {
     fn hostile_input_stays_bounded() {
         let long = "x".repeat(10_000);
         let mut text = format!("! layout\n  {long} {long}\n  a,b  Comma\n  \"q\" Quote\n");
-        text.push_str(&format!("  ok {long}\n  ok2 \u{1b}[31mred\u{0}\n\n \n!\n!!!\n  z z\n"));
+        text.push_str(&format!(
+            "  ok {long}\n  ok2 \u{1b}[31mred\u{0}\n\n \n!\n!!!\n  z z\n"
+        ));
         let rules = parse(&text);
         let names: Vec<_> = rules.layouts.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names.len(), 2);
-        assert!(rules.layouts.iter().all(|e| e.label.len() <= MAX_LABEL
-            && !e.label.chars().any(char::is_control)));
+        assert!(
+            rules
+                .layouts
+                .iter()
+                .all(|e| e.label.len() <= MAX_LABEL && !e.label.chars().any(char::is_control))
+        );
 
         let mut huge = String::from("! layout\n");
         for n in 0..100_000 {
@@ -280,7 +288,10 @@ mod tests {
         let list = chosen("us,de", ",nodeadkeys");
         assert_eq!(list[1].variant, "nodeadkeys");
         assert_eq!(joined(&list), ("us,de".into(), ",nodeadkeys".into()));
-        assert_eq!(joined(&chosen("us,fr", "")), ("us,fr".into(), String::new()));
+        assert_eq!(
+            joined(&chosen("us,fr", "")),
+            ("us,fr".into(), String::new())
+        );
         assert!(chosen("", "x").is_empty());
     }
 
@@ -292,7 +303,10 @@ mod tests {
             "compose:ralt,caps:ctrl_modifier"
         );
         assert_eq!(with_choice(options, "compose", None), "caps:escape");
-        assert_eq!(with_option(options, "shift:both_capslock", true), format!("{options},shift:both_capslock"));
+        assert_eq!(
+            with_option(options, "shift:both_capslock", true),
+            format!("{options},shift:both_capslock")
+        );
         assert_eq!(with_option(options, "compose:ralt", false), "caps:escape");
     }
 }

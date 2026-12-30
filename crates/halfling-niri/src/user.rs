@@ -116,8 +116,7 @@ impl Scratch {
     fn new() -> std::io::Result<Self> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("halfling-check-{}-{n}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("halfling-check-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir(&path)?;
         fs::create_dir(path.join("halfling"))?;
@@ -197,7 +196,11 @@ mod tests {
         fs::write(dir.join("more.kdl"), "animations { off; }\nprefer-no-csd\n").unwrap();
         let user = UserKdl::read(dir);
         assert_eq!(user.says(&["layout", "gaps"]), Some("gaps 9"));
-        assert!(user.says(&["input", "keyboard", "xkb"]).unwrap().contains("de"));
+        assert!(
+            user.says(&["input", "keyboard", "xkb"])
+                .unwrap()
+                .contains("de")
+        );
         assert!(user.says(&["input", "mouse"]).is_some());
         assert!(user.says(&["layout", "focus-ring", "width"]).is_some());
         assert!(user.says(&["animations", "off"]).is_some());

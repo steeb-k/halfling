@@ -24,7 +24,7 @@ const PREVIEW: (i32, i32) = (80, 160);
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["wallpaper", "enabled"],
-        title: "Show a Wallpaper",
+        title: "Show a wallpaper",
         subtitle: "Off leaves the background to niri or another program",
         kind: Kind::Switch {
             get: |config| config.wallpaper.enabled,
@@ -55,7 +55,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["wallpaper", "path_dark"],
-        title: "Picture for Dark Style",
+        title: "Picture for dark style",
         subtitle: "Empty is the same picture",
         kind: Kind::Text {
             get: |config| config.wallpaper.path_dark.clone(),
@@ -65,13 +65,13 @@ pub const SETTINGS: &[Setting] = &[
         key: &["wallpaper", "color"],
         title: "Color",
         subtitle: "Behind and instead of pictures, as #rrggbb; empty goes with the style",
-        kind: Kind::Text {
+        kind: Kind::Color {
             get: |config| config.wallpaper.color.clone(),
         },
     },
     Setting {
         key: &["wallpaper", "in_overview_backdrop"],
-        title: "Keep Still in the Overview",
+        title: "Keep still in the overview",
         subtitle: "Behind the workspaces rather than on each of them",
         kind: Kind::Switch {
             get: |config| config.wallpaper.in_overview_backdrop,
@@ -79,7 +79,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["wallpaper", "use_on_lock"],
-        title: "On the Lock Screen",
+        title: "On the lock screen",
         subtitle: "Blurred",
         kind: Kind::Switch {
             get: |config| config.wallpaper.use_on_lock,
@@ -87,7 +87,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["wallpaper", "use_on_login"],
-        title: "On the Login Screen",
+        title: "On the login screen",
         subtitle: "Leaves a blurred copy that the login screen can read",
         kind: Kind::Switch {
             get: |config| config.wallpaper.use_on_login,
@@ -323,7 +323,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
         }
     });
     let same = adw::SwitchRow::new();
-    same.set_title("Same on All Displays");
+    same.set_title("Same on all displays");
     same.set_subtitle("Turning this on drops what displays have of their own");
     displays.add(&same);
 

@@ -2,27 +2,24 @@
 //! Every one can be left to niri, and a `touchpad` section in `user.kdl`
 //! replaces them all.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 use halfling_config::Config;
-use halfling_config::edit::{self, Edit, Scalar};
+use halfling_config::edit::{Edit, Scalar};
 use halfling_config::niri::Touchpad;
 use halfling_niri::gestures::user_touchpad;
 
+use crate::settle::Settle;
 use crate::store::Store;
-
-/// A slider writes once, this long after it stops.
-const SETTLE: Duration = Duration::from_millis(300);
 
 /// A value in the file and what the list calls it.
 type Choices = &'static [(&'static str, &'static str)];
 
 const SWITCH: Choices = &[
-    ("default", "niri's Default"),
+    ("default", "niri's default"),
     ("true", "On"),
     ("false", "Off"),
 ];
@@ -40,7 +37,7 @@ const CHOICES: &[(&str, &str, &str, Choices)] = &[
         "Click Method",
         "",
         &[
-            ("default", "niri's Default"),
+            ("default", "niri's default"),
             ("button-areas", "Bottom Corners"),
             ("clickfinger", "Number of Fingers"),
         ],
@@ -59,7 +56,7 @@ const CHOICES: &[(&str, &str, &str, Choices)] = &[
         "Acceleration",
         "",
         &[
-            ("default", "niri's Default"),
+            ("default", "niri's default"),
             ("adaptive", "Adaptive"),
             ("flat", "Flat"),
         ],
@@ -69,7 +66,7 @@ const CHOICES: &[(&str, &str, &str, Choices)] = &[
         "Scroll Method",
         "",
         &[
-            ("default", "niri's Default"),
+            ("default", "niri's default"),
             ("two-finger", "Two Fingers"),
             ("edge", "Edge"),
             ("no-scroll", "No Scrolling"),
@@ -80,7 +77,7 @@ const CHOICES: &[(&str, &str, &str, Choices)] = &[
         "Two and Three Finger Tap",
         "",
         &[
-            ("default", "niri's Default"),
+            ("default", "niri's default"),
             ("left-right-middle", "Right, Middle"),
             ("left-middle-right", "Middle, Right"),
         ],
@@ -128,7 +125,15 @@ struct Scale {
     reset: gtk::Button,
     state: gtk::Label,
     /// The value is still changing, and is written once it stops.
-    waiting: Rc<RefCell<Option<glib::SourceId>>>,
+    waiting: Settle,
+}
+
+/// The keys of `niri.input.touchpad` with a control here.
+pub fn keys() -> impl Iterator<Item = &'static str> {
+    CHOICES
+        .iter()
+        .map(|choice| choice.0)
+        .chain(SCALES.iter().map(|scale| scale.0))
 }
 
 pub struct Group {
@@ -167,7 +172,7 @@ impl Group {
                 name.set_wrap(true);
                 let state = gtk::Label::new(None);
                 state.add_css_class("dim-label");
-                let reset = gtk::Button::with_label("niri's Default");
+                let reset = gtk::Button::with_label("niri's default");
                 reset.add_css_class("flat");
                 reset.set_height_request(36);
                 reset.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -193,7 +198,7 @@ impl Group {
                     scale,
                     reset,
                     state,
-                    waiting: Rc::default(),
+                    waiting: Settle::default(),
                 }
             })
             .collect();
@@ -245,26 +250,19 @@ impl Group {
                 if group.syncing.get() {
                     return;
                 }
-                if let Some(source) = waiting.borrow_mut().take() {
-                    source.remove();
-                }
                 let value = (scale.value() * 100.0).round() / 100.0;
-                let (weak, waited) = (weak.clone(), waiting.clone());
-                let source = glib::timeout_add_local_once(SETTLE, move || {
-                    waited.borrow_mut().take();
+                let weak = weak.clone();
+                waiting.put(move || {
                     if let Some(group) = weak.upgrade() {
                         group.write(key, Some(Scalar::Float(value)));
                     }
                 });
-                waiting.replace(Some(source));
             });
             let weak = Rc::downgrade(self);
             let waiting = part.waiting.clone();
             part.reset.connect_clicked(move |_| {
                 if let Some(group) = weak.upgrade() {
-                    if let Some(source) = waiting.borrow_mut().take() {
-                        source.remove();
-                    }
+                    waiting.cancel();
                     group.write(key, None);
                 }
             });
@@ -277,15 +275,14 @@ impl Group {
             Some(value) => Edit::set(path, value),
             None => Edit::unset(path),
         };
-        match edit::apply(self.store.paths(), &[change]) {
-            Ok(_) => {
+        match self.store.change(&[change]) {
+            Ok(()) => {
                 self.widget.set_description(None);
-                self.store.refresh();
                 (self.written)();
             }
             Err(error) => self
                 .widget
-                .set_description(Some(&glib::markup_escape_text(&error.to_string()))),
+                .set_description(Some(&glib::markup_escape_text(&error))),
         }
         self.refresh();
     }
@@ -306,7 +303,7 @@ impl Group {
         for (part, &(key, _, _, _, rest)) in self.scales.iter().zip(SCALES) {
             let value = current(touchpad, key).and_then(|text| text.parse::<f64>().ok());
             // Not while it is being dragged.
-            if part.waiting.borrow().is_none() {
+            if !part.waiting.is_waiting() {
                 part.scale.set_value(value.unwrap_or(rest));
             }
             part.state.set_label(&match value {

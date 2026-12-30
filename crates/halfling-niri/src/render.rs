@@ -181,8 +181,16 @@ fn input(niri: &Niri) -> String {
 
     let mut sections = vec![keyboard, touchpad, mouse];
     let input = &niri.input;
-    flag(&mut sections, input.focus_follows_mouse, "focus-follows-mouse");
-    flag(&mut sections, input.warp_mouse_to_focus, "warp-mouse-to-focus");
+    flag(
+        &mut sections,
+        input.focus_follows_mouse,
+        "focus-follows-mouse",
+    );
+    flag(
+        &mut sections,
+        input.warp_mouse_to_focus,
+        "warp-mouse-to-focus",
+    );
     flag(
         &mut sections,
         input.workspace_auto_back_and_forth,
@@ -411,7 +419,11 @@ fn shadow(shadow: &Shadow) -> Vec<String> {
     if !shadow.color.is_empty() {
         body.push(format!("color {}", quote(&shadow.color)));
     }
-    flag(&mut body, shadow.draw_behind_window, "draw-behind-window true");
+    flag(
+        &mut body,
+        shadow.draw_behind_window,
+        "draw-behind-window true",
+    );
     body
 }
 
@@ -463,7 +475,11 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
         format!("xcursor-theme {}", quote(&niri.cursor.theme)),
         format!("xcursor-size {}", niri.cursor.size),
     ];
-    flag(&mut cursor, niri.cursor.hide_when_typing, "hide-when-typing");
+    flag(
+        &mut cursor,
+        niri.cursor.hide_when_typing,
+        "hide-when-typing",
+    );
     if let Some(ms) = niri.cursor.hide_after_inactive_ms {
         cursor.push(format!("hide-after-inactive-ms {ms}"));
     }

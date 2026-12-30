@@ -39,6 +39,12 @@ struct Inner {
 #[derive(Clone)]
 pub struct Audio(Rc<Inner>);
 
+impl Default for Audio {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Audio {
     /// Only the sound server is watched, for a program that shows nothing else.
     pub fn new() -> Self {
@@ -217,9 +223,7 @@ fn state_of(snapshot: &Snapshot, requested: &mut Requested, now: Instant) -> Sta
         Some(input) => {
             state.input_present = true;
             state.input_name = Some(input.description.clone());
-            state.input_volume = requested
-                .input_volume
-                .resolve(input.level(), now, close);
+            state.input_volume = requested.input_volume.resolve(input.level(), now, close);
             state.input_muted = requested
                 .input_muted
                 .resolve(input.muted, now, |a, b| a == b);

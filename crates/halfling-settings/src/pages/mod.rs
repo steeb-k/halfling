@@ -1,4 +1,4 @@
-//! The pages.
+//! The pages: what each is called, what it binds and how it is built.
 
 pub mod about;
 pub mod appearance;
@@ -8,17 +8,376 @@ pub mod clipboard;
 pub mod displays;
 pub mod gestures;
 pub mod idle;
+pub mod keyboard;
 pub mod launcher;
+pub mod lock;
+pub mod mouse;
 pub mod notifications;
 pub mod rules;
+pub mod shortcuts;
+pub mod sound;
 pub mod wallpaper;
+pub mod windows;
+
+use std::any::Any;
+use std::rc::Rc;
 
 use adw::prelude::*;
+use halfling_ipc::SettingsPage;
+
+use crate::bind::{Group, Setting};
+use crate::store::Store;
+
+/// Told whether the shell answers, and its version.
+type ShellNews = dyn Fn(Option<&str>);
+
+/// A built page, and how the window keeps it up to date.
+pub struct View {
+    pub widget: gtk::Widget,
+    groups: Vec<Rc<Group>>,
+    apply: Vec<Box<dyn Fn()>>,
+    refresh: Vec<Box<dyn Fn()>>,
+    shell: Vec<Box<ShellNews>>,
+    kept: Vec<Box<dyn Any>>,
+    /// The window rules page is also told about windows.
+    pub rules: Option<Rc<rules::Page>>,
+}
+
+impl View {
+    pub fn new(widget: &impl IsA<gtk::Widget>) -> Self {
+        Self {
+            widget: widget.clone().upcast(),
+            groups: Vec::new(),
+            apply: Vec::new(),
+            refresh: Vec::new(),
+            shell: Vec::new(),
+            kept: Vec::new(),
+            rules: None,
+        }
+    }
+
+    pub fn groups(widget: &impl IsA<gtk::Widget>, groups: Vec<Rc<Group>>) -> Self {
+        let mut view = Self::new(widget);
+        view.groups = groups;
+        view
+    }
+
+    /// Run when the config changes.
+    pub fn also_apply(&mut self, apply: impl Fn() + 'static) {
+        self.apply.push(Box::new(apply));
+    }
+
+    /// Run now and then while the page is on screen.
+    pub fn also_refresh(&mut self, refresh: impl Fn() + 'static) {
+        self.refresh.push(Box::new(refresh));
+    }
+
+    /// Told whether the shell answers, and its version.
+    pub fn also_shell(&mut self, shell: impl Fn(Option<&str>) + 'static) {
+        self.shell.push(Box::new(shell));
+    }
+
+    /// Holds on to something for as long as the page is there.
+    pub fn keep(&mut self, value: impl Any) {
+        self.kept.push(Box::new(value));
+    }
+
+    pub fn apply(&self) {
+        for group in &self.groups {
+            group.refresh();
+        }
+        for apply in &self.apply {
+            apply();
+        }
+    }
+
+    pub fn refresh(&self) {
+        for refresh in &self.refresh {
+            refresh();
+        }
+    }
+
+    pub fn set_shell(&self, version: Option<&str>) {
+        for shell in &self.shell {
+            shell(version);
+        }
+    }
+}
+
+/// The name and icon of a page.
+pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
+    match page {
+        SettingsPage::Displays => ("Displays", "video-display-symbolic"),
+        SettingsPage::Appearance => ("Appearance", "preferences-desktop-appearance-symbolic"),
+        SettingsPage::Wallpaper => ("Wallpaper", "preferences-desktop-wallpaper-symbolic"),
+        SettingsPage::Bar => ("Bar", "view-continuous-symbolic"),
+        SettingsPage::Windows => ("Windows and layout", "view-dual-symbolic"),
+        SettingsPage::Rules => ("Window rules", "focus-windows-symbolic"),
+        SettingsPage::Shortcuts => (
+            "Shortcuts",
+            "preferences-desktop-keyboard-shortcuts-symbolic",
+        ),
+        SettingsPage::Launcher => ("Launcher", "view-app-grid-symbolic"),
+        SettingsPage::Notifications => {
+            ("Notifications", "preferences-system-notifications-symbolic")
+        }
+        SettingsPage::Clipboard => ("Clipboard", "edit-paste-symbolic"),
+        SettingsPage::Capture => ("Screen capture", "camera-photo-symbolic"),
+        SettingsPage::Keyboard => ("Keyboard", "input-keyboard-symbolic"),
+        SettingsPage::Gestures => ("Gestures and touchpad", "input-touchpad-symbolic"),
+        SettingsPage::Mouse => ("Mouse and pointer", "input-mouse-symbolic"),
+        SettingsPage::Sound => ("Sound and brightness", "audio-volume-high-symbolic"),
+        SettingsPage::Idle => ("Idle and sleep", "weather-clear-night-symbolic"),
+        SettingsPage::Lock => ("Lock screen and login", "system-lock-screen-symbolic"),
+        SettingsPage::About => ("About", "help-about-symbolic"),
+    }
+}
+
+/// The heading a page is listed under; the pages of one follow each other in
+/// [`SettingsPage::ALL`].
+pub fn section(page: SettingsPage) -> &'static str {
+    match page {
+        SettingsPage::Appearance | SettingsPage::Wallpaper | SettingsPage::Bar => "Look",
+        SettingsPage::Windows
+        | SettingsPage::Rules
+        | SettingsPage::Shortcuts
+        | SettingsPage::Launcher
+        | SettingsPage::Notifications
+        | SettingsPage::Clipboard
+        | SettingsPage::Capture => "Desktop",
+        SettingsPage::Keyboard | SettingsPage::Gestures | SettingsPage::Mouse => "Input",
+        SettingsPage::Displays
+        | SettingsPage::Sound
+        | SettingsPage::Idle
+        | SettingsPage::Lock
+        | SettingsPage::About => "System",
+    }
+}
+
+fn listed(settings: impl IntoIterator<Item = &'static Setting>) -> Vec<Vec<&'static str>> {
+    settings.into_iter().map(|s| s.key.to_vec()).collect()
+}
+
+/// Every key of the config the page has a control for. Resetting the page
+/// takes exactly these out of the user file.
+pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
+    match page {
+        SettingsPage::Displays => vec![vec!["niri", "outputs"]],
+        SettingsPage::Appearance => listed(appearance::SETTINGS),
+        SettingsPage::Wallpaper => listed(wallpaper::SETTINGS),
+        SettingsPage::Bar => {
+            let mut keys = listed(bar::SETTINGS.iter().chain(bar::CLOCK));
+            keys.extend(bar::PARTS.iter().map(|part| part.0.to_vec()));
+            keys
+        }
+        SettingsPage::Windows => {
+            let mut keys = listed(windows::settings());
+            keys.extend(
+                [
+                    windows::DEFAULT_WIDTH,
+                    windows::PRESET_WIDTHS,
+                    windows::PRESET_HEIGHTS,
+                ]
+                .map(<[_]>::to_vec),
+            );
+            keys
+        }
+        SettingsPage::Rules => vec![vec!["niri", "window_rules"]],
+        SettingsPage::Shortcuts => {
+            let mut keys = listed(shortcuts::SETTINGS);
+            keys.push(shortcuts::BINDS.to_vec());
+            keys
+        }
+        SettingsPage::Launcher => listed(launcher::SETTINGS),
+        SettingsPage::Notifications => listed(notifications::SETTINGS),
+        SettingsPage::Clipboard => listed(clipboard::SETTINGS),
+        SettingsPage::Capture => listed(capture::SETTINGS),
+        SettingsPage::Keyboard => {
+            let mut keys = listed(keyboard::settings());
+            keys.extend([keyboard::LAYOUT, keyboard::VARIANT].map(<[_]>::to_vec));
+            keys
+        }
+        SettingsPage::Gestures => gestures::keys(),
+        SettingsPage::Mouse => listed(mouse::settings()),
+        SettingsPage::Sound => listed(sound::settings()),
+        SettingsPage::Idle => listed(idle::SETTINGS),
+        SettingsPage::Lock => listed(lock::settings()),
+        SettingsPage::About => listed(about::SETTINGS),
+    }
+}
+
+/// What builds a page.
+pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
+    match page {
+        SettingsPage::Displays => {
+            let displays = displays::Displays::new(store);
+            let mut view = View::new(displays.widget());
+            let shown = displays.clone();
+            view.also_refresh(move || shown.fetch());
+            let shown = displays.clone();
+            view.also_apply(move || shown.fetch());
+            view.also_shell(move |version| displays.set_shell(version.is_some()));
+            view
+        }
+        SettingsPage::Appearance => appearance::build(store, written),
+        SettingsPage::Wallpaper => {
+            let wallpaper = Rc::new(wallpaper::build(store, written));
+            let mut view = View::groups(&wallpaper.widget, vec![wallpaper.group()]);
+            let shown = wallpaper.clone();
+            view.also_apply(move || shown.refresh());
+            view.also_refresh(move || wallpaper.refresh());
+            view
+        }
+        SettingsPage::Bar => bar::build(store, written),
+        SettingsPage::Windows => windows::build(store, written),
+        SettingsPage::Rules => {
+            let rules = rules::Page::new(store, written);
+            let mut view = View::new(&rules.widget);
+            let shown = rules.clone();
+            // Follows `user.kdl` too, and the editor the open windows.
+            view.also_refresh(move || shown.refresh());
+            view.rules = Some(rules);
+            view
+        }
+        SettingsPage::Shortcuts => shortcuts::build(store, written),
+        SettingsPage::Launcher => launcher::build(store, written),
+        SettingsPage::Notifications => notifications::build(store, written),
+        SettingsPage::Clipboard => clipboard::build(store, written),
+        SettingsPage::Capture => {
+            let capture = Rc::new(capture::build(store, written));
+            let mut view = View::groups(&capture.widget, capture.groups().into());
+            let shown = capture.clone();
+            view.also_apply(move || shown.refresh());
+            view.also_refresh(move || capture.refresh());
+            view
+        }
+        SettingsPage::Keyboard => keyboard::build(store, written),
+        SettingsPage::Gestures => {
+            let gestures = gestures::Page::new(store, written);
+            let mut view = View::new(&gestures.widget);
+            let shown = gestures.clone();
+            view.also_apply(move || shown.fill());
+            view.also_refresh(move || gestures.refresh());
+            view
+        }
+        SettingsPage::Mouse => mouse::build(store, written),
+        SettingsPage::Sound => sound::build(store, written),
+        SettingsPage::Idle => idle::build(store, written),
+        SettingsPage::Lock => lock::build(store, written),
+        SettingsPage::About => {
+            let about = Rc::new(about::About::new(store));
+            let group = Group::new(store, "", written);
+            group.add_all(about::SETTINGS);
+            about.widget.add(&group.widget);
+            let mut view = View::groups(&about.widget, vec![group]);
+            let shown = about.clone();
+            view.also_refresh(move || shown.refresh());
+            view.also_shell(move |version| about.set_shell(version.map(str::to_owned)));
+            view
+        }
+    }
+}
+
+/// A dialog to take one of many from, with a search.
+fn pick(
+    parent: &impl IsA<gtk::Widget>,
+    title: &str,
+    items: Vec<(String, String)>,
+    chosen: impl Fn(usize) + 'static,
+) {
+    let dialog = adw::Dialog::new();
+    dialog.set_title(title);
+    dialog.set_content_width(520);
+    dialog.set_content_height(600);
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search"));
+    search.set_margin_start(12);
+    search.set_margin_end(12);
+    search.set_margin_bottom(6);
+    search.set_height_request(44);
+    search.update_property(&[gtk::accessible::Property::Label("Search")]);
+    let items = Rc::new(items);
+    // Rows are made as they are scrolled to: there are many.
+    let model = gtk::StringList::new(&[]);
+    for (at, _) in items.iter().enumerate() {
+        model.append(&at.to_string());
+    }
+    let wanted = gtk::CustomFilter::new({
+        let (items, search) = (items.clone(), search.clone());
+        move |object| {
+            let Some(at) = index_of(object) else {
+                return false;
+            };
+            let (title, subtitle) = &items[at];
+            shortcuts::matches(&search.text(), title, subtitle)
+        }
+    });
+    let filtered = gtk::FilterListModel::new(Some(model), Some(wanted.clone()));
+    let factory = gtk::SignalListItemFactory::new();
+    let shown = items.clone();
+    factory.connect_bind(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let Some(at) = item.item().as_ref().and_then(index_of) else {
+            return;
+        };
+        let (title, subtitle) = &shown[at];
+        let line = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        line.set_margin_top(8);
+        line.set_margin_bottom(8);
+        for (text, dim) in [(title, false), (subtitle, true)] {
+            let label = gtk::Label::new(Some(text));
+            label.set_xalign(0.0);
+            label.set_wrap(true);
+            if dim {
+                label.add_css_class("dim-label");
+                label.add_css_class("caption");
+            }
+            line.append(&label);
+        }
+        item.set_accessible_label(title);
+        item.set_child(Some(&line));
+    });
+    let selection = gtk::NoSelection::new(Some(filtered.clone()));
+    let list = gtk::ListView::new(Some(selection), Some(factory));
+    list.set_single_click_activate(true);
+    list.add_css_class("navigation-sidebar");
+    let shut = dialog.downgrade();
+    list.connect_activate(move |_, position| {
+        if let Some(at) = filtered.item(position).as_ref().and_then(index_of) {
+            chosen(at);
+        }
+        if let Some(dialog) = shut.upgrade() {
+            dialog.close();
+        }
+    });
+    search.connect_search_changed(move |_| wanted.changed(gtk::FilterChange::Different));
+    let scrolled = gtk::ScrolledWindow::new();
+    scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scrolled.set_vexpand(true);
+    scrolled.set_child(Some(&list));
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.append(&search);
+    body.append(&scrolled);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(&body));
+    dialog.set_child(Some(&view));
+    dialog.present(Some(parent));
+    search.grab_focus();
+}
+
+fn index_of(object: &gtk::glib::Object) -> Option<usize> {
+    object
+        .downcast_ref::<gtk::StringObject>()
+        .and_then(|string| string.string().parse().ok())
+}
 
 /// Has `dialog` open with its button called `label` focused. By itself it can
 /// open with a destructive one focused, whatever its default response, and Enter
 /// presses that.
-fn focus_first(dialog: &adw::AlertDialog, label: &'static str) {
+pub fn focus_first(dialog: &adw::AlertDialog, label: &'static str) {
     fn find(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
         if let Some(button) = widget.downcast_ref::<gtk::Button>()
             && button.label().as_deref() == Some(label)

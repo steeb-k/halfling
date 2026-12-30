@@ -281,7 +281,8 @@ fn is_empty_table(table: &Table, path: &[String]) -> bool {
 
 /// The value of a key as TOML text, without comments or surrounding space.
 fn value_at(table: &Table, path: &[String]) -> Option<String> {
-    let mut value = item_at(table, path)?.as_value()?.clone();
+    // A table is kept as an inline one, which says the same.
+    let mut value = item_at(table, path)?.clone().into_value().ok()?;
     value.decor_mut().clear();
     Some(value.to_string())
 }
@@ -1023,7 +1024,10 @@ fn write_binds(document: &mut DocumentMut, base: &Binds, old: &Binds, new: &Bind
                 .any(|key| canonical_key(key) == canonical_key(&known));
             let kept = set.iter().any(|(key, _)| *key == known);
             if touched && !kept {
-                remove(document, &[Key::new("niri"), Key::new("binds"), Key::new(&known)]);
+                remove(
+                    document,
+                    &[Key::new("niri"), Key::new("binds"), Key::new(&known)],
+                );
             }
         }
     }
@@ -1032,7 +1036,12 @@ fn write_binds(document: &mut DocumentMut, base: &Binds, old: &Binds, new: &Bind
         // A `[niri.binds."…"]` header cannot be replaced by a value in place.
         remove(document, &path);
         // The path is made of tables halfling accepted a moment ago.
-        let _ = set_in(document.as_table_mut(), false, &path, Value::InlineTable(table));
+        let _ = set_in(
+            document.as_table_mut(),
+            false,
+            &path,
+            Value::InlineTable(table),
+        );
     }
 }
 
@@ -1784,7 +1793,11 @@ mod bind_tests {
         let mine = "# mine\n[niri.binds.\"Mod+Alt+Y\"]\n# why\naction = \"close-window\"\n\n\
                     [niri.binds]\n\"mod+e\" = { disabled = true }\n";
         fs::write(&file, mine).unwrap();
-        fs::write(&paths.system, "[niri.binds]\n\"Mod+Alt+S\" = { action = \"quit\" }\n").unwrap();
+        fs::write(
+            &paths.system,
+            "[niri.binds]\n\"Mod+Alt+S\" = { action = \"quit\" }\n",
+        )
+        .unwrap();
         let base = without_user(&paths).config.niri.binds;
         let now = || crate::load(&paths).config.niri.binds;
         let named = |name: &str| {
@@ -1795,7 +1808,10 @@ mod bind_tests {
         };
 
         // A default moved: its old key is switched off, the new one written.
-        commit(&paths, &shortcuts::with_key(&now(), &named("Terminal"), Some("Mod+T"), "Mod+Alt+T"));
+        commit(
+            &paths,
+            &shortcuts::with_key(&now(), &named("Terminal"), Some("Mod+T"), "Mod+Alt+T"),
+        );
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("# mine\n"), "{text}");
         assert!(text.contains("# why"), "{text}");
@@ -1804,19 +1820,32 @@ mod bind_tests {
         // And back: neither entry is left.
         commit(&paths, &shortcuts::reset(&now(), &base, &named("Terminal")));
         let text = fs::read_to_string(&file).unwrap();
-        assert!(!text.contains("Mod+T\"") && !text.contains("Mod+Alt+T"), "{text}");
+        assert!(
+            !text.contains("Mod+T\"") && !text.contains("Mod+Alt+T"),
+            "{text}"
+        );
 
         // A key spelled otherwise in the file is one entry, not two.
-        commit(&paths, &shortcuts::with_key(&now(), &named("Files"), None, "Mod+E"));
+        commit(
+            &paths,
+            &shortcuts::with_key(&now(), &named("Files"), None, "Mod+E"),
+        );
         let text = fs::read_to_string(&file).unwrap();
         assert!(!text.contains("mod+e"), "{text}");
 
         // Taking a key from the system file's bind.
-        commit(&paths, &shortcuts::with_key(&now(), &named("Terminal"), None, "Mod+Alt+S"));
+        commit(
+            &paths,
+            &shortcuts::with_key(&now(), &named("Terminal"), None, "Mod+Alt+S"),
+        );
         assert_eq!(now()["Mod+Alt+S"].args, now()["Mod+T"].args);
 
         // A command of one's own, off, on and away.
-        let added = shortcuts::added(&now(), "Mod+Alt+M", shortcuts::command_bind("M \"q\"\n", "a b"));
+        let added = shortcuts::added(
+            &now(),
+            "Mod+Alt+M",
+            shortcuts::command_bind("M \"q\"\n", "a b"),
+        );
         commit(&paths, &added);
         commit(&paths, &shortcuts::disabled(&now(), &named("M \"q\"\n")));
         assert!(now()["Mod+Alt+M"].disabled);

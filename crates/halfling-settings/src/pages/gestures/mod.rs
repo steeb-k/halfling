@@ -7,7 +7,6 @@ mod touchpad;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
@@ -25,11 +24,9 @@ use halfling_niri::{Niri, Outcome, apply, validate_with_niri};
 use self::editor::{Editor, Refuse};
 use self::test_area::TestArea;
 use crate::bind::spin_row;
+use crate::settle::Settle;
 use crate::shell;
 use crate::store::Store;
-
-/// A spin button held down writes once, this long after it stops.
-const SETTLE: Duration = Duration::from_millis(400);
 
 /// The two ways round.
 const LAYOUTS: [GestureLayout; 2] = [GestureLayout::ThreeWindow, GestureLayout::FourWindow];
@@ -128,6 +125,14 @@ fn boxed() -> gtk::ListBox {
     list
 }
 
+/// The keys with a control on this page.
+pub fn keys() -> Vec<Vec<&'static str>> {
+    let own = ["enabled", "layout", "distance", "swap_directions", "apps"];
+    let mut keys: Vec<Vec<&'static str>> = own.map(|key| vec!["gestures", key]).into();
+    keys.extend(touchpad::keys().map(|key| vec!["niri", "input", "touchpad", key]));
+    keys
+}
+
 pub struct Page {
     pub widget: adw::ToastOverlay,
     store: Rc<Store>,
@@ -152,7 +157,7 @@ pub struct Page {
     shown: RefCell<Option<(Option<bool>, Gestures)>>,
     syncing: Cell<bool>,
     /// The swipe length, until it has stopped changing.
-    waiting: RefCell<Option<glib::SourceId>>,
+    waiting: Settle,
     /// A change is being written; the list waits for it.
     busy: Cell<bool>,
 }
@@ -275,7 +280,7 @@ impl Page {
             touchpad,
             shown: RefCell::default(),
             syncing: Cell::default(),
-            waiting: RefCell::default(),
+            waiting: Settle::default(),
             busy: Cell::default(),
         });
         page.fill();
@@ -308,18 +313,13 @@ impl Page {
             if page.syncing.get() {
                 return;
             }
-            if let Some(source) = page.waiting.borrow_mut().take() {
-                source.remove();
-            }
             let value = row.value().round() as i64;
             let weak = weak.clone();
-            let source = glib::timeout_add_local_once(SETTLE, move || {
+            page.waiting.put(move || {
                 if let Some(page) = weak.upgrade() {
-                    page.waiting.borrow_mut().take();
                     page.set("distance", Scalar::Int(value));
                 }
             });
-            page.waiting.replace(Some(source));
         });
         let weak = Rc::downgrade(self);
         typed.connect_clicked(move |_| {

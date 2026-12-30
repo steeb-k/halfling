@@ -1,11 +1,16 @@
 //! The config as the settings application sees it: the merged values, where
-//! each comes from, and writing one to the user file.
+//! each comes from, what `user.kdl` overrides, and writing to the user file.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::fs;
+use std::thread;
 
-use halfling_config::edit::{self, Edit, Scalar};
+#[cfg(test)]
+use halfling_config::edit::Scalar;
+use halfling_config::edit::{self, Edit, Prepared};
+use halfling_config::shortcuts::Binds;
 use halfling_config::{Loaded, Origin, Origins, Paths};
+use halfling_niri::{UserKdl, check_config_with_niri};
 
 /// The files' text, to notice changes by.
 type Contents = Vec<Option<Vec<u8>>>;
@@ -19,12 +24,22 @@ struct Snapshot {
 pub struct Store {
     paths: Paths,
     snapshot: RefCell<Snapshot>,
+    user_kdl: RefCell<UserKdl>,
+    /// The shell brings niri's files up to the config. Without it, this
+    /// program does.
+    shell: Cell<bool>,
 }
 
 impl Store {
     pub fn new(paths: Paths) -> Self {
         let snapshot = RefCell::new(read(&paths));
-        Self { paths, snapshot }
+        let user_kdl = RefCell::new(user_kdl(&paths));
+        Self {
+            paths,
+            snapshot,
+            user_kdl,
+            shell: Cell::new(true),
+        }
     }
 
     pub fn paths(&self) -> &Paths {
@@ -39,23 +54,94 @@ impl Store {
         self.snapshot.borrow().origins.of(key)
     }
 
-    /// Reads the files again. True if either changed.
+    pub fn user_kdl(&self) -> Ref<'_, UserKdl> {
+        self.user_kdl.borrow()
+    }
+
+    /// The shortcuts without the user file.
+    pub fn base_binds(&self) -> Binds {
+        edit::without_user(&self.paths).config.niri.binds
+    }
+
+    pub fn set_shell(&self, running: bool) {
+        self.shell.set(running);
+    }
+
+    /// Reads the files again. True if anything changed.
     pub fn refresh(&self) -> bool {
-        if contents(&self.paths) == self.snapshot.borrow().contents {
-            return false;
+        let user = user_kdl(&self.paths);
+        let mut changed = user != *self.user_kdl.borrow();
+        if changed {
+            self.user_kdl.replace(user);
         }
-        *self.snapshot.borrow_mut() = read(&self.paths);
-        true
+        if contents(&self.paths) != self.snapshot.borrow().contents {
+            *self.snapshot.borrow_mut() = read(&self.paths);
+            changed = true;
+        }
+        changed
     }
 
     /// Writes one key of the user file. The error is the writer's reason for
     /// refusing, and nothing has changed.
+    #[cfg(test)]
     pub fn write(&self, key: &[&str], value: Scalar) -> Result<(), String> {
-        edit::apply(&self.paths, &[Edit::set(key.iter().copied(), value)])
-            .map_err(|error| error.to_string())?;
+        self.change(&[Edit::set(key.iter().copied(), value)])
+    }
+
+    /// Writes several keys in one step. What niri is to read is shown to niri
+    /// first.
+    pub fn change(&self, edits: &[Edit]) -> Result<(), String> {
+        let prepared = edit::prepare(&self.paths, edits).map_err(|error| error.to_string())?;
+        let niri = edits
+            .iter()
+            .any(|edit| edit.key.first().is_some_and(|part| part == "niri"));
+        self.commit(&prepared, niri)
+    }
+
+    /// Writes `[niri.binds]` as `new`, made from `old`.
+    pub fn change_binds(&self, old: &Binds, new: &Binds) -> Result<(), String> {
+        let prepared = edit::prepare_binds(&self.paths, old, new).map_err(|e| e.to_string())?;
+        self.commit(&prepared, true)
+    }
+
+    fn commit(&self, prepared: &Prepared, niri: bool) -> Result<(), String> {
+        if niri {
+            let after = prepared.loaded(&self.paths);
+            // Refused only if it is this change that niri cannot take.
+            if let Err(error) = check_config_with_niri(&after.config.niri)
+                && check_config_with_niri(&self.loaded().config.niri).is_ok()
+            {
+                return Err(format!("niri refuses it: {error}"));
+            }
+        }
+        prepared.commit().map_err(|error| error.to_string())?;
         self.refresh();
+        if niri {
+            self.generate();
+        }
         Ok(())
     }
+
+    /// Brings niri's files up to the config, if there is no shell to.
+    pub fn generate(&self) {
+        if self.shell.get() || self.paths.niri.is_none() {
+            return;
+        }
+        let paths = self.paths.clone();
+        thread::spawn(move || {
+            let loaded = halfling_config::load(&paths);
+            halfling_niri::apply(
+                &loaded,
+                &paths,
+                "halfling-settings",
+                halfling_niri::Request::default(),
+            );
+        });
+    }
+}
+
+fn user_kdl(paths: &Paths) -> UserKdl {
+    paths.niri.as_deref().map(UserKdl::read).unwrap_or_default()
 }
 
 fn contents(paths: &Paths) -> Contents {

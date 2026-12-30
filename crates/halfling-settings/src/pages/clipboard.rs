@@ -6,6 +6,7 @@ use adw::prelude::*;
 use halfling_ipc::clipboard::ClipboardAction;
 use halfling_ipc::{Request, Response};
 
+use super::View;
 use crate::bind::{Group, Kind, Setting};
 use crate::shell;
 use crate::store::Store;
@@ -13,7 +14,7 @@ use crate::store::Store;
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["clipboard", "enabled"],
-        title: "Clipboard History",
+        title: "Clipboard history",
         subtitle: "Remember what is copied; passwords marked as such are left out",
         kind: Kind::Switch {
             get: |config| config.clipboard.enabled,
@@ -21,7 +22,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["clipboard", "persist"],
-        title: "Keep Across Restarts",
+        title: "Keep across restarts",
         subtitle: "Stored on disk, readable by you alone; off removes what is there",
         kind: Kind::Switch {
             get: |config| config.clipboard.persist,
@@ -29,7 +30,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["clipboard", "keep_alive"],
-        title: "Keep the Last Copy",
+        title: "Keep the last copy",
         subtitle: "Offer it again when the program it came from closes",
         kind: Kind::Switch {
             get: |config| config.clipboard.keep_alive,
@@ -45,7 +46,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["clipboard", "max_entries"],
-        title: "History Size",
+        title: "History size",
         subtitle: "Entries kept, pinned ones not counted",
         kind: Kind::Number {
             // The ranges the config accepts.
@@ -57,7 +58,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["clipboard", "max_text_bytes"],
-        title: "Largest Text",
+        title: "Largest text",
         subtitle: "Bytes; longer text is not remembered",
         kind: Kind::Number {
             min: 1024,
@@ -68,7 +69,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["clipboard", "max_image_bytes"],
-        title: "Largest Image",
+        title: "Largest image",
         subtitle: "Bytes; larger images are not remembered",
         kind: Kind::Number {
             min: 1024,
@@ -104,19 +105,19 @@ fn clear(group: adw::PreferencesGroup) {
 fn clear_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     let row = adw::ActionRow::new();
-    row.set_title("Clear History");
+    row.set_title("Clear history");
     row.set_subtitle("Pinned entries are kept");
     let button = gtk::Button::with_label("Clear…");
     button.set_valign(gtk::Align::Center);
     button.add_css_class("destructive-action");
-    button.update_property(&[gtk::accessible::Property::Label("Clear History")]);
+    button.update_property(&[gtk::accessible::Property::Label("Clear history")]);
     row.add_suffix(&button);
     row.set_activatable_widget(Some(&button));
     group.add(&row);
     let target = group.downgrade();
     button.connect_clicked(move |button| {
         let dialog = adw::AlertDialog::new(
-            Some("Clear Clipboard History?"),
+            Some("Clear the clipboard history?"),
             Some("Everything that is not pinned is removed. This cannot be undone."),
         );
         dialog.add_response("cancel", "Cancel");
@@ -136,11 +137,11 @@ fn clear_group() -> adw::PreferencesGroup {
     group
 }
 
-pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> (adw::PreferencesPage, Vec<Rc<Group>>) {
+pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let group = Group::new(store, "", written);
     group.add_all(SETTINGS);
     let page = adw::PreferencesPage::new();
     page.add(&group.widget);
     page.add(&clear_group());
-    (page, vec![group])
+    View::groups(&page, vec![group])
 }

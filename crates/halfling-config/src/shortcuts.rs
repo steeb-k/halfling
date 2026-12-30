@@ -176,13 +176,7 @@ impl Action {
         if self.name != "spawn" && self.name != "spawn-sh" {
             return None;
         }
-        Some(
-            self.args
-                .iter()
-                .map(arg_text)
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
+        Some(self.args.iter().map(arg_text).collect::<Vec<_>>().join(" "))
     }
 }
 
@@ -196,20 +190,56 @@ fn arg_text(arg: &Arg) -> String {
 
 /// The programs halfling binds, by their command line.
 const COMMANDS: &[(&str, Group, &str)] = &[
-    ("halflingctl launcher toggle", Group::Shell, "Application launcher"),
-    ("halflingctl quick-settings toggle", Group::Shell, "Quick settings"),
-    ("halflingctl notifications toggle", Group::Shell, "Notifications"),
-    ("halflingctl clipboard toggle", Group::Shell, "Clipboard history"),
-    ("halflingctl bar toggle", Group::Shell, "Show or hide the bar"),
+    (
+        "halflingctl launcher toggle",
+        Group::Shell,
+        "Application launcher",
+    ),
+    (
+        "halflingctl quick-settings toggle",
+        Group::Shell,
+        "Quick settings",
+    ),
+    (
+        "halflingctl notifications toggle",
+        Group::Shell,
+        "Notifications",
+    ),
+    (
+        "halflingctl clipboard toggle",
+        Group::Shell,
+        "Clipboard history",
+    ),
+    (
+        "halflingctl bar toggle",
+        Group::Shell,
+        "Show or hide the bar",
+    ),
     ("halflingctl settings", Group::Shell, "Settings"),
     ("halflingctl wallpaper browse", Group::Shell, "Wallpapers"),
     ("halflingctl rules new", Group::Shell, "New window rule"),
     ("kitty", Group::Shell, "Terminal"),
     ("nautilus", Group::Shell, "Files"),
-    ("halflingctl capture", Group::Capture, "Screen capture toolbar"),
-    ("halflingctl capture screen", Group::Capture, "Capture the screen"),
-    ("halflingctl capture window", Group::Capture, "Capture the window"),
-    ("halflingctl capture region", Group::Capture, "Capture a region"),
+    (
+        "halflingctl capture",
+        Group::Capture,
+        "Screen capture toolbar",
+    ),
+    (
+        "halflingctl capture screen",
+        Group::Capture,
+        "Capture the screen",
+    ),
+    (
+        "halflingctl capture window",
+        Group::Capture,
+        "Capture the window",
+    ),
+    (
+        "halflingctl capture region",
+        Group::Capture,
+        "Capture a region",
+    ),
     (
         "halflingctl capture record toggle",
         Group::Capture,
@@ -226,7 +256,11 @@ const COMMANDS: &[(&str, Group, &str)] = &[
     ("halflingctl volume mute", Group::System, "Mute"),
     ("halflingctl mic mute", Group::System, "Mute the microphone"),
     ("halflingctl brightness up", Group::System, "Brightness up"),
-    ("halflingctl brightness down", Group::System, "Brightness down"),
+    (
+        "halflingctl brightness down",
+        Group::System,
+        "Brightness down",
+    ),
 ];
 
 /// niri's own actions that halfling binds.
@@ -234,56 +268,172 @@ const ACTIONS: &[(&str, Group, &str)] = &[
     ("close-window", Group::Windows, "Close the window"),
     ("maximize-column", Group::Windows, "Maximize the column"),
     ("fullscreen-window", Group::Windows, "Fullscreen"),
-    ("toggle-window-floating", Group::Windows, "Float or tile the window"),
+    (
+        "toggle-window-floating",
+        Group::Windows,
+        "Float or tile the window",
+    ),
     (
         "switch-focus-between-floating-and-tiling",
         Group::Windows,
         "Switch focus between floating and tiled",
     ),
-    ("toggle-column-tabbed-display", Group::Windows, "Tabbed column"),
+    (
+        "toggle-column-tabbed-display",
+        Group::Windows,
+        "Tabbed column",
+    ),
     ("center-column", Group::Windows, "Center the column"),
-    ("center-visible-columns", Group::Windows, "Center the visible columns"),
+    (
+        "center-visible-columns",
+        Group::Windows,
+        "Center the visible columns",
+    ),
     (
         "expand-column-to-available-width",
         Group::Windows,
         "Fill the free width",
     ),
-    ("switch-preset-column-width", Group::Windows, "Next column width"),
-    ("switch-preset-window-height", Group::Windows, "Next window height"),
-    ("reset-window-height", Group::Windows, "Reset the window height"),
-    ("consume-or-expel-window-left", Group::Windows, "Move the window into or out of the column, left"),
-    ("consume-or-expel-window-right", Group::Windows, "Move the window into or out of the column, right"),
-    ("expel-window-from-column", Group::Windows, "Take the window out of the column"),
-    ("focus-column-left", Group::Windows, "Focus the column to the left"),
-    ("focus-column-right", Group::Windows, "Focus the column to the right"),
-    ("focus-column-first", Group::Windows, "Focus the first column"),
+    (
+        "switch-preset-column-width",
+        Group::Windows,
+        "Next column width",
+    ),
+    (
+        "switch-preset-window-height",
+        Group::Windows,
+        "Next window height",
+    ),
+    (
+        "reset-window-height",
+        Group::Windows,
+        "Reset the window height",
+    ),
+    (
+        "consume-or-expel-window-left",
+        Group::Windows,
+        "Move the window into or out of the column, left",
+    ),
+    (
+        "consume-or-expel-window-right",
+        Group::Windows,
+        "Move the window into or out of the column, right",
+    ),
+    (
+        "expel-window-from-column",
+        Group::Windows,
+        "Take the window out of the column",
+    ),
+    (
+        "focus-column-left",
+        Group::Windows,
+        "Focus the column to the left",
+    ),
+    (
+        "focus-column-right",
+        Group::Windows,
+        "Focus the column to the right",
+    ),
+    (
+        "focus-column-first",
+        Group::Windows,
+        "Focus the first column",
+    ),
     ("focus-column-last", Group::Windows, "Focus the last column"),
     ("focus-window-up", Group::Windows, "Focus the window above"),
-    ("focus-window-down", Group::Windows, "Focus the window below"),
+    (
+        "focus-window-down",
+        Group::Windows,
+        "Focus the window below",
+    ),
     ("move-column-left", Group::Windows, "Move the column left"),
     ("move-column-right", Group::Windows, "Move the column right"),
-    ("move-column-to-first", Group::Windows, "Move the column to the start"),
-    ("move-column-to-last", Group::Windows, "Move the column to the end"),
+    (
+        "move-column-to-first",
+        Group::Windows,
+        "Move the column to the start",
+    ),
+    (
+        "move-column-to-last",
+        Group::Windows,
+        "Move the column to the end",
+    ),
     ("move-window-up", Group::Windows, "Move the window up"),
     ("move-window-down", Group::Windows, "Move the window down"),
     ("focus-workspace-up", Group::Workspaces, "Workspace above"),
     ("focus-workspace-down", Group::Workspaces, "Workspace below"),
-    ("move-column-to-workspace-up", Group::Workspaces, "Move the column to the workspace above"),
-    ("move-column-to-workspace-down", Group::Workspaces, "Move the column to the workspace below"),
-    ("move-workspace-up", Group::Workspaces, "Move the workspace up"),
-    ("move-workspace-down", Group::Workspaces, "Move the workspace down"),
+    (
+        "move-column-to-workspace-up",
+        Group::Workspaces,
+        "Move the column to the workspace above",
+    ),
+    (
+        "move-column-to-workspace-down",
+        Group::Workspaces,
+        "Move the column to the workspace below",
+    ),
+    (
+        "move-workspace-up",
+        Group::Workspaces,
+        "Move the workspace up",
+    ),
+    (
+        "move-workspace-down",
+        Group::Workspaces,
+        "Move the workspace down",
+    ),
     ("toggle-overview", Group::Workspaces, "Overview"),
-    ("focus-monitor-left", Group::Displays, "Focus the display to the left"),
-    ("focus-monitor-right", Group::Displays, "Focus the display to the right"),
-    ("focus-monitor-up", Group::Displays, "Focus the display above"),
-    ("focus-monitor-down", Group::Displays, "Focus the display below"),
-    ("move-column-to-monitor-left", Group::Displays, "Move the column to the display on the left"),
-    ("move-column-to-monitor-right", Group::Displays, "Move the column to the display on the right"),
-    ("move-column-to-monitor-up", Group::Displays, "Move the column to the display above"),
-    ("move-column-to-monitor-down", Group::Displays, "Move the column to the display below"),
-    ("power-off-monitors", Group::Displays, "Turn off the displays"),
+    (
+        "focus-monitor-left",
+        Group::Displays,
+        "Focus the display to the left",
+    ),
+    (
+        "focus-monitor-right",
+        Group::Displays,
+        "Focus the display to the right",
+    ),
+    (
+        "focus-monitor-up",
+        Group::Displays,
+        "Focus the display above",
+    ),
+    (
+        "focus-monitor-down",
+        Group::Displays,
+        "Focus the display below",
+    ),
+    (
+        "move-column-to-monitor-left",
+        Group::Displays,
+        "Move the column to the display on the left",
+    ),
+    (
+        "move-column-to-monitor-right",
+        Group::Displays,
+        "Move the column to the display on the right",
+    ),
+    (
+        "move-column-to-monitor-up",
+        Group::Displays,
+        "Move the column to the display above",
+    ),
+    (
+        "move-column-to-monitor-down",
+        Group::Displays,
+        "Move the column to the display below",
+    ),
+    (
+        "power-off-monitors",
+        Group::Displays,
+        "Turn off the displays",
+    ),
     ("quit", Group::System, "Log out"),
-    ("show-hotkey-overlay", Group::System, "Show niri's list of shortcuts"),
+    (
+        "show-hotkey-overlay",
+        Group::System,
+        "Show niri's list of shortcuts",
+    ),
     (
         "toggle-keyboard-shortcuts-inhibit",
         Group::System,
@@ -450,9 +600,7 @@ pub struct Conflict {
 pub fn conflicts(current: &Binds, key: &str, own: Option<&Action>) -> Vec<Conflict> {
     current
         .iter()
-        .filter(|(known, bind)| {
-            !bind.disabled && !bind.action.is_empty() && same_keys(known, key)
-        })
+        .filter(|(known, bind)| !bind.disabled && !bind.action.is_empty() && same_keys(known, key))
         .filter(|(_, bind)| own.is_none_or(|own| Action::of(bind) != *own))
         .map(|(known, bind)| Conflict {
             key: known.clone(),
@@ -644,9 +792,18 @@ mod tests {
         assert!(same_keys("super+shift+x", "Mod+Shift+X"));
         assert!(same_keys("Shift+Ctrl+Mod+a", "Mod+Control+Shift+A"));
         assert!(!same_keys("Mod+x", "Mod+Shift+x"));
-        assert_eq!(Chord::parse("shift+super+x").unwrap().spelled(), "Mod+Shift+X");
-        assert_eq!(Chord::parse("Mod+bracketleft").unwrap().spelled(), "Mod+BracketLeft");
-        assert_eq!(Chord::parse("Mod+page_down").unwrap().spelled(), "Mod+Page_down");
+        assert_eq!(
+            Chord::parse("shift+super+x").unwrap().spelled(),
+            "Mod+Shift+X"
+        );
+        assert_eq!(
+            Chord::parse("Mod+bracketleft").unwrap().spelled(),
+            "Mod+BracketLeft"
+        );
+        assert_eq!(
+            Chord::parse("Mod+page_down").unwrap().spelled(),
+            "Mod+Page_down"
+        );
     }
 
     #[test]
@@ -655,9 +812,17 @@ mod tests {
         let list = list(&binds, &binds);
         for shortcut in &list {
             assert_ne!(shortcut.group, Group::Custom, "{}", shortcut.name);
-            assert!(!shortcut.custom && shortcut.is_default(), "{}", shortcut.name);
+            assert!(
+                !shortcut.custom && shortcut.is_default(),
+                "{}",
+                shortcut.name
+            );
             // None fell back to the action's own words.
-            assert!(!shortcut.name.contains('-') || shortcut.name.contains(" -"), "{}", shortcut.name);
+            assert!(
+                !shortcut.name.contains('-') || shortcut.name.contains(" -"),
+                "{}",
+                shortcut.name
+            );
         }
         let keys: usize = list.iter().map(|s| s.keys.len()).sum();
         assert_eq!(keys, binds.len());
@@ -724,7 +889,11 @@ mod tests {
     #[test]
     fn own_commands_keep_their_keys_while_off() {
         let base = defaults();
-        let binds = added(&base, "mod+alt+m", command_bind("Music", "playerctl play-pause"));
+        let binds = added(
+            &base,
+            "mod+alt+m",
+            command_bind("Music", "playerctl play-pause"),
+        );
         let all = list(&binds, &base);
         let music = find(&all, "Music");
         assert!(music.custom);

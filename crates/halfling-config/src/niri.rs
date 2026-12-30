@@ -611,7 +611,10 @@ pub struct Cursor {
     #[serde(deserialize_with = "cursor_size")]
     pub size: u32,
     pub hide_when_typing: bool,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "hide_after")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "hide_after"
+    )]
     pub hide_after_inactive_ms: Option<u32>,
 }
 

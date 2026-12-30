@@ -29,9 +29,9 @@ pub use install::{
 pub use render::{ENTRY, Files, MARKER, RenderError, USER, render};
 pub use screenshot::{Features, Screenshot, Shot, ShotResult};
 pub use socket::PATIENCE;
-pub use user::{UserKdl, check_config, check_config_with_niri};
 pub use state::{OutputState, Snapshot, Workspace};
 pub use status::{Record, last_record, record};
+pub use user::{UserKdl, check_config, check_config_with_niri};
 pub use watch::Seen;
 pub use windows::{Desktop, OpenWindow, PICK_PATIENCE, Place};
 

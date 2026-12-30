@@ -5,6 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use halfling_config::{Config, PopupPosition};
 
+use super::View;
 use crate::bind::{Group, Kind, Options, Setting};
 use crate::store::Store;
 
@@ -15,12 +16,12 @@ pub const SETTINGS: &[Setting] = &[
         subtitle: "Where popups appear",
         kind: Kind::Choice {
             options: Options::Fixed(&[
-                ("top-right", "Top Right"),
-                ("top-left", "Top Left"),
-                ("top-center", "Top Center"),
-                ("bottom-right", "Bottom Right"),
-                ("bottom-left", "Bottom Left"),
-                ("bottom-center", "Bottom Center"),
+                ("top-right", "Top right"),
+                ("top-left", "Top left"),
+                ("top-center", "Top center"),
+                ("bottom-right", "Bottom right"),
+                ("bottom-left", "Bottom left"),
+                ("bottom-center", "Bottom center"),
             ]),
             get: position,
         },
@@ -39,7 +40,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["notifications", "max_visible"],
-        title: "Popups at Once",
+        title: "Popups at once",
         subtitle: "The rest wait their turn",
         kind: Kind::Number {
             min: 1,
@@ -50,7 +51,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["notifications", "history_max"],
-        title: "History Size",
+        title: "History size",
         subtitle: "Notifications kept in the list",
         kind: Kind::Number {
             min: 0,
@@ -73,10 +74,10 @@ fn position(config: &Config) -> String {
     .into()
 }
 
-pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> (adw::PreferencesPage, Vec<Rc<Group>>) {
+pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let group = Group::new(store, "", written);
     group.add_all(SETTINGS);
     let page = adw::PreferencesPage::new();
     page.add(&group.widget);
-    (page, vec![group])
+    View::groups(&page, vec![group])
 }

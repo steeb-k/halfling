@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
+use super::View;
 use crate::bind::{Group, Kind, Setting};
 use crate::store::Store;
 
@@ -18,7 +19,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["launcher", "max_results"],
-        title: "Search Results",
+        title: "Search results",
         subtitle: "The most listed for a search",
         kind: Kind::Number {
             // The range the config accepts.
@@ -30,18 +31,18 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["launcher", "show_actions"],
-        title: "Application Actions",
-        subtitle: "Offer actions such as New Window",
+        title: "Application actions",
+        subtitle: "Offer actions such as New window",
         kind: Kind::Switch {
             get: |config| config.launcher.show_actions,
         },
     },
 ];
 
-pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> (adw::PreferencesPage, Vec<Rc<Group>>) {
+pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let group = Group::new(store, "", written);
     group.add_all(SETTINGS);
     let page = adw::PreferencesPage::new();
     page.add(&group.widget);
-    (page, vec![group])
+    View::groups(&page, vec![group])
 }

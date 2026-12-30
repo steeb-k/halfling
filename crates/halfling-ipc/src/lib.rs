@@ -177,34 +177,47 @@ pub enum IdleAction {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SettingsPage {
-    #[default]
-    Displays,
     Appearance,
     Wallpaper,
     Bar,
-    Notifications,
+    Windows,
+    Rules,
+    Shortcuts,
     Launcher,
+    Notifications,
     Clipboard,
     Capture,
-    Rules,
+    Keyboard,
     Gestures,
+    Mouse,
+    #[default]
+    Displays,
+    Sound,
     Idle,
+    Lock,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 12] = [
-        Self::Displays,
+    /// In the order they are listed.
+    pub const ALL: [Self; 18] = [
         Self::Appearance,
         Self::Wallpaper,
         Self::Bar,
-        Self::Notifications,
+        Self::Windows,
+        Self::Rules,
+        Self::Shortcuts,
         Self::Launcher,
+        Self::Notifications,
         Self::Clipboard,
         Self::Capture,
-        Self::Rules,
+        Self::Keyboard,
         Self::Gestures,
+        Self::Mouse,
+        Self::Displays,
+        Self::Sound,
         Self::Idle,
+        Self::Lock,
         Self::About,
     ];
 
@@ -222,6 +235,12 @@ impl SettingsPage {
             Self::Rules => "rules",
             Self::Gestures => "gestures",
             Self::Idle => "idle",
+            Self::Windows => "windows",
+            Self::Shortcuts => "shortcuts",
+            Self::Keyboard => "keyboard",
+            Self::Mouse => "mouse",
+            Self::Sound => "sound",
+            Self::Lock => "lock",
             Self::About => "about",
         }
     }

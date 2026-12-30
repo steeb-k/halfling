@@ -2,9 +2,14 @@
 //! that edits the user config file. Changes to displays go through the shell,
 //! which can take them back.
 
+#[cfg(test)]
+mod audit;
 mod bind;
 mod model;
 mod pages;
+mod reset;
+mod search;
+mod settle;
 mod shell;
 mod store;
 mod window;
@@ -29,21 +34,33 @@ struct Asked {
     window: Option<u64>,
 }
 
+/// What `--help` says.
+fn usage() -> String {
+    let names: Vec<_> = SettingsPage::ALL
+        .iter()
+        .map(|page| format!("  {:<14}{}", page.name(), pages::title(*page).0))
+        .collect();
+    format!(
+        "usage: halfling-settings [PAGE | --page PAGE]\n       \
+         halfling-settings rules --window ID\n\npages:\n{}",
+        names.join("\n")
+    )
+}
+
 fn requested(arguments: &[std::ffi::OsString]) -> Result<Asked, String> {
-    let usage = || {
-        let names: Vec<_> = SettingsPage::ALL.map(SettingsPage::name).into();
-        format!("usage: halfling-settings [{}]", names.join("|"))
-    };
-    match arguments.get(1..).unwrap_or_default() {
-        [] => Ok(Asked::default()),
-        [name] => name
-            .to_str()
+    let named = |name: &std::ffi::OsString| {
+        name.to_str()
             .and_then(SettingsPage::from_name)
             .map(|page| Asked {
                 page: Some(page),
                 window: None,
             })
-            .ok_or_else(usage),
+            .ok_or_else(usage)
+    };
+    match arguments.get(1..).unwrap_or_default() {
+        [] => Ok(Asked::default()),
+        [flag, name] if flag == "--page" => named(name),
+        [name] => named(name),
         [name, flag, id] if name == "rules" && flag == "--window" => id
             .to_str()
             .and_then(|id| id.parse().ok())
@@ -58,6 +75,10 @@ fn requested(arguments: &[std::ffi::OsString]) -> Result<Asked, String> {
 
 fn main() -> glib::ExitCode {
     let arguments: Vec<_> = std::env::args_os().collect();
+    if arguments.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+        println!("{}", usage());
+        return glib::ExitCode::SUCCESS;
+    }
     // Said here, where the person who typed it can read it.
     if let Err(usage) = requested(&arguments) {
         eprintln!("{usage}");
@@ -115,6 +136,15 @@ mod tests {
             requested(&arguments(&["x", "bar"])),
             asked(Some(SettingsPage::Bar), None)
         );
+        for page in SettingsPage::ALL {
+            let asked_for = asked(Some(page), None);
+            assert_eq!(requested(&arguments(&["x", page.name()])), asked_for);
+            assert_eq!(
+                requested(&arguments(&["x", "--page", page.name()])),
+                asked_for
+            );
+            assert!(usage().contains(page.name()));
+        }
         assert_eq!(
             requested(&arguments(&["x", "rules", "--window", "7"])),
             asked(Some(SettingsPage::Rules), Some(7))

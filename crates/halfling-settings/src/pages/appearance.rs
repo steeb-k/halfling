@@ -5,6 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use halfling_config::{ColorScheme, Config};
 
+use super::View;
 use crate::bind::{Group, Kind, Options, Setting};
 use crate::store::Store;
 
@@ -15,7 +16,7 @@ pub const SETTINGS: &[Setting] = &[
         subtitle: "",
         kind: Kind::Choice {
             options: Options::Fixed(&[
-                ("system", "Follow System"),
+                ("system", "Follow the system"),
                 ("light", "Light"),
                 ("dark", "Dark"),
             ]),
@@ -24,7 +25,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["appearance", "font"],
-        title: "Interface Font",
+        title: "Interface font",
         subtitle: "Used by the bar, panels and this window",
         kind: Kind::Choice {
             options: Options::Fonts,
@@ -42,10 +43,10 @@ fn color_scheme(config: &Config) -> String {
     .into()
 }
 
-pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> (adw::PreferencesPage, Vec<Rc<Group>>) {
+pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let group = Group::new(store, "", written);
     group.add_all(SETTINGS);
     let page = adw::PreferencesPage::new();
     page.add(&group.widget);
-    (page, vec![group])
+    View::groups(&page, vec![group])
 }

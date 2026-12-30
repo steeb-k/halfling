@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use halfling_config::capture::Dirs;
 use halfling_config::edit::Scalar;
+use halfling_config::shortcuts::{Action, Binds};
 use halfling_config::{Capture, Config, VideoFormat};
 use halfling_ipc::capture::{Encoder, RECORDER_REPORT, RecorderReport};
 use halfling_niri::Niri;
@@ -28,7 +29,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["capture", "filename"],
-        title: "File Name",
+        title: "File name",
         subtitle: "A strftime pattern; .png is added",
         kind: Kind::Text {
             get: |config| config.capture.filename.clone(),
@@ -44,7 +45,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["capture", "video_filename"],
-        title: "File Name",
+        title: "File name",
         subtitle: "A strftime pattern; the extension is added",
         kind: Kind::Text {
             get: |config| config.capture.video_filename.clone(),
@@ -61,7 +62,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["capture", "frame_rate"],
-        title: "Frames per Second",
+        title: "Frames per second",
         subtitle: "30 or 60",
         kind: Kind::Number {
             min: 30,
@@ -72,7 +73,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["capture", "max_minutes"],
-        title: "Longest Recording",
+        title: "Longest recording",
         subtitle: "Minutes; 0 is no limit",
         kind: Kind::Number {
             min: 0,
@@ -83,7 +84,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: &["capture", "hide_notifications"],
-        title: "Hide Notifications While Recording",
+        title: "Hide notifications while recording",
         subtitle: "Popups wait in the list",
         kind: Kind::Switch {
             get: |config| config.capture.hide_notifications,
@@ -92,7 +93,7 @@ pub const SETTINGS: &[Setting] = &[
     // Last: shown only with a niri that can leave the copy out.
     Setting {
         key: &["capture", "copy_to_clipboard"],
-        title: "Copy to Clipboard",
+        title: "Copy to clipboard",
         subtitle: "",
         kind: Kind::Switch {
             get: |config| config.capture.copy_to_clipboard,
@@ -100,14 +101,31 @@ pub const SETTINGS: &[Setting] = &[
     },
 ];
 
-/// As the shell's generated config binds them.
+/// The ways of capturing, and what `halflingctl` is given for each.
 const KEYS: [(&str, &str); 5] = [
-    ("Open the Toolbar", "Print"),
-    ("Capture the Screen", "Ctrl+Print"),
-    ("Capture the Window", "Alt+Print"),
-    ("Capture a Region", "Shift+Print"),
-    ("Start or Stop Recording", "Mod+Shift+R"),
+    ("Open the toolbar", "capture toolbar"),
+    ("Capture the screen", "capture screen"),
+    ("Capture the window", "capture window"),
+    ("Capture a region", "capture region"),
+    ("Start or stop recording", "record toggle"),
 ];
+
+/// The keys that run `halflingctl <args>`.
+fn keys_of(binds: &Binds, args: &str) -> String {
+    let command = format!("halflingctl {args}");
+    let keys: Vec<_> = binds
+        .iter()
+        .filter(|(_, bind)| {
+            !bind.disabled && Action::of(bind).command().as_deref() == Some(&command)
+        })
+        .map(|(key, _)| key.as_str())
+        .collect();
+    if keys.is_empty() {
+        "No key".into()
+    } else {
+        keys.join("  ·  ")
+    }
+}
 
 /// Where recordings go by the config.
 fn video_folder(config: &Config) -> String {
@@ -164,6 +182,8 @@ fn folder(config: &Config) -> String {
 pub struct Page {
     pub widget: adw::PreferencesPage,
     store: Rc<Store>,
+    /// A row for each way of capturing, and the command it stands for.
+    key_rows: Vec<(adw::ActionRow, &'static str)>,
     /// Says that the user's own niri file decides.
     overridden: adw::PreferencesGroup,
     override_row: adw::ActionRow,
@@ -182,6 +202,10 @@ impl Page {
 
     /// Looks at `user.kdl` again, and at the folder.
     pub fn refresh(&self) {
+        let binds = self.store.loaded().config.niri.binds.clone();
+        for (row, args) in &self.key_rows {
+            row.set_subtitle(&keys_of(&binds, args));
+        }
         let users = self
             .store
             .paths()
@@ -260,7 +284,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
     let folder_entry = group.add(SETTINGS[0]).downcast::<adw::EntryRow>().ok();
     let name_entry = group.add(SETTINGS[1]).downcast::<adw::EntryRow>().ok();
 
-    let folder_row = property_row("Screenshots Are Saved In");
+    let folder_row = property_row("Screenshots are saved in");
     group.widget.add(&folder_row);
     let example_row = property_row("Example");
     group.widget.add(&example_row);
@@ -274,7 +298,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
     }
 
     if let Some(entry) = &folder_entry {
-        add_chooser(entry, &group, DIRECTORY, "Screenshot Folder");
+        add_chooser(entry, &group, DIRECTORY, "Screenshot folder");
     }
 
     let copy_row = group.add(SETTINGS[SETTINGS.len() - 1]);
@@ -286,30 +310,31 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
         recordings.add(*setting);
     }
     if let Some(entry) = &video_entry {
-        add_chooser(entry, &recordings, VIDEO_DIRECTORY, "Recording Folder");
+        add_chooser(entry, &recordings, VIDEO_DIRECTORY, "Recording folder");
     }
-    let video_folder_row = property_row("Recordings Are Saved In");
+    let video_folder_row = property_row("Recordings are saved in");
     recordings.widget.add(&video_folder_row);
     let recorder_row = property_row("Recorder");
     recordings.widget.add(&recorder_row);
 
     let overridden = adw::PreferencesGroup::new();
-    let override_row = property_row("user.kdl Sets screenshot-path, Which Wins");
+    let override_row = property_row("user.kdl sets screenshot-path, which wins");
     override_row.add_css_class("warning");
     overridden.add(&override_row);
 
     let keys = adw::PreferencesGroup::new();
     keys.set_title("Keys");
-    keys.set_description(Some("Change them in niri's config"));
-    for (what, key) in KEYS {
-        let row = adw::ActionRow::new();
-        row.set_title(what);
-        let label = gtk::Label::new(Some(key));
-        label.add_css_class("dim-label");
-        row.add_suffix(&label);
-        row.update_property(&[gtk::accessible::Property::Label(&format!("{what}: {key}"))]);
-        keys.add(&row);
-    }
+    keys.set_description(Some("Change them on the Shortcuts page"));
+    let key_rows: Vec<_> = KEYS
+        .iter()
+        .map(|&(what, args)| {
+            let row = adw::ActionRow::new();
+            row.set_title(what);
+            row.set_use_markup(false);
+            keys.add(&row);
+            (row, args)
+        })
+        .collect();
 
     let widget = adw::PreferencesPage::new();
     widget.add(&overridden);
@@ -319,6 +344,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
     let page = Page {
         widget,
         store: store.clone(),
+        key_rows,
         overridden,
         override_row,
         folder_row,

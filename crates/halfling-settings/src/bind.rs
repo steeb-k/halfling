@@ -1,22 +1,20 @@
 //! Config keys bound to libadwaita rows. A row shows the merged value, writes
 //! the user file when changed, says why when the writer refuses, and marks a
-//! value that comes from the system file.
+//! value that comes from the system file or that `user.kdl` overrides.
 //!
 //! A new setting is one [`Setting`] in a page's list.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::glib;
-use halfling_config::edit::Scalar;
+use halfling_config::edit::{Edit, Scalar};
+use halfling_config::niri::Toggle;
 use halfling_config::{Config, Origin};
+use halfling_niri::UserKdl;
 
+use crate::settle::Settle;
 use crate::store::Store;
-
-/// A spin button held down writes once, this long after it stops.
-const SETTLE: Duration = Duration::from_millis(400);
 
 /// The values a choice row offers.
 #[derive(Clone, Copy)]
@@ -25,6 +23,8 @@ pub enum Options {
     Fixed(&'static [(&'static str, &'static str)]),
     /// The installed font families.
     Fonts,
+    /// The installed cursor themes.
+    CursorThemes,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +36,10 @@ pub enum Kind {
         options: Options,
         get: fn(&Config) -> String,
     },
+    /// On, off, or what niri does.
+    Toggle {
+        get: fn(&Config) -> Toggle,
+    },
     Number {
         min: u32,
         max: u32,
@@ -43,7 +47,27 @@ pub enum Kind {
         step: u32,
         get: fn(&Config) -> u32,
     },
+    Signed {
+        min: i32,
+        max: i32,
+        step: u32,
+        get: fn(&Config) -> i32,
+    },
+    /// A number that can be left unsaid.
+    Optional {
+        min: f64,
+        max: f64,
+        step: f64,
+        digits: u32,
+        /// Where the control rests while unsaid: niri's own value.
+        rest: f64,
+        get: fn(&Config) -> Option<f64>,
+    },
     Text {
+        get: fn(&Config) -> String,
+    },
+    /// Text that names a color, with some to pick from.
+    Color {
         get: fn(&Config) -> String,
     },
 }
@@ -58,14 +82,153 @@ pub struct Setting {
 }
 
 impl Setting {
-    /// The effective value.
-    pub fn value(&self, config: &Config) -> Scalar {
-        match self.kind {
+    /// The effective value; `None` if nothing is said.
+    pub fn value(&self, config: &Config) -> Option<Scalar> {
+        Some(match self.kind {
             Kind::Switch { get } => Scalar::Bool(get(config)),
-            Kind::Choice { get, .. } | Kind::Text { get } => Scalar::Text(get(config)),
+            Kind::Choice { get, .. } | Kind::Text { get } | Kind::Color { get } => {
+                Scalar::Text(get(config))
+            }
+            Kind::Toggle { get } => match get(config) {
+                Toggle::Default => Scalar::Text("default".into()),
+                Toggle::On => Scalar::Bool(true),
+                Toggle::Off => Scalar::Bool(false),
+            },
             Kind::Number { get, .. } => Scalar::Int(get(config).into()),
-        }
+            Kind::Signed { get, .. } => Scalar::Int(get(config).into()),
+            Kind::Optional { get, digits, .. } => number(get(config)?, digits),
+        })
     }
+}
+
+fn number(value: f64, digits: u32) -> Scalar {
+    if digits == 0 {
+        Scalar::Int(value.round() as i64)
+    } else {
+        let scale = 10f64.powi(digits as i32);
+        Scalar::Float((value * scale).round() / scale)
+    }
+}
+
+/// Where in niri's config what `key` sets is written, so that `user.kdl`
+/// setting it too can be said. A section niri replaces whole stands for all
+/// its keys.
+pub fn kdl_paths(key: &[&str]) -> Vec<Vec<String>> {
+    let kdl = |part: &str| part.replace('_', "-");
+    let one = |path: &[&str]| vec![path.iter().map(|part| kdl(part)).collect::<Vec<_>>()];
+    let either = |path: &[&str]| {
+        ["on", "off"]
+            .map(|last| {
+                let mut path: Vec<_> = path.iter().map(|part| kdl(part)).collect();
+                path.push(last.to_owned());
+                path
+            })
+            .to_vec()
+    };
+    match key {
+        [
+            "niri",
+            "input",
+            "keyboard",
+            "layout" | "variant" | "options" | "model",
+        ] => one(&["input", "keyboard", "xkb"]),
+        ["niri", "input", "keyboard", name] => one(&["input", "keyboard", name]),
+        ["niri", "input", section @ ("touchpad" | "mouse"), ..] => one(&["input", section]),
+        ["niri", "input", name] => one(&["input", name]),
+        [
+            "niri",
+            "layout",
+            section @ ("focus_ring" | "border" | "shadow"),
+            "enabled",
+        ] => either(&["layout", section]),
+        ["niri", "layout", "shadow", "offset_x" | "offset_y"] => {
+            one(&["layout", "shadow", "offset"])
+        }
+        ["niri", "layout", "struts", ..] => one(&["layout", "struts"]),
+        ["niri", "layout", section, name] => one(&["layout", section, name]),
+        ["niri", "layout", name] => one(&["layout", name]),
+        ["niri", "animations", "enabled"] => either(&["animations"]),
+        ["niri", "animations", name] => one(&["animations", name]),
+        ["niri", "overview", name] => one(&["overview", name]),
+        ["niri", "cursor", "theme"] => one(&["cursor", "xcursor_theme"]),
+        ["niri", "cursor", "size"] => one(&["cursor", "xcursor_size"]),
+        ["niri", "cursor", name] => one(&["cursor", name]),
+        ["niri", "misc", "hotkey_overlay_at_startup"] => {
+            one(&["hotkey_overlay", "skip_at_startup"])
+        }
+        ["niri", "misc", "hot_corners"] => one(&["gestures", "hot_corners"]),
+        ["niri", "window", "prefer_no_csd"] => one(&["prefer_no_csd"]),
+        _ => Vec::new(),
+    }
+}
+
+/// What `user.kdl` says in place of `key`, if anything.
+pub fn overridden(user: &UserKdl, key: &[&str]) -> Option<String> {
+    kdl_paths(key).iter().find_map(|path| {
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        user.says(&path).map(str::to_owned)
+    })
+}
+
+/// The accent colors of GNOME, and black and white.
+pub const SWATCHES: &[(&str, &str)] = &[
+    ("#3584e4", "Blue"),
+    ("#2190a4", "Teal"),
+    ("#3a944a", "Green"),
+    ("#c88800", "Yellow"),
+    ("#ed5b00", "Orange"),
+    ("#e62d42", "Red"),
+    ("#d56199", "Pink"),
+    ("#9141ac", "Purple"),
+    ("#6f8396", "Slate"),
+    ("#77767b", "Gray"),
+    ("#ffffff", "White"),
+    ("#000000", "Black"),
+];
+
+/// What the swatches look like, for the window's style sheet.
+pub fn swatch_css() -> String {
+    SWATCHES
+        .iter()
+        .map(|(color, name)| {
+            format!(
+                "button.swatch-{} {{ background: {color}; border: 1px solid alpha(currentColor, 0.3); }}\n",
+                name.to_ascii_lowercase()
+            )
+        })
+        .collect()
+}
+
+/// A button that offers the swatches; `chosen` gets the one taken.
+fn palette(title: &str, chosen: impl Fn(&str) + 'static) -> gtk::MenuButton {
+    let grid = gtk::Grid::new();
+    grid.set_row_spacing(6);
+    grid.set_column_spacing(6);
+    let popover = gtk::Popover::new();
+    let chosen = Rc::new(chosen);
+    for (at, &(color, name)) in SWATCHES.iter().enumerate() {
+        let button = gtk::Button::new();
+        button.set_size_request(44, 44);
+        button.add_css_class(&format!("swatch-{}", name.to_ascii_lowercase()));
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+        let (chosen, popover) = (chosen.clone(), popover.downgrade());
+        button.connect_clicked(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+            chosen(color);
+        });
+        grid.attach(&button, (at % 4) as i32, (at / 4) as i32, 1, 1);
+    }
+    popover.set_child(Some(&grid));
+    let button = gtk::MenuButton::new();
+    button.set_icon_name("color-select-symbolic");
+    button.set_popover(Some(&popover));
+    button.set_valign(gtk::Align::Center);
+    button.add_css_class("flat");
+    let label = format!("Pick a color for {title}");
+    button.update_property(&[gtk::accessible::Property::Label(&label)]);
+    button
 }
 
 enum Widget {
@@ -76,6 +239,10 @@ enum Widget {
         values: Rc<Vec<String>>,
     },
     Number(adw::SpinRow),
+    Optional {
+        row: adw::SpinRow,
+        reset: gtk::Button,
+    },
     Text(adw::EntryRow),
 }
 
@@ -84,30 +251,50 @@ impl Widget {
         match self {
             Self::Switch(row) => row.upcast_ref(),
             Self::Choice { row, .. } => row.upcast_ref(),
-            Self::Number(row) => row.upcast_ref(),
+            Self::Number(row) | Self::Optional { row, .. } => row.upcast_ref(),
             Self::Text(row) => row.upcast_ref(),
         }
     }
 
-    fn add_suffix(&self, suffix: &gtk::Label) {
+    fn add_suffix(&self, suffix: &impl IsA<gtk::Widget>) {
         match self {
             Self::Switch(row) => row.add_suffix(suffix),
             Self::Choice { row, .. } => row.add_suffix(suffix),
-            Self::Number(row) => row.add_suffix(suffix),
+            Self::Number(row) | Self::Optional { row, .. } => row.add_suffix(suffix),
             Self::Text(row) => row.add_suffix(suffix),
         }
     }
 
-    fn show(&self, value: &Scalar) {
+    fn set_subtitle(&self, subtitle: &str) {
+        let subtitle = gtk::glib::markup_escape_text(subtitle);
+        match self {
+            Self::Switch(row) => row.set_subtitle(&subtitle),
+            Self::Choice { row, .. } => row.set_subtitle(&subtitle),
+            Self::Number(row) | Self::Optional { row, .. } => row.set_subtitle(&subtitle),
+            Self::Text(row) => row.set_tooltip_text(Some(&subtitle)),
+        }
+    }
+
+    fn show(&self, value: Option<&Scalar>, rest: f64) {
         match (self, value) {
-            (Self::Switch(row), Scalar::Bool(on)) => row.set_active(*on),
-            (Self::Choice { row, values }, Scalar::Text(value)) => {
-                if let Some(at) = values.iter().position(|known| known == value) {
+            (Self::Switch(row), Some(Scalar::Bool(on))) => row.set_active(*on),
+            (Self::Choice { row, values }, Some(value)) => {
+                let value = match value {
+                    Scalar::Text(text) => text.clone(),
+                    Scalar::Bool(on) => on.to_string(),
+                    _ => return,
+                };
+                if let Some(at) = values.iter().position(|known| *known == value) {
                     row.set_selected(at as u32);
                 }
             }
-            (Self::Number(row), Scalar::Int(number)) => row.set_value(*number as f64),
-            (Self::Text(row), Scalar::Text(text)) => row.set_text(text),
+            (Self::Number(row), Some(Scalar::Int(number))) => row.set_value(*number as f64),
+            (Self::Optional { row, .. }, value) => row.set_value(match value {
+                Some(Scalar::Int(number)) => *number as f64,
+                Some(Scalar::Float(number)) => *number,
+                _ => rest,
+            }),
+            (Self::Text(row), Some(Scalar::Text(text))) => row.set_text(text),
             _ => {}
         }
     }
@@ -117,8 +304,10 @@ struct Bound {
     setting: Setting,
     widget: Widget,
     system: gtk::Label,
-    /// What the row was last given.
-    shown: RefCell<Option<Scalar>>,
+    user: gtk::Label,
+    /// What the row was last given: outer `None` before the first time.
+    shown: RefCell<Option<Option<Scalar>>>,
+    settle: Settle,
 }
 
 /// A group of bound rows.
@@ -154,19 +343,12 @@ impl Group {
     /// Adds a row for `setting`, and returns it.
     pub fn add(self: &Rc<Self>, setting: Setting) -> adw::PreferencesRow {
         let widget = match setting.kind {
-            Kind::Switch { .. } => {
-                let row = adw::SwitchRow::new();
-                row.set_subtitle(setting.subtitle);
-                Widget::Switch(row)
-            }
+            Kind::Switch { .. } => Widget::Switch(adw::SwitchRow::new()),
             Kind::Choice { options, get } => {
                 let current = get(&self.store.loaded().config);
                 let (values, labels) = choices(options, &self.widget, current);
-                let row = adw::ComboRow::new();
-                row.set_subtitle(setting.subtitle);
-                let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-                row.set_model(Some(&gtk::StringList::new(&labels)));
-                if matches!(options, Options::Fonts) {
+                let row = combo_row(&labels);
+                if !matches!(options, Options::Fixed(_)) {
                     row.set_expression(Some(gtk::PropertyExpression::new(
                         gtk::StringObject::static_type(),
                         gtk::Expression::NONE,
@@ -179,32 +361,58 @@ impl Group {
                     values: Rc::new(values),
                 }
             }
+            Kind::Toggle { .. } => Widget::Choice {
+                row: combo_row(&["niri's default", "On", "Off"]),
+                values: Rc::new(["default", "true", "false"].map(str::to_owned).to_vec()),
+            },
             Kind::Number { min, max, step, .. } => {
-                let row = spin_row(min.into(), max.into());
-                row.adjustment().set_step_increment(step.into());
-                row.adjustment().set_page_increment(f64::from(step) * 10.0);
-                row.set_subtitle(setting.subtitle);
-                Widget::Number(row)
+                Widget::Number(stepped(min.into(), max.into(), step.into(), 0))
             }
-            Kind::Text { .. } => {
+            Kind::Signed { min, max, step, .. } => {
+                Widget::Number(stepped(min.into(), max.into(), step.into(), 0))
+            }
+            Kind::Optional {
+                min,
+                max,
+                step,
+                digits,
+                ..
+            } => {
+                let row = stepped(min, max, step, digits);
+                let reset = gtk::Button::with_label("Default");
+                reset.set_valign(gtk::Align::Center);
+                reset.add_css_class("flat");
+                let label = format!("Use niri's default for {}", setting.title);
+                reset.update_property(&[gtk::accessible::Property::Label(&label)]);
+                Widget::Optional { row, reset }
+            }
+            Kind::Text { .. } | Kind::Color { .. } => {
                 let row = adw::EntryRow::new();
                 row.set_show_apply_button(true);
-                if !setting.subtitle.is_empty() {
-                    row.set_tooltip_text(Some(setting.subtitle));
-                }
                 Widget::Text(row)
             }
         };
         widget.row().set_title(setting.title);
+        widget.set_subtitle(setting.subtitle);
 
-        let system = gtk::Label::new(Some("System"));
-        system.add_css_class("dim-label");
-        system.add_css_class("caption");
-        system.set_tooltip_text(Some(&format!(
-            "Set by {}",
-            self.store.paths().system.display()
-        )));
+        let note = |text: &str, tip: &str| {
+            let label = gtk::Label::new(Some(text));
+            label.add_css_class("dim-label");
+            label.add_css_class("caption");
+            label.set_tooltip_text(Some(tip));
+            label.set_visible(false);
+            label
+        };
+        let system = note(
+            "System",
+            &format!("Set by {}", self.store.paths().system.display()),
+        );
+        let user = note("user.kdl", "Set in user.kdl, which wins");
         widget.add_suffix(&system);
+        widget.add_suffix(&user);
+        if let Widget::Optional { reset, .. } = &widget {
+            widget.add_suffix(reset);
+        }
         self.widget.add(widget.row());
         let row = widget.row().clone();
 
@@ -212,7 +420,9 @@ impl Group {
             setting,
             widget,
             system,
+            user,
             shown: RefCell::default(),
+            settle: Settle::default(),
         });
         self.connect(&bound);
         self.rows.borrow_mut().push(bound);
@@ -229,61 +439,85 @@ impl Group {
             .find(|bound| bound.setting.key == key)
             .cloned();
         if let Some(bound) = bound {
-            self.write(&bound, value);
+            self.write(&bound, Some(value));
         }
     }
 
     fn connect(self: &Rc<Self>, bound: &Rc<Bound>) {
         let (group, row) = (Rc::downgrade(self), Rc::downgrade(bound));
-        let changed = move |value: Scalar| {
+        let changed = Rc::new(move |value: Option<Scalar>| {
             if let (Some(group), Some(bound)) = (group.upgrade(), row.upgrade())
                 && !group.syncing.get()
             {
                 group.write(&bound, value);
             }
+        });
+        // A spin button held down writes once, after it stops.
+        let spin = |row: &adw::SpinRow, digits: u32| {
+            let (group, settle) = (Rc::downgrade(self), bound.settle.clone());
+            let changed = changed.clone();
+            row.connect_value_notify(move |row| {
+                if group.upgrade().is_none_or(|group| group.syncing.get()) {
+                    return;
+                }
+                let (changed, value) = (changed.clone(), number(row.value(), digits));
+                settle.put(move || changed(Some(value)));
+            });
         };
+        let color = matches!(bound.setting.kind, Kind::Color { .. });
         match &bound.widget {
             Widget::Switch(row) => {
-                row.connect_active_notify(move |row| changed(Scalar::Bool(row.is_active())));
+                row.connect_active_notify(move |row| changed(Some(Scalar::Bool(row.is_active()))));
             }
             Widget::Choice { row, values } => {
                 let values = values.clone();
+                let toggle = matches!(bound.setting.kind, Kind::Toggle { .. });
                 row.connect_selected_notify(move |row| {
                     if let Some(value) = values.get(row.selected() as usize) {
-                        changed(Scalar::Text(value.clone()));
+                        changed(Some(match value.as_str() {
+                            "true" if toggle => Scalar::Bool(true),
+                            "false" if toggle => Scalar::Bool(false),
+                            text => Scalar::Text(text.to_owned()),
+                        }));
                     }
                 });
             }
-            Widget::Number(row) => {
-                let changed = Rc::new(changed);
-                let waiting: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
-                let group = Rc::downgrade(self);
-                row.connect_value_notify(move |row| {
-                    if group.upgrade().is_none_or(|group| group.syncing.get()) {
-                        return;
-                    }
-                    if let Some(source) = waiting.borrow_mut().take() {
-                        source.remove();
-                    }
-                    let (changed, row, done) = (changed.clone(), row.clone(), waiting.clone());
-                    let source = glib::timeout_add_local_once(SETTLE, move || {
-                        done.borrow_mut().take();
-                        changed(Scalar::Int(row.value().round() as i64));
-                    });
-                    *waiting.borrow_mut() = Some(source);
+            Widget::Number(row) => spin(row, 0),
+            Widget::Optional { row, reset } => {
+                let digits = match bound.setting.kind {
+                    Kind::Optional { digits, .. } => digits,
+                    _ => 0,
+                };
+                spin(row, digits);
+                let settle = bound.settle.clone();
+                reset.connect_clicked(move |_| {
+                    settle.cancel();
+                    changed(None);
                 });
             }
             Widget::Text(row) => {
-                row.connect_apply(move |row| changed(Scalar::Text(row.text().into())));
+                if color {
+                    let changed = changed.clone();
+                    let button = palette(bound.setting.title, move |color| {
+                        changed(Some(Scalar::Text(color.to_owned())));
+                    });
+                    row.add_suffix(&button);
+                }
+                row.connect_apply(move |row| changed(Some(Scalar::Text(row.text().into()))));
             }
         }
     }
 
-    fn write(&self, bound: &Bound, value: Scalar) {
+    fn write(&self, bound: &Bound, value: Option<Scalar>) {
         if bound.shown.borrow().as_ref() == Some(&value) {
             return;
         }
-        match self.store.write(bound.setting.key, value) {
+        let key = bound.setting.key.iter().copied();
+        let edit = match value {
+            Some(value) => Edit::set(key, value),
+            None => Edit::unset(key),
+        };
+        match self.store.change(&[edit]) {
             Ok(()) => {
                 self.widget.set_description(None);
                 (self.written)();
@@ -292,7 +526,7 @@ impl Group {
                 self.widget.set_description(Some(&format!(
                     "{} was not changed: {}",
                     bound.setting.title,
-                    glib::markup_escape_text(&message)
+                    gtk::glib::markup_escape_text(&message)
                 )));
                 // Back to what still applies.
                 bound.shown.replace(None);
@@ -306,15 +540,42 @@ impl Group {
         let rows = self.rows.borrow().clone();
         self.syncing.set(true);
         for bound in rows {
-            let value = bound.setting.value(&self.store.loaded().config);
-            // Only when it is news, so that typing is not overwritten.
-            if bound.shown.borrow().as_ref() != Some(&value) {
-                bound.widget.show(&value);
-                bound.shown.replace(Some(value));
+            let setting = &bound.setting;
+            let value = setting.value(&self.store.loaded().config);
+            let rest = match setting.kind {
+                Kind::Optional { rest, .. } => rest,
+                _ => 0.0,
+            };
+            // Only when it is news, so that typing is not overwritten; and not
+            // while a newer value is on its way.
+            if bound.shown.borrow().as_ref() != Some(&value) && !bound.settle.is_waiting() {
+                bound.widget.show(value.as_ref(), rest);
+                bound.shown.replace(Some(value.clone()));
             }
-            let from_system = self.store.origin(bound.setting.key) == Origin::System;
-            bound.system.set_visible(from_system);
-            let description = if from_system {
+            let theirs = overridden(&self.store.user_kdl(), setting.key);
+            let subtitle = match (&theirs, &setting.kind) {
+                (Some(line), _) => format!("Set in user.kdl, which wins: {line}"),
+                (None, Kind::Optional { .. }) if value.is_none() => {
+                    let not_set = "Not set: niri decides";
+                    if setting.subtitle.is_empty() {
+                        not_set.to_owned()
+                    } else {
+                        format!("{}. {not_set}", setting.subtitle)
+                    }
+                }
+                (None, _) => setting.subtitle.to_owned(),
+            };
+            bound.widget.set_subtitle(&subtitle);
+            if let Widget::Optional { reset, .. } = &bound.widget {
+                reset.set_visible(value.is_some() && theirs.is_none());
+            }
+            bound.widget.row().set_sensitive(theirs.is_none());
+            bound.user.set_visible(theirs.is_some());
+            let from_system = self.store.origin(setting.key) == Origin::System;
+            bound.system.set_visible(from_system && theirs.is_none());
+            let description = if theirs.is_some() {
+                "Set in user.kdl"
+            } else if from_system {
                 "Set by the system configuration"
             } else {
                 ""
@@ -328,29 +589,77 @@ impl Group {
     }
 }
 
-/// A row for a whole number. libadwaita gives spin rows a role that leaves them
+fn combo_row<S: AsRef<str>>(labels: &[S]) -> adw::ComboRow {
+    let row = adw::ComboRow::new();
+    let labels: Vec<&str> = labels.iter().map(AsRef::as_ref).collect();
+    row.set_model(Some(&gtk::StringList::new(&labels)));
+    row
+}
+
+fn stepped(min: f64, max: f64, step: f64, digits: u32) -> adw::SpinRow {
+    let row = spin_row(min, max);
+    row.adjustment().set_step_increment(step);
+    row.adjustment().set_page_increment(step * 10.0);
+    row.set_digits(digits);
+    row
+}
+
+/// A row for a number. libadwaita gives spin rows a role that leaves them
 /// and all in them out of the accessibility tree; as a list item, like other
 /// rows, it is there.
 pub fn spin_row(min: f64, max: f64) -> adw::SpinRow {
-    adw::SpinRow::builder()
+    let row = adw::SpinRow::builder()
         .accessible_role(gtk::AccessibleRole::ListItem)
         .adjustment(&gtk::Adjustment::new(min, min, max, 1.0, 10.0, 0.0))
         .climb_rate(1.0)
         .numeric(true)
-        .build()
+        .build();
+    let_scroll_past(&row);
+    row
 }
 
 /// Has scrolling over a slider or a spin button scroll the page, not change the
 /// number.
 pub fn let_scroll_past(widget: &impl IsA<gtk::Widget>) {
-    let controllers = widget.observe_controllers();
-    let scrolling: Vec<_> = (0..controllers.n_items())
-        .filter_map(|at| controllers.item(at))
-        .filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok())
-        .collect();
-    for controller in scrolling {
-        widget.remove_controller(&controller);
+    let widget = widget.upcast_ref::<gtk::Widget>();
+    if widget.is::<gtk::Scale>() || widget.is::<gtk::SpinButton>() {
+        let controllers = widget.observe_controllers();
+        let scrolling: Vec<_> = (0..controllers.n_items())
+            .filter_map(|at| controllers.item(at))
+            .filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok())
+            .collect();
+        for controller in scrolling {
+            widget.remove_controller(&controller);
+        }
     }
+    let children = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
+    for child in children {
+        let_scroll_past(&child);
+    }
+}
+
+/// The names of the folders that hold a cursor theme.
+fn cursor_themes() -> Vec<String> {
+    let data = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut dirs: Vec<std::path::PathBuf> = data
+        .split(':')
+        .map(|dir| std::path::Path::new(dir).join("icons"))
+        .collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::Path::new(&home);
+        dirs.push(home.join(".icons"));
+        dirs.push(home.join(".local/share/icons"));
+    }
+    dirs.iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten()
+        .filter(|theme| theme.path().join("cursors").is_dir())
+        .filter_map(|theme| theme.file_name().into_string().ok())
+        .collect()
 }
 
 /// The values of a choice row and their names. The current value is always
@@ -360,23 +669,26 @@ fn choices(
     widget: &impl IsA<gtk::Widget>,
     current: String,
 ) -> (Vec<String>, Vec<String>) {
+    let named = |mut names: Vec<String>| {
+        names.push(current.clone());
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        (names.clone(), names)
+    };
     match options {
         Options::Fixed(list) => list
             .iter()
             .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
             .unzip(),
-        Options::Fonts => {
-            let mut families: Vec<String> = widget
+        Options::Fonts => named(
+            widget
                 .pango_context()
                 .list_families()
                 .iter()
                 .map(|family| family.name().to_string())
-                .collect();
-            families.push(current);
-            families.sort_by_key(|name| name.to_lowercase());
-            families.dedup();
-            (families.clone(), families)
-        }
+                .collect(),
+        ),
+        Options::CursorThemes => named(cursor_themes()),
     }
 }
 
@@ -388,6 +700,41 @@ mod tests {
 
     use super::*;
     use crate::pages;
+
+    #[test]
+    fn a_key_is_looked_for_where_it_is_rendered() {
+        let user = |path: &str| {
+            let dir = std::env::temp_dir().join(format!("halfling-kdl-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let mut text = String::new();
+            let parts: Vec<_> = path.split('/').collect();
+            for part in &parts {
+                text.push_str(part);
+                text.push_str(" {\n");
+            }
+            text.push_str(&"}\n".repeat(parts.len()));
+            fs::write(dir.join("user.kdl"), text).unwrap();
+            let user = UserKdl::read(&dir);
+            fs::remove_dir_all(&dir).unwrap();
+            user
+        };
+        let said = |path: &str, key: &[&str]| overridden(&user(path), key).is_some();
+        assert!(said(
+            "input/keyboard/xkb",
+            &["niri", "input", "keyboard", "layout"]
+        ));
+        assert!(said(
+            "input/mouse",
+            &["niri", "input", "mouse", "natural_scroll"]
+        ));
+        assert!(said(
+            "layout/focus-ring/off",
+            &["niri", "layout", "focus_ring", "enabled"]
+        ));
+        assert!(said("cursor/xcursor-size", &["niri", "cursor", "size"]));
+        assert!(!said("layout/border/width", &["niri", "layout", "gaps"]));
+        assert!(!said("layout/gaps", &["appearance", "font"]));
+    }
 
     /// Each row reads the key it writes.
     #[test]
@@ -411,14 +758,31 @@ mod tests {
             .chain(pages::clipboard::SETTINGS)
             .chain(pages::capture::SETTINGS)
             .chain(pages::idle::SETTINGS)
-            .chain(pages::idle::ATTEMPTS)
-            .chain(pages::wallpaper::SETTINGS);
+            .chain(pages::wallpaper::SETTINGS)
+            .chain(pages::windows::settings())
+            .chain(pages::keyboard::settings())
+            .chain(pages::mouse::settings())
+            .chain(pages::sound::settings())
+            .chain(pages::lock::settings())
+            .chain(pages::shortcuts::SETTINGS)
+            .chain(pages::about::SETTINGS);
         for setting in all {
             let samples: Vec<Scalar> = match setting.kind {
                 Kind::Switch { .. } => vec![Scalar::Bool(false), Scalar::Bool(true)],
                 Kind::Number { min, max, .. } => {
                     vec![Scalar::Int(min.into()), Scalar::Int(max.into())]
                 }
+                Kind::Signed { min, max, .. } => {
+                    vec![Scalar::Int(min.into()), Scalar::Int(max.into())]
+                }
+                Kind::Optional {
+                    min, max, digits, ..
+                } => vec![number(min, digits), number(max, digits)],
+                Kind::Toggle { .. } => vec![
+                    Scalar::Bool(false),
+                    Scalar::Bool(true),
+                    Scalar::Text("default".into()),
+                ],
                 Kind::Choice {
                     options: Options::Fixed(list),
                     ..
@@ -427,20 +791,18 @@ mod tests {
                     .map(|(value, _)| Scalar::Text((*value).to_owned()))
                     .collect(),
                 Kind::Choice { .. } => vec![Scalar::Text("Some Family".into())],
-                // Only a place will do for a directory.
-                Kind::Text { .. }
-                    if setting.key == ["capture", "directory"]
-                        || setting.key == ["capture", "video_directory"] =>
-                {
-                    vec![Scalar::Text("/srv/shots".into())]
+                Kind::Color { .. } => vec![Scalar::Text("#102030".into())],
+                Kind::Text { .. } => {
+                    let text = match setting.key {
+                        // Only a place will do for a directory.
+                        ["capture", "directory" | "video_directory"] => "/srv/shots",
+                        ["wallpaper", ..] => "/srv/a.png",
+                        [.., "options"] => "caps:escape",
+                        [.., "model"] => "pc105",
+                        _ => "%H",
+                    };
+                    vec![Scalar::Text(text.into())]
                 }
-                Kind::Text { .. } if setting.key == ["wallpaper", "color"] => {
-                    vec![Scalar::Text("#102030".into())]
-                }
-                Kind::Text { .. } if setting.key[0] == "wallpaper" => {
-                    vec![Scalar::Text("/srv/a.png".into())]
-                }
-                Kind::Text { .. } => vec![Scalar::Text("%H".into())],
             };
             for sample in samples {
                 store
@@ -448,11 +810,23 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{}: {error}", setting.title));
                 assert_eq!(
                     setting.value(&store.loaded().config),
-                    sample,
+                    Some(sample),
                     "{}",
                     setting.title
                 );
                 assert_eq!(store.origin(setting.key), Origin::User);
+            }
+            // Unsaid again.
+            if matches!(setting.kind, Kind::Optional { .. }) {
+                store
+                    .change(&[Edit::unset(setting.key.iter().copied())])
+                    .unwrap();
+                assert_eq!(
+                    setting.value(&store.loaded().config),
+                    None,
+                    "{}",
+                    setting.title
+                );
             }
         }
 
