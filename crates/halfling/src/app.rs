@@ -59,7 +59,7 @@ use crate::session::{self, RealSystem, SessionAction};
 use crate::session_lock::{BEFORE_SLEEP, SessionLock};
 use crate::style::Styles;
 use crate::tray;
-use crate::watch;
+use halfling_config::watch;
 
 /// The settings application's program.
 const SETTINGS: &str = "halfling-settings";

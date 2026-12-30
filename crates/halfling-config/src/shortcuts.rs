@@ -108,16 +108,6 @@ pub fn refusal(text: &str) -> Option<String> {
         return Some("That is not a key combination.".into());
     };
     let key = chord.key.to_ascii_lowercase();
-    // xkb has more names than one for it.
-    let grave = matches!(
-        key.as_str(),
-        "grave" | "quoteleft" | "u0060" | "u60" | "0x60"
-    );
-    if (chord.mods == MOD || chord.mods == MOD | SHIFT) && grave {
-        return Some(
-            "Mod+Grave and Mod+Shift+Grave are reserved for the drop-down terminal.".into(),
-        );
-    }
     if chord.mods == CTRL | SHIFT && key == "r" {
         return Some("Ctrl+Shift+R reloads pages in browsers, and stays with them.".into());
     }
@@ -188,16 +178,20 @@ impl Action {
     pub fn command(&self) -> Option<String> {
         let words = self.args.iter().map(arg_text);
         match self.name.as_str() {
-            "spawn" => Some(
-                words
-                    .map(|word| quoted(&word))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
+            "spawn" => Some(join(&words.collect::<Vec<_>>())),
             "spawn-sh" => Some(words.collect::<Vec<_>>().join(" ")),
             _ => None,
         }
     }
+}
+
+/// The line that [`words`] reads back as these.
+pub fn join(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|word| quoted(word))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `word` such that [`words`] reads it back as one.
@@ -284,6 +278,16 @@ const COMMANDS: &[(&str, Group, &str)] = &[
         "halflingctl clipboard toggle",
         Group::Shell,
         "Clipboard history",
+    ),
+    (
+        "halflingctl terminal toggle",
+        Group::Shell,
+        "Dropdown terminal",
+    ),
+    (
+        "halflingctl terminal new-tab",
+        Group::Shell,
+        "New dropdown terminal tab",
     ),
     (
         "halflingctl bar toggle",
@@ -850,12 +854,6 @@ mod tests {
             "Shift+Ctrl+R",
             "Ctrl+Shift+R",
             "control+shift+r",
-            "Mod+grave",
-            "Super+Grave",
-            "Mod+quoteleft",
-            "Mod+U0060",
-            "Mod+Shift+grave",
-            "Super+Shift+quoteleft",
             "Mod+",
             "Mod",
             "Mod+Shift",
@@ -874,12 +872,12 @@ mod tests {
             "XF86AudioPlay",
             "Ctrl+XF86AudioRaiseVolume",
             "Mod+Shift+R",
-            "Mod+Ctrl+grave",
+            "Mod+grave",
+            "Mod+Shift+grave",
         ] {
             assert_eq!(refusal(good), None, "{good}");
         }
         assert!(refusal("Ctrl+Shift+R").unwrap().contains("browser"));
-        assert!(refusal("Mod+grave").unwrap().contains("reserved"));
     }
 
     #[test]

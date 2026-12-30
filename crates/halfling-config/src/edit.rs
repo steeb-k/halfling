@@ -1871,13 +1871,7 @@ mod bind_tests {
     fn keys_that_are_not_halflings_are_refused_on_every_way_in() {
         let (dir, paths) = scratch("binds-refused");
         let file = dir.join("config.toml");
-        for key in [
-            "Ctrl+Shift+R",
-            "shift+control+r",
-            "Mod+grave",
-            "F5",
-            "Alt+Tab",
-        ] {
+        for key in ["Ctrl+Shift+R", "shift+control+r", "F5", "Alt+Tab"] {
             let path = format!("niri.binds.\"{key}\"");
             let bind = "{ action = \"close-window\" }";
             for (path, value) in [

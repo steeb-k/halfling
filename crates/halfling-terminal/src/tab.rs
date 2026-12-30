@@ -1,0 +1,268 @@
+//! One tab: a VTE terminal and what runs in it.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib, pango};
+use halfling_config::{Accent, CursorShape, Terminal as Config};
+use vte::prelude::*;
+
+use crate::child::{self, Account};
+use crate::logic;
+use crate::theme::{self, rgba};
+
+/// A command that fails sooner than this leaves its tab, so that what it said
+/// can be read.
+const TOO_SOON: Duration = Duration::from_secs(2);
+
+/// PCRE2's flags: VTE insists on multiline.
+const CASELESS: u32 = 0x0000_0008;
+const MULTILINE: u32 = 0x0000_0400;
+const UTF: u32 = 0x0008_0000;
+
+const LINK: &str = r#"(?:(?:https?|ftp)://|mailto:)[^\s"'<>]*[^\s"'<>.,;:!?()\[\]{}]"#;
+
+/// Starts a program only the reading of which is wanted: no shell, its own
+/// environment, nothing inherited.
+const SPAWN_NO_PARENT_ENVIRONMENT: u32 = 1 << 25;
+
+pub struct Tab {
+    pub terminal: vte::Terminal,
+    /// What goes in the tab's page.
+    pub widget: gtk::ScrolledWindow,
+    pub child: Cell<Option<i32>>,
+    /// Its program is over, or never started.
+    pub dead: Cell<bool>,
+    pub given_name: RefCell<Option<String>>,
+    started: Cell<Instant>,
+    /// Something has been printed.
+    pub spoke: Cell<bool>,
+    link_tag: Cell<i32>,
+}
+
+impl Tab {
+    pub fn new(config: &Config) -> Rc<Self> {
+        let terminal = vte::Terminal::new();
+        terminal.set_hexpand(true);
+        terminal.set_vexpand(true);
+        // The scrolled window scrolls, smoothly and kinetically.
+        terminal.set_enable_fallback_scrolling(false);
+        terminal.set_scroll_unit_is_pixels(true);
+        terminal.set_scroll_on_output(false);
+        terminal.set_scroll_on_keystroke(true);
+        terminal.set_mouse_autohide(true);
+        terminal.set_allow_hyperlink(true);
+        terminal.update_property(&[gtk::accessible::Property::Label("Terminal")]);
+        let widget = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&terminal)
+            .build();
+        let tab = Rc::new(Self {
+            terminal,
+            widget,
+            child: Cell::default(),
+            dead: Cell::default(),
+            given_name: RefCell::default(),
+            started: Cell::new(Instant::now()),
+            spoke: Cell::default(),
+            link_tag: Cell::new(-1),
+        });
+        match vte::Regex::for_match(LINK, CASELESS | MULTILINE | UTF) {
+            Ok(regex) => {
+                let tag = tab.terminal.match_add_regex(&regex, 0);
+                tab.terminal.match_set_cursor_name(tag, "pointer");
+                tab.link_tag.set(tag);
+            }
+            Err(error) => log::warn!("links are not found: {error}"),
+        }
+        let weak = Rc::downgrade(&tab);
+        tab.terminal.connect_contents_changed(move |_| {
+            if let Some(tab) = weak.upgrade() {
+                tab.spoke.set(true);
+            }
+        });
+        tab.configure(config);
+        tab
+    }
+
+    pub fn configure(&self, config: &Config) {
+        let terminal = &self.terminal;
+        let mut font = pango::FontDescription::new();
+        font.set_family(&config.font);
+        font.set_size(config.font_size as i32 * pango::SCALE);
+        terminal.set_font(Some(&font));
+        terminal.set_cursor_shape(match config.cursor_shape {
+            CursorShape::Block => vte::CursorShape::Block,
+            CursorShape::Ibeam => vte::CursorShape::Ibeam,
+            CursorShape::Underline => vte::CursorShape::Underline,
+        });
+        terminal.set_cursor_blink_mode(if config.cursor_blink {
+            vte::CursorBlinkMode::On
+        } else {
+            vte::CursorBlinkMode::Off
+        });
+        terminal.set_bold_is_bright(config.bold_is_bright);
+        terminal.set_scrollback_lines(if config.scrollback_unlimited {
+            -1
+        } else {
+            config.scrollback.into()
+        });
+    }
+
+    pub fn color(&self, config: &Config, accent: Accent, dark: bool) {
+        let palette = if dark { &theme::DARK } else { &theme::LIGHT };
+        let foreground = rgba(palette.foreground);
+        let mut background = rgba(palette.background);
+        background.set_alpha(config.opacity as f32 / 100.0);
+        let colors = palette.colors.map(rgba);
+        let colors: Vec<&gdk::RGBA> = colors.iter().collect();
+        self.terminal
+            .set_colors(Some(&foreground), Some(&background), &colors);
+        let (accent, over) = (rgba(&accent.hex()), rgba(accent.foreground()));
+        self.terminal.set_color_cursor(Some(&accent));
+        self.terminal.set_color_cursor_foreground(Some(&over));
+        self.terminal.set_color_highlight(Some(&accent));
+        self.terminal.set_color_highlight_foreground(Some(&over));
+    }
+
+    /// Runs the configured command, or the login shell, in `directory`.
+    pub fn start(self: &Rc<Self>, command: &[String], account: &Account, directory: &Path) {
+        let launch = child::launch(command, account, child::runnable);
+        if let Some(notice) = &launch.notice {
+            self.say(notice);
+        }
+        let shell = match launch.argv.first() {
+            Some(program) if command.is_empty() => program.clone(),
+            _ => child::launch(&[], account, child::runnable).argv.remove(0),
+        };
+        let environment = child::environment(
+            std::env::vars_os(),
+            account,
+            &shell,
+            option_env!("GDK_PIXBUF_MODULE_FILE"),
+        );
+        let argv: Vec<&str> = launch.argv.iter().map(String::as_str).collect();
+        let environment: Vec<&str> = environment.iter().map(String::as_str).collect();
+        self.started.set(Instant::now());
+        let weak = Rc::downgrade(self);
+        let program = argv[0].to_owned();
+        self.terminal.spawn_async(
+            vte::PtyFlags::DEFAULT,
+            directory.to_str(),
+            &argv,
+            &environment,
+            glib::SpawnFlags::SEARCH_PATH
+                | glib::SpawnFlags::from_bits_retain(SPAWN_NO_PARENT_ENVIRONMENT),
+            || {},
+            -1,
+            gio::Cancellable::NONE,
+            move |result| {
+                let Some(tab) = weak.upgrade() else { return };
+                match result {
+                    Ok(pid) => tab.child.set(Some(pid.0)),
+                    Err(error) => {
+                        tab.dead.set(true);
+                        tab.say(&format!("{program} could not be started: {error}"));
+                    }
+                }
+            },
+        );
+    }
+
+    /// halfling's own words, on the screen; the program is not told.
+    pub fn say(&self, text: &str) {
+        let line = format!("\r\n[{}]\r\n", logic::clean(text));
+        self.terminal.feed(line.as_bytes());
+    }
+
+    /// Whether the tab is to stay after its program ended with `status`.
+    pub fn ended(&self, status: i32) -> bool {
+        self.child.set(None);
+        self.dead.set(true);
+        let stays = status != 0 && self.started.get().elapsed() < TOO_SOON;
+        if stays {
+            self.say("The command failed at once. Close the tab with Ctrl+Shift+W.");
+        }
+        stays
+    }
+
+    /// The process group in the foreground of the terminal.
+    pub fn foreground(&self) -> Option<i32> {
+        let pty = self.terminal.pty()?;
+        let group = rustix::termios::tcgetpgrp(pty.fd()).ok()?;
+        Some(group.as_raw_nonzero().get())
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.dead.get() && logic::ask_before_close(self.child.get(), self.foreground())
+    }
+
+    /// Where the shell says it is, if it says (OSC 7).
+    pub fn reported_directory(&self) -> Option<PathBuf> {
+        let uri = self.terminal.current_directory_uri()?;
+        logic::local_path(&uri, &glib::host_name())
+    }
+
+    /// Where the tab's process is seen to be, for a shell that does not say.
+    pub fn process_directory(&self) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{}/cwd", self.child.get()?)).ok()
+    }
+
+    pub fn title(&self, home: &Path) -> String {
+        let reported = self.terminal.window_title();
+        let directory = self
+            .reported_directory()
+            .or_else(|| self.process_directory());
+        logic::tab_title(
+            self.given_name.borrow().as_deref(),
+            reported.as_deref(),
+            directory.as_deref(),
+            home,
+        )
+    }
+
+    /// The link under a point of the terminal: an OSC 8 one, or an address in
+    /// the text.
+    pub fn link_at(&self, x: f64, y: f64) -> Option<String> {
+        if let Some(link) = self.terminal.check_hyperlink_at(x, y) {
+            return Some(link.into());
+        }
+        let (found, tag) = self.terminal.check_match_at(x, y);
+        (tag == self.link_tag.get())
+            .then(|| found.map(Into::into))
+            .flatten()
+    }
+
+    /// Sets what the find bar looks for, and goes to the next one up.
+    pub fn search(&self, text: &str) {
+        let regex = (!text.is_empty())
+            .then(|| {
+                let pattern = glib::Regex::escape_string(text);
+                vte::Regex::for_search(&pattern, CASELESS | MULTILINE | UTF).ok()
+            })
+            .flatten();
+        self.terminal.search_set_regex(regex.as_ref(), 0);
+        self.terminal.search_set_wrap_around(true);
+        if regex.is_some() {
+            self.terminal.search_find_previous();
+        }
+    }
+
+    /// Whether the program has asked for bracketed paste. VTE does not say, but
+    /// an empty paste sends the two brackets if it has, and nothing if not.
+    pub fn bracketed_paste(&self) -> bool {
+        let sent = Rc::new(Cell::new(false));
+        let seen = sent.clone();
+        let handler = self.terminal.connect_commit(move |_, _, length| {
+            if length > 0 {
+                seen.set(true);
+            }
+        });
+        self.terminal.paste_text("");
+        self.terminal.disconnect(handler);
+        sent.get()
+    }
+}

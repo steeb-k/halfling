@@ -84,6 +84,7 @@
           ibm-plex
           libadwaita
           linux-pam
+          vte-gtk4
         ];
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         # Outside NixOS there is no /run/opengl-driver, so Nix-built GTK finds no

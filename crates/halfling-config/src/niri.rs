@@ -938,8 +938,7 @@ fn binds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, 
     Ok(binds)
 }
 
-/// The built-in bind set. The terminal is a stand-in
-/// until halfling has its own.
+/// The built-in bind set.
 fn default_binds() -> BTreeMap<String, Bind> {
     let mut binds = BTreeMap::new();
     let mut add = |key: &str, action: &str, args: &[Arg], change: fn(&mut Bind)| {
@@ -1012,6 +1011,25 @@ fn default_binds() -> BTreeMap<String, Bind> {
     add("Mod+T", "spawn", &spawn("kitty"), |bind| {
         bind.title = Some("Open Terminal".into());
     });
+    add(
+        "Mod+grave",
+        "spawn",
+        &spawn("halflingctl terminal toggle"),
+        |bind| {
+            bind.title = Some("Dropdown Terminal".into());
+            // Held down, it would open and close by turns.
+            bind.repeat = false;
+        },
+    );
+    add(
+        "Mod+Shift+grave",
+        "spawn",
+        &spawn("halflingctl terminal new-tab"),
+        |bind| {
+            bind.title = Some("New Dropdown Terminal Tab".into());
+            bind.repeat = false;
+        },
+    );
     add("Mod+B", "spawn", &spawn("halflingctl bar toggle"), |bind| {
         bind.title = Some("Toggle Bar".into());
     });
@@ -1242,8 +1260,7 @@ mod bind_tests {
         assert!(!binds.contains_key("Mod+Ctrl+W"));
     }
 
-    /// Keys without Mod belong to the programs (Ctrl+Shift+R reloads a page);
-    /// Mod+grave is kept for later.
+    /// Keys without Mod belong to the programs (Ctrl+Shift+R reloads a page).
     #[test]
     fn only_special_keys_are_bound_without_mod() {
         for key in Niri::default().binds.keys() {
@@ -1254,7 +1271,6 @@ mod bind_tests {
                     || last.starts_with("XF86"),
                 "{key}"
             );
-            assert!(!last.eq_ignore_ascii_case("grave"), "{key}");
         }
     }
 }

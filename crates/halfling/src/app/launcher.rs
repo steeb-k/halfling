@@ -12,7 +12,7 @@ use halfling_services::apps::{self, App, Environment, SessionBus, Spawner, Start
 use super::{Msg, Shell};
 use crate::launcher::LauncherMsg;
 use crate::panels::Panel;
-use crate::watch;
+use halfling_config::watch;
 
 /// Programs are started by niri, so that they outlive the shell.
 struct NiriSpawner(Niri);

@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 chrono.workspace = true
 regex.workspace = true
+log.workspace = true
+notify.workspace = true
 serde.workspace = true
 serde_ignored.workspace = true
 serde_path_to_error.workspace = true

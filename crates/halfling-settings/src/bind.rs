@@ -66,6 +66,10 @@ pub enum Kind {
     Text {
         get: fn(&Config) -> String,
     },
+    /// A program and its arguments, typed as one line with quotes.
+    Words {
+        get: fn(&Config) -> Vec<String>,
+    },
     /// Text that names a color, with some to pick from.
     Color {
         get: fn(&Config) -> String,
@@ -88,6 +92,9 @@ impl Setting {
             Kind::Switch { get } => Scalar::Bool(get(config)),
             Kind::Choice { get, .. } | Kind::Text { get } | Kind::Color { get } => {
                 Scalar::Text(get(config))
+            }
+            Kind::Words { get } => {
+                Scalar::List(get(config).into_iter().map(Scalar::Text).collect())
             }
             Kind::Toggle { get } => match get(config) {
                 Toggle::Default => Scalar::Text("default".into()),
@@ -305,6 +312,21 @@ impl Widget {
                 Some(Scalar::Float(number)) => *number,
                 _ => rest,
             }),
+            (Self::Text(row), Some(Scalar::List(words))) => {
+                let words: Vec<String> = words
+                    .iter()
+                    .filter_map(|word| match word {
+                        Scalar::Text(word) => Some(word.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let line = halfling_config::shortcuts::join(&words);
+                if row.text() != line {
+                    row.set_show_apply_button(false);
+                    row.set_text(&line);
+                    row.set_show_apply_button(true);
+                }
+            }
             // Set while it has the focus, it would offer to be applied again.
             (Self::Text(row), Some(Scalar::Text(text))) if row.text() != *text => {
                 row.set_show_apply_button(false);
@@ -408,7 +430,7 @@ impl Group {
                 named(&reset, &label);
                 Widget::Optional { row, reset }
             }
-            Kind::Text { .. } | Kind::Color { .. } => {
+            Kind::Text { .. } | Kind::Color { .. } | Kind::Words { .. } => {
                 let row = adw::EntryRow::new();
                 row.set_show_apply_button(true);
                 Widget::Text(row)
@@ -525,9 +547,36 @@ impl Group {
                     });
                     row.add_suffix(&button);
                 }
-                row.connect_apply(move |row| changed(Some(Scalar::Text(row.text().into()))));
+                if matches!(bound.setting.kind, Kind::Words { .. }) {
+                    let group = Rc::downgrade(self);
+                    row.connect_apply(move |row| {
+                        match halfling_config::shortcuts::words(&row.text()) {
+                            Ok(words) => changed(Some(Scalar::List(
+                                words.into_iter().map(Scalar::Text).collect(),
+                            ))),
+                            Err(message) => {
+                                if let Some(group) = group.upgrade() {
+                                    group.refuse(&message);
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    row.connect_apply(move |row| {
+                        changed(Some(Scalar::Text(row.text().into())));
+                    });
+                }
             }
         }
+    }
+
+    /// Says why nothing was written, in place of the description.
+    fn refuse(&self, message: &str) {
+        self.said
+            .borrow_mut()
+            .get_or_insert_with(|| self.widget.description());
+        self.widget
+            .set_description(Some(&gtk::glib::markup_escape_text(message)));
     }
 
     fn write(&self, bound: &Bound, value: Option<Scalar>) {
@@ -546,14 +595,10 @@ impl Group {
             }
             Err(message) => {
                 self.broken.set(!self.store.loaded().errors.is_empty());
-                self.said
-                    .borrow_mut()
-                    .get_or_insert_with(|| self.widget.description());
-                self.widget.set_description(Some(&format!(
-                    "{} was not changed: {}",
-                    bound.setting.title,
-                    gtk::glib::markup_escape_text(&message)
-                )));
+                self.refuse(&format!(
+                    "{} was not changed: {message}",
+                    bound.setting.title
+                ));
                 // Back to what still applies.
                 bound.shown.replace(None);
             }
@@ -802,7 +847,8 @@ mod tests {
             .chain(pages::sound::settings())
             .chain(pages::lock::settings())
             .chain(pages::shortcuts::SETTINGS)
-            .chain(pages::about::SETTINGS);
+            .chain(pages::about::SETTINGS)
+            .chain(pages::terminal::settings());
         for setting in all {
             let samples: Vec<Scalar> = match setting.kind {
                 Kind::Switch { .. } => vec![Scalar::Bool(false), Scalar::Bool(true)],
@@ -829,6 +875,10 @@ mod tests {
                     .collect(),
                 Kind::Choice { .. } => vec![Scalar::Text("Some Family".into())],
                 Kind::Color { .. } => vec![Scalar::Text("#102030".into())],
+                Kind::Words { .. } => vec![Scalar::List(vec![
+                    Scalar::Text("tmux".into()),
+                    Scalar::Text("a b".into()),
+                ])],
                 Kind::Text { .. } => {
                     let text = match setting.key {
                         // Only a place will do for a directory.
@@ -836,6 +886,7 @@ mod tests {
                         ["wallpaper", ..] => "/srv/a.png",
                         [.., "options"] => "caps:escape",
                         [.., "model"] => "pc105",
+                        ["terminal", "output"] => "eDP-1",
                         _ => "%H",
                     };
                     vec![Scalar::Text(text.into())]

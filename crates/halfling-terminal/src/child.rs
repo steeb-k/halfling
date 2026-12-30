@@ -1,0 +1,280 @@
+//! What a tab runs, and with what environment. No GTK.
+//!
+//! The rule: `[terminal] command` if it says anything, else the shell in the
+//! user's passwd entry, never `$SHELL` as halfling happens to have it. It is
+//! started as an interactive shell, not a login one, as most Linux terminals
+//! do, in the home directory.
+
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+
+/// What is run when the passwd entry names nothing usable.
+pub const FALLBACK: &str = "/bin/sh";
+
+#[derive(Debug, Clone)]
+pub struct Account {
+    pub name: String,
+    pub home: PathBuf,
+    pub shell: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub argv: Vec<String>,
+    /// Said in the terminal, when this is not what was asked for.
+    pub notice: Option<String>,
+}
+
+pub fn runnable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+}
+
+pub fn launch(command: &[String], account: &Account, runnable: impl Fn(&Path) -> bool) -> Launch {
+    if command.first().is_some_and(|program| !program.is_empty()) {
+        return Launch {
+            argv: command.to_vec(),
+            notice: None,
+        };
+    }
+    let shell = &account.shell;
+    let text = shell.to_str().filter(|text| !text.contains('\0'));
+    match text {
+        Some(text) if shell.is_absolute() && runnable(shell) => Launch {
+            argv: vec![text.to_owned()],
+            notice: None,
+        },
+        _ => Launch {
+            argv: vec![FALLBACK.to_owned()],
+            // Not an account without a shell: that means the default.
+            notice: (!shell.as_os_str().is_empty()).then(|| {
+                format!(
+                    "The login shell {:?} cannot be run; this is {FALLBACK}.",
+                    shell.to_string_lossy()
+                )
+            }),
+        },
+    }
+}
+
+/// The home directory, or `/` if the entry's is not one.
+pub fn home(account: &Account) -> PathBuf {
+    if account.home.is_absolute() && account.home.is_dir() {
+        account.home.clone()
+    } else {
+        "/".into()
+    }
+}
+
+/// Variables that describe halfling's own service or another terminal.
+const DROPPED: &[&str] = &[
+    "NOTIFY_SOCKET",
+    "LISTEN_PID",
+    "LISTEN_FDS",
+    "LISTEN_FDNAMES",
+    "WATCHDOG_PID",
+    "WATCHDOG_USEC",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "SYSTEMD_EXEC_PID",
+    "MANAGERPID",
+    "MANAGERPIDFDID",
+    "MEMORY_PRESSURE_WATCH",
+    "MEMORY_PRESSURE_WRITE",
+    "TERM",
+    "TERMCAP",
+    "COLORTERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "VTE_VERSION",
+    "COLUMNS",
+    "LINES",
+    "SHLVL",
+    "PWD",
+    "OLDPWD",
+    "WINDOWID",
+    "XDG_ACTIVATION_TOKEN",
+    "DESKTOP_STARTUP_ID",
+];
+
+/// Lists that the package's wrapper adds store directories to.
+const WRAPPED: &[&str] = &["XDG_DATA_DIRS", "GI_TYPELIB_PATH", "GIO_EXTRA_MODULES"];
+
+/// `NAME=value` lines for the child, from halfling-terminal's own environment:
+/// the session's variables stay, halfling's and its wrapper's do not.
+/// `pixbuf` is the loader file the build was given.
+pub fn environment(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+    account: &Account,
+    shell: &str,
+    pixbuf: Option<&str>,
+) -> Vec<String> {
+    let mut environment: Vec<String> = base
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, value)| {
+            !name.starts_with("HALFLING_")
+                && !DROPPED.contains(&name.as_str())
+                && !["SHELL", "HOME", "USER", "LOGNAME"].contains(&name.as_str())
+                && !(name == "GDK_PIXBUF_MODULE_FILE" && Some(value.as_str()) == pixbuf)
+        })
+        .filter_map(|(name, value)| {
+            if !WRAPPED.contains(&name.as_str()) {
+                return Some(format!("{name}={value}"));
+            }
+            let kept: Vec<_> = value
+                .split(':')
+                .filter(|entry| !entry.is_empty() && !entry.starts_with("/nix/store/"))
+                .collect();
+            (!kept.is_empty()).then(|| format!("{name}={}", kept.join(":")))
+        })
+        .collect();
+    let home = home(account);
+    for (name, value) in [
+        ("SHELL", shell),
+        ("HOME", home.to_str().unwrap_or("/")),
+        ("USER", &account.name),
+        ("LOGNAME", &account.name),
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+    ] {
+        if !value.contains('\0') {
+            environment.push(format!("{name}={value}"));
+        }
+    }
+    environment
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn account(shell: &str) -> Account {
+        Account {
+            name: "ada".into(),
+            home: std::env::temp_dir(),
+            shell: shell.into(),
+        }
+    }
+
+    #[test]
+    fn the_shell_is_the_passwd_entrys() {
+        let any = |_: &Path| true;
+        assert_eq!(launch(&[], &account("/bin/zsh"), any).argv, ["/bin/zsh"]);
+        let command = ["tmux".to_owned(), "a b; c".to_owned()];
+        assert_eq!(launch(&command, &account("/bin/zsh"), any).argv, command);
+        assert_eq!(
+            launch(&[], &account(""), any),
+            Launch {
+                argv: vec![FALLBACK.into()],
+                notice: None,
+            }
+        );
+        for hostile in ["zsh", "../zsh", "/bin/a\0b", "-c"] {
+            let launch = launch(&[], &account(hostile), any);
+            assert_eq!(launch.argv, [FALLBACK], "{hostile:?}");
+            assert!(launch.notice.is_some());
+        }
+        let gone = launch(&[], &account("/no/such/shell"), runnable);
+        assert_eq!(gone.argv, [FALLBACK]);
+        assert!(gone.notice.unwrap().contains("/no/such/shell"));
+        // A directory is not a program.
+        assert!(!runnable(Path::new("/tmp")));
+        // Spaces and shell syntax in the entry are a file name, not a command.
+        assert_eq!(
+            launch(&[], &account("/bin/sh -c reboot"), any).argv,
+            ["/bin/sh -c reboot"]
+        );
+    }
+
+    #[test]
+    fn a_hostile_home_falls_back() {
+        for bad in ["", "relative", "/no/such/home"] {
+            let account = Account {
+                home: bad.into(),
+                ..account("/bin/sh")
+            };
+            assert_eq!(home(&account), Path::new("/"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_environment_is_the_sessions_and_not_halflings() {
+        let base = [
+            ("PATH", "/run/current-system/sw/bin"),
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x"),
+            ("NIRI_SOCKET", "/n"),
+            ("SHELL", "/bin/bash"),
+            ("HOME", "/elsewhere"),
+            ("TERM", "linux"),
+            ("HALFLING_LOG", "debug"),
+            ("HALFLING_TERMINAL_SOCKET", "/s"),
+            ("NOTIFY_SOCKET", "/run/x"),
+            ("INVOCATION_ID", "1"),
+            ("GDK_PIXBUF_MODULE_FILE", "/nix/store/built"),
+            (
+                "XDG_DATA_DIRS",
+                "/nix/store/a/share:/run/current-system/sw/share",
+            ),
+            ("GI_TYPELIB_PATH", "/nix/store/b/lib"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()));
+        let made = environment(
+            base,
+            &account("/bin/zsh"),
+            "/bin/zsh",
+            Some("/nix/store/built"),
+        );
+        let home = format!("HOME={}", std::env::temp_dir().display());
+        assert_eq!(
+            made,
+            [
+                "PATH=/run/current-system/sw/bin",
+                "WAYLAND_DISPLAY=wayland-1",
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=/x",
+                "NIRI_SOCKET=/n",
+                "XDG_DATA_DIRS=/run/current-system/sw/share",
+                "SHELL=/bin/zsh",
+                &home,
+                "USER=ada",
+                "LOGNAME=ada",
+                "TERM=xterm-256color",
+                "COLORTERM=truecolor",
+            ]
+        );
+    }
+
+    /// The environment given to a program is the one it sees. A fixed `sh`,
+    /// never the user's shell.
+    #[test]
+    fn a_child_sees_it() {
+        let account = account("/bin/sh");
+        let made = environment(
+            [
+                ("KEEP".into(), "a b".into()),
+                ("HALFLING_X".into(), "1".into()),
+            ],
+            &account,
+            "/bin/sh",
+            None,
+        );
+        let output = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s|%s|%s' \"$KEEP\" \"$TERM\" \"${HALFLING_X-unset}\"",
+            ])
+            .env_clear()
+            .envs(made.iter().filter_map(|line| line.split_once('=')))
+            .current_dir(home(&account))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "a b|xterm-256color|unset"
+        );
+    }
+}

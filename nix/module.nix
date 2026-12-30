@@ -394,6 +394,9 @@ in
         # Otherwise NixOS replaces the session's PATH with a minimal one.
         enableDefaultPath = false;
       };
+      # The dropdown terminal, started when first asked for. What runs in it
+      # gets the session's PATH too.
+      systemd.user.services.halfling-terminal.enableDefaultPath = false;
     })
   ];
 }

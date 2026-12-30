@@ -1,5 +1,5 @@
-# The halfling shell, its lock and login screens, its settings application and
-# halflingctl.
+# The halfling shell, its lock and login screens, its dropdown terminal, its
+# settings application and halflingctl.
 {
   lib,
   rustPlatform,
@@ -9,6 +9,7 @@
   gtk4-layer-shell,
   libadwaita,
   linux-pam,
+  vte-gtk4,
   gsettings-desktop-schemas,
   niri,
   greetd,
@@ -63,6 +64,7 @@ rustPlatform.buildRustPackage {
     gtk4-layer-shell
     libadwaita
     linux-pam
+    vte-gtk4
     # org.gnome.desktop.interface, for the desktop-wide color scheme.
     gsettings-desktop-schemas
   ];
@@ -77,8 +79,8 @@ rustPlatform.buildRustPackage {
   # The tests check the generated config with the real niri.
   nativeCheckInputs = [ niri ];
 
-  # The shell, the lock and login screens and the settings application are the
-  # GTK programs. halflingctl stays an unwrapped binary so that it starts instantly from a keybind.
+  # The shell, the lock and login screens, the terminal and the settings
+  # application are the GTK programs. halflingctl stays an unwrapped binary so that it starts instantly from a keybind.
   dontWrapGApps = true;
   postFixup = ''
     # The recorder, and ffmpeg and ffprobe to finish and check what it writes.
@@ -91,11 +93,17 @@ rustPlatform.buildRustPackage {
     wrapGApp $out/bin/halfling-settings
     wrapGApp $out/bin/halfling-lock
     wrapGApp $out/bin/halfling-greeter
+    wrapGApp $out/bin/halfling-terminal
   '';
 
   postInstall = ''
     install -Dm644 data/halfling.service $out/lib/systemd/user/halfling.service
     substituteInPlace $out/lib/systemd/user/halfling.service \
+      --replace-fail @bindir@ $out/bin
+
+    install -Dm644 data/halfling-terminal.service \
+      $out/lib/systemd/user/halfling-terminal.service
+    substituteInPlace $out/lib/systemd/user/halfling-terminal.service \
       --replace-fail @bindir@ $out/bin
 
     install -Dm755 data/halfling-session $out/bin/halfling-session

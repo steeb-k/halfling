@@ -13,6 +13,7 @@ use crate::gestures::Gestures;
 use crate::niri::Niri;
 use crate::power::Power;
 use crate::strftime;
+use crate::terminal::Terminal;
 use crate::wallpaper::Wallpaper;
 
 /// Smallest and largest bar thickness accepted, in logical pixels.
@@ -37,6 +38,7 @@ pub struct Config {
     pub capture: Capture,
     pub wallpaper: Wallpaper,
     pub gestures: Gestures,
+    pub terminal: Terminal,
     pub niri: Niri,
 }
 

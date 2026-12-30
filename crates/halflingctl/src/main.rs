@@ -23,6 +23,7 @@ use halfling_ipc::{
     },
     clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry},
     notification::{DndAction, Entry, NotificationAction, Urgency},
+    terminal::TerminalRequest,
     wallpaper::{WallpaperAction, WallpaperStatus, WallpaperStep},
 };
 
@@ -93,6 +94,9 @@ enum Command {
     /// The desktop background.
     #[command(subcommand)]
     Wallpaper(WallpaperCommand),
+    /// The dropdown terminal, which is started if need be.
+    #[command(subcommand)]
+    Terminal(TerminalCommand),
     /// Take a screenshot or record the screen; without a mode, open the toolbar.
     Capture {
         #[command(subcommand)]
@@ -122,6 +126,34 @@ enum Command {
     Niri(niri::NiriCommand),
     /// Stop the shell.
     Quit,
+}
+
+#[derive(Clone, Copy, Subcommand)]
+enum TerminalCommand {
+    /// Slide it down, or away.
+    Toggle,
+    Show,
+    /// Away; what runs in it goes on.
+    Hide,
+    /// Open a tab running the configured command, and show it.
+    NewTab,
+    /// Play the slide once.
+    Preview,
+    /// End it and everything that runs in it.
+    Quit,
+}
+
+impl From<TerminalCommand> for TerminalRequest {
+    fn from(command: TerminalCommand) -> Self {
+        match command {
+            TerminalCommand::Toggle => Self::Toggle,
+            TerminalCommand::Show => Self::Show,
+            TerminalCommand::Hide => Self::Hide,
+            TerminalCommand::NewTab => Self::NewTab,
+            TerminalCommand::Preview => Self::Preview,
+            TerminalCommand::Quit => Self::Quit,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -518,6 +550,7 @@ enum SettingsName {
     Capture,
     Rules,
     Gestures,
+    Terminal,
     Idle,
     Windows,
     Shortcuts,
@@ -544,6 +577,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Capture => Self::Capture,
             SettingsName::Rules => Self::Rules,
             SettingsName::Gestures => Self::Gestures,
+            SettingsName::Terminal => Self::Terminal,
             SettingsName::Idle => Self::Idle,
             SettingsName::Windows => Self::Windows,
             SettingsName::Shortcuts => Self::Shortcuts,
@@ -605,6 +639,7 @@ fn main() -> ExitCode {
         Command::Displays => return displays::run(cli.json),
         Command::Rules(command) => return rules::run(command, cli.json),
         Command::Gestures(command) => return gestures::run(command, cli.json),
+        Command::Terminal(command) => return terminal(command.into(), cli.json),
         Command::Ping => Request::Ping,
         Command::Version => Request::Version,
         Command::Reload => Request::Reload,
@@ -761,6 +796,41 @@ fn settings(page: Option<SettingsPage>) -> ExitCode {
         Err(error) => {
             eprintln!("halflingctl: cannot start {SETTINGS}: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Talks to `halfling-terminal` itself; the shell has no part.
+fn terminal(request: TerminalRequest, json: bool) -> ExitCode {
+    let Some(socket) = halfling_ipc::terminal::socket_path() else {
+        eprintln!("halflingctl: XDG_RUNTIME_DIR is not set");
+        return ExitCode::FAILURE;
+    };
+    let start = || {
+        // Turned off, it is not started only to be told so.
+        if !halfling_config::load(&Paths::from_env())
+            .config
+            .terminal
+            .enabled
+        {
+            return Err("the dropdown terminal is turned off in Settings".to_owned());
+        }
+        halfling_ipc::terminal::start_unit()
+    };
+    match halfling_ipc::terminal::send(&socket, request, start) {
+        Ok(response) => {
+            if json {
+                println!("{}", serde_json::to_string(&response).unwrap_or_default());
+            } else if let Response::Error { message } | Response::Unavailable { message } =
+                &response
+            {
+                eprintln!("{message}");
+            }
+            ExitCode::from(exit_code(&response))
+        }
+        Err(error) => {
+            eprintln!("halflingctl: {error}");
+            ExitCode::from(NOT_RUNNING)
         }
     }
 }
@@ -1256,6 +1326,35 @@ mod tests {
         ] {
             Cli::try_parse_from(line.split(' ')).unwrap_or_else(|error| panic!("{line}: {error}"));
         }
+    }
+
+    #[test]
+    fn terminal_commands() {
+        for (word, request) in [
+            ("toggle", TerminalRequest::Toggle),
+            ("show", TerminalRequest::Show),
+            ("hide", TerminalRequest::Hide),
+            ("new-tab", TerminalRequest::NewTab),
+            ("preview", TerminalRequest::Preview),
+            ("quit", TerminalRequest::Quit),
+        ] {
+            let cli = Cli::try_parse_from(["x", "terminal", word]).unwrap();
+            let Command::Terminal(command) = cli.command else {
+                panic!("{word}");
+            };
+            assert_eq!(TerminalRequest::from(command), request);
+        }
+        // There is no way to hand it anything to run or to type.
+        for refused in [
+            &["x", "terminal"][..],
+            &["x", "terminal", "run", "sh"],
+            &["x", "terminal", "new-tab", "sh"],
+            &["x", "terminal", "new-tab", "--command", "sh"],
+            &["x", "terminal", "toggle", "text"],
+        ] {
+            assert!(Cli::try_parse_from(refused).is_err(), "{refused:?}");
+        }
+        assert!(Cli::try_parse_from(["x", "settings", "terminal"]).is_ok());
     }
 
     #[test]

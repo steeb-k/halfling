@@ -19,7 +19,6 @@ mod session_lock;
 mod style;
 mod tray;
 mod wallpaper;
-mod watch;
 
 use relm4::RelmApp;
 

@@ -20,6 +20,7 @@ mod rows;
 pub mod rules;
 pub mod shortcuts;
 pub mod sound;
+pub mod terminal;
 pub mod wallpaper;
 pub mod windows;
 
@@ -143,6 +144,7 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Network => ("Network", "network-wireless-symbolic"),
         SettingsPage::Bluetooth => ("Bluetooth", "bluetooth-active-symbolic"),
         SettingsPage::Power => ("Power", "battery-symbolic"),
+        SettingsPage::Terminal => ("Terminal", "utilities-terminal-symbolic"),
     }
 }
 
@@ -157,7 +159,8 @@ pub fn section(page: SettingsPage) -> &'static str {
         | SettingsPage::Launcher
         | SettingsPage::Notifications
         | SettingsPage::Clipboard
-        | SettingsPage::Capture => "Desktop",
+        | SettingsPage::Capture
+        | SettingsPage::Terminal => "Desktop",
         SettingsPage::Keyboard | SettingsPage::Gestures | SettingsPage::Mouse => "Input",
         SettingsPage::Displays
         | SettingsPage::Sound
@@ -222,6 +225,7 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
         // These change what their services keep, not halfling's config.
         SettingsPage::Network | SettingsPage::Bluetooth => Vec::new(),
         SettingsPage::Power => listed(power::SETTINGS),
+        SettingsPage::Terminal => listed(terminal::settings()),
     }
 }
 
@@ -287,6 +291,7 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
         SettingsPage::Bluetooth => bluetooth::build(),
         SettingsPage::Power => power::build(store, written),
         SettingsPage::Idle => idle::build(store, written),
+        SettingsPage::Terminal => terminal::build(store, written),
         SettingsPage::Lock => lock::build(store, written),
         SettingsPage::About => {
             let about = Rc::new(about::About::new(store));

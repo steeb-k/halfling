@@ -13,6 +13,7 @@ members = [
     "crates/halfling-screen",
     "crates/halfling-services",
     "crates/halfling-settings",
+    "crates/halfling-terminal",
     "crates/halflingctl",
 ]
 
@@ -61,6 +62,8 @@ serde_path_to_error = "0.1"
 toml = "0.9"
 toml_edit = "0.25"
 unicode-normalization = "0.1"
+# VTE for GTK 4; the system library comes from nixpkgs (`vte-gtk4`).
+vte = { package = "vte4", version = "0.10", features = ["v0_76"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }

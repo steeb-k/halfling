@@ -17,6 +17,7 @@ pub mod display;
 pub mod notification;
 pub mod rules;
 pub mod state;
+pub mod terminal;
 pub mod wallpaper;
 
 use apps::{AppEntry, LauncherAction};
@@ -198,6 +199,7 @@ pub enum SettingsPage {
     Keyboard,
     Gestures,
     Mouse,
+    Terminal,
     #[default]
     Displays,
     Sound,
@@ -211,7 +213,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// In the order they are listed.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Appearance,
         Self::Wallpaper,
         Self::Bar,
@@ -222,6 +224,7 @@ impl SettingsPage {
         Self::Notifications,
         Self::Clipboard,
         Self::Capture,
+        Self::Terminal,
         Self::Keyboard,
         Self::Gestures,
         Self::Mouse,
@@ -259,6 +262,7 @@ impl SettingsPage {
             Self::Network => "network",
             Self::Bluetooth => "bluetooth",
             Self::Power => "power",
+            Self::Terminal => "terminal",
         }
     }
 

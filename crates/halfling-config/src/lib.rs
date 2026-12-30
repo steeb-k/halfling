@@ -16,7 +16,9 @@ pub mod rules;
 mod schema;
 pub mod shortcuts;
 pub mod strftime;
+pub mod terminal;
 pub mod wallpaper;
+pub mod watch;
 pub mod xkb;
 
 pub use accent::Accent;
@@ -30,6 +32,7 @@ pub use schema::{
     Idle, Launcher, Lock, Module, Notifications, Osd, PopupPosition, Position, Session,
     VideoFormat,
 };
+pub use terminal::{CursorShape, Terminal, TerminalAnimation};
 pub use wallpaper::Wallpaper;
 
 impl Config {

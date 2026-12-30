@@ -9,6 +9,8 @@ pub struct User {
     pub real_name: String,
     pub home: std::path::PathBuf,
     pub uid: u32,
+    /// The login shell, as written; it may be empty.
+    pub shell: std::path::PathBuf,
 }
 
 /// `None` if the password database has no entry for this process.
@@ -44,6 +46,7 @@ pub fn current() -> Option<User> {
             home: text(entry.pw_dir).into(),
             name,
             uid,
+            shell: text(entry.pw_shell).into(),
         })
     }
 }

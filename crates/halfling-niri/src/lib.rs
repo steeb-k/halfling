@@ -185,6 +185,14 @@ impl Niri {
         }
     }
 
+    /// The connector of the focused output. Blocks.
+    pub fn focused_output(&self) -> io::Result<Option<String>> {
+        match self.ask(niri_ipc::Request::FocusedOutput)? {
+            niri_ipc::Response::FocusedOutput(output) => Ok(output.map(|output| output.name)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The running niri's version. Blocks.
     pub fn version(&self) -> io::Result<String> {
         match self.ask(niri_ipc::Request::Version)? {

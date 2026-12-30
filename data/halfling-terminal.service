@@ -1,0 +1,12 @@
+[Unit]
+Description=halfling dropdown terminal
+# Started by `halflingctl terminal` when first asked for, and never otherwise.
+PartOf=graphical-session.target
+After=graphical-session.target
+# The next keypress starts it again, however often it has failed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=@bindir@/halfling-terminal
+TimeoutStopSec=5

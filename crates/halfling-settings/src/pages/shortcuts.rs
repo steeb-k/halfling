@@ -27,11 +27,6 @@ pub const SETTINGS: &[Setting] = &[Setting {
 /// Written by this page's own dialogs.
 pub const BINDS: &[&str] = &["niri", "binds"];
 
-pub const RESERVED: (&str, &str) = (
-    "Mod+Grave  ·  Mod+Shift+Grave",
-    "Reserved for the drop-down terminal",
-);
-
 /// What a row says after its name.
 fn keys_text(shortcut: &Shortcut) -> String {
     let spelled = |keys: &[String]| {
@@ -442,9 +437,6 @@ impl Page {
             if let Some((_, group)) = self.groups.iter().find(|(s, _)| *s == shortcut.group) {
                 add(group, row, &shortcut.name, &keys);
             }
-        }
-        if let Some((_, group)) = self.groups.iter().find(|(s, _)| *s == Section::Shell) {
-            add(group, line(RESERVED.1, RESERVED.0), RESERVED.1, RESERVED.0);
         }
         for (key, what) in &user {
             add(
