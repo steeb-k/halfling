@@ -829,6 +829,7 @@ pub fn build() -> View {
     let subscription = network.subscribe_details(move |snapshot| held.show(snapshot));
     let secrets = answer_secrets(&network, &widget);
     let mut view = View::new(&widget);
+    view.reset = Some(rows::nothing_to_reset(&widget));
     view.keep((page, subscription, secrets));
     view
 }

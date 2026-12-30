@@ -124,6 +124,19 @@ pub fn confirm(
     dialog.present(Some(parent));
 }
 
+/// For Reset on a page that holds nothing of halfling's own.
+pub fn nothing_to_reset(over: &impl IsA<gtk::Widget>) -> Box<dyn Fn()> {
+    let over = over.clone().upcast::<gtk::Widget>();
+    Box::new(move || {
+        let dialog = adw::AlertDialog::new(
+            Some("Nothing to reset"),
+            Some("This page changes what the system keeps, not halfling's settings."),
+        );
+        dialog.add_response("close", "Close");
+        dialog.present(Some(&over));
+    })
+}
+
 /// A dialog with a page of preferences under a header bar.
 pub fn sheet(
     parent: &impl IsA<gtk::Widget>,

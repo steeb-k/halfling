@@ -425,6 +425,7 @@ pub fn build() -> View {
     });
 
     let mut view = View::new(&widget);
+    view.reset = Some(rows::nothing_to_reset(&widget));
     view.keep((page, subscription, pairing));
     view
 }
