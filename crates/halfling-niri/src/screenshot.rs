@@ -33,6 +33,9 @@ pub struct Features {
     pub swipe_progress: bool,
     /// Swipes can be ignored while locked (patch `0008`).
     pub swipe_lock: bool,
+    /// And the section can say that unlocked swipes stay as upstream (patch
+    /// `0009`).
+    pub swipe_lock_only: bool,
 }
 
 impl Features {
@@ -44,6 +47,7 @@ impl Features {
             result: has("screenshot-result"),
             swipes: has("swipe-gestures"),
             swipe_lock: has("swipe-lock"),
+            swipe_lock_only: has("swipe-lock-only"),
             swipe_progress: has("swipe-progress"),
         }
     }

@@ -1,17 +1,34 @@
-//! What NetworkManager is connected to, over D-Bus.
+//! What NetworkManager is connected to, over D-Bus, and what the Network page
+//! does with it.
+
+mod agent;
+mod control;
+mod model;
+mod profile;
+pub mod wireguard;
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
+pub use agent::{SecretKind, SecretRequest};
+pub use control::Attempt;
+use control::Control;
 use glib::Variant;
 use glib::variant::{ObjectPath, ToVariant};
 pub use halfling_ipc::state::{Network as State, NetworkKind as Kind};
+pub use model::{
+    Addresses, Details, Link, Phase, Saved, SavedKind, WifiNetwork, Wired, WiredState, channel,
+};
+pub use profile::{
+    Credentials, EapMethod, Family, Ip, Mac, Metered, Profile, Security, check_credentials,
+};
 
+use crate::export::Export;
 use crate::objects::{Mirror, Objects};
 use crate::pending::{PATIENCE, Pending};
 use crate::store::Store;
-use crate::{Error, Subscription, dbus};
+use crate::{Error, Secret, Subscription, bus, dbus};
 
 const NAME: &str = "org.freedesktop.NetworkManager";
 const PATH: &str = "/org/freedesktop/NetworkManager";
@@ -35,23 +52,65 @@ struct Inner {
     store: Store<State>,
     mirror: OnceCell<Mirror>,
     wifi_enabled: RefCell<Pending<bool>>,
+    /// Filled in once a page wants them.
+    details: Store<Snapshot>,
+    control: OnceCell<Rc<Control>>,
+    secrets: Store<Vec<SecretRequest>>,
+    agent: OnceCell<(Rc<agent::Agent>, Rc<Export>)>,
+    signals: RefCell<Vec<gio::SignalSubscription>>,
+}
+
+/// Everything the Network page shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    pub details: Details,
+    pub attempt: Attempt,
+    /// What the last change complained of.
+    pub error: Option<String>,
 }
 
 #[derive(Clone)]
 pub struct Network(Rc<Inner>);
 
+impl Default for Network {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Network {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let inner = Rc::new(Inner {
             store: Store::new(),
             mirror: OnceCell::new(),
             wifi_enabled: RefCell::default(),
+            details: Store::new(),
+            control: OnceCell::new(),
+            secrets: Store::new(),
+            agent: OnceCell::new(),
+            signals: RefCell::default(),
         });
         let weak = Rc::downgrade(&inner);
         inner
             .store
             .set_reader(move || weak.upgrade().map(|inner| read(&inner)).unwrap_or_default());
-        let mirror = Mirror::new(NAME, ROOT, inner.store.notifier());
+        let weak = Rc::downgrade(&inner);
+        inner.details.set_reader(move || {
+            weak.upgrade()
+                .map(|inner| snapshot(&inner))
+                .unwrap_or_default()
+        });
+        let weak = Rc::downgrade(&inner);
+        inner.secrets.set_reader(move || {
+            weak.upgrade()
+                .and_then(|inner| inner.agent.get().map(|(agent, _)| agent.requests()))
+                .unwrap_or_default()
+        });
+        let (status, details) = (inner.store.notifier(), inner.details.notifier());
+        let mirror = Mirror::new(NAME, ROOT, move || {
+            status();
+            details();
+        });
         // The cell is still empty.
         let _ = inner.mirror.set(mirror);
         Self(inner)
@@ -63,6 +122,245 @@ impl Network {
 
     pub fn subscribe(&self, callback: impl Fn(&State) + 'static) -> Subscription {
         self.0.store.subscribe(callback)
+    }
+
+    /// Reads saved connections and follows connection attempts, for the
+    /// Network page.
+    pub fn watch_details(&self) {
+        if self.0.control.get().is_some() {
+            return;
+        }
+        let details = self.0.details.notifier();
+        let control = Control::new(Rc::new(bus::System(NAME)), details.clone());
+        if self.0.control.set(control).is_err() {
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |bus| {
+            let (Ok(bus), Some(inner)) = (bus, weak.upgrade()) else {
+                return;
+            };
+            let subscribe = |interface: &str, member: &str, weak: std::rc::Weak<Inner>| {
+                bus.subscribe_to_signal(
+                    Some(NAME),
+                    Some(interface),
+                    Some(member),
+                    None,
+                    None,
+                    gio::DBusSignalFlags::NONE,
+                    move |signal| {
+                        let Some(inner) = weak.upgrade() else { return };
+                        let Some(control) = inner.control.get() else {
+                            return;
+                        };
+                        if signal.signal_name == "Updated" {
+                            control.load(signal.object_path);
+                        } else if let Some((new, _, why)) =
+                            signal.parameters.get::<(u32, u32, u32)>()
+                        {
+                            control.device_state(signal.object_path, new, why);
+                        }
+                    },
+                )
+            };
+            let signals = vec![
+                subscribe(model::CONNECTION, "Updated", Rc::downgrade(&inner)),
+                subscribe(DEVICE, "StateChanged", Rc::downgrade(&inner)),
+            ];
+            inner.signals.replace(signals);
+        });
+        self.0.details.invalidate();
+    }
+
+    pub fn details(&self) -> Snapshot {
+        snapshot(&self.0)
+    }
+
+    pub fn subscribe_details(&self, callback: impl Fn(&Snapshot) + 'static) -> Subscription {
+        self.0.details.subscribe(callback)
+    }
+
+    /// Answers NetworkManager when it needs a password, for as long as the
+    /// process lives. `can_ask` says whether a person can be asked now.
+    pub fn serve_secrets(&self, identifier: &'static str, can_ask: impl Fn() -> bool + 'static) {
+        if self.0.agent.get().is_some() {
+            return;
+        }
+        let secrets = self.0.secrets.notifier();
+        let agent = agent::Agent::new(can_ask, secrets);
+        let handled = agent.clone();
+        let export = Export::new(
+            NAME,
+            agent::PATH,
+            agent::INTERFACE,
+            agent::INTERFACE_NAME,
+            Rc::new(
+                move |method, arguments, invocation: gio::DBusMethodInvocation| {
+                    handled.call(
+                        method,
+                        &arguments,
+                        Box::new(move |result| match result {
+                            Ok(value) => invocation.return_value(Some(&value)),
+                            Err(name) => invocation.return_dbus_error(name, "no secrets given"),
+                        }),
+                    );
+                },
+            ),
+            Rc::new({
+                let agent = agent.clone();
+                move |bus: &gio::DBusConnection| {
+                    // Whatever an earlier daemon asked is moot.
+                    agent.forget();
+                    bus.call(
+                        Some(NAME),
+                        "/org/freedesktop/NetworkManager/AgentManager",
+                        "org.freedesktop.NetworkManager.AgentManager",
+                        "Register",
+                        Some(&agent::registration(identifier)),
+                        None,
+                        gio::DBusCallFlags::NONE,
+                        -1,
+                        gio::Cancellable::NONE,
+                        |result| {
+                            if let Err(error) = result {
+                                log::warn!("cannot be NetworkManager's secret agent: {error}");
+                            }
+                        },
+                    );
+                }
+            }),
+        );
+        let _ = self.0.agent.set((agent, export));
+    }
+
+    pub fn secret_requests(&self) -> Vec<SecretRequest> {
+        self.0.secrets.get()
+    }
+
+    pub fn subscribe_secrets(
+        &self,
+        callback: impl Fn(&Vec<SecretRequest>) + 'static,
+    ) -> Subscription {
+        self.0.secrets.subscribe(callback)
+    }
+
+    /// What was typed for a request, or `None` to decline it.
+    pub fn answer_secret(&self, id: u64, typed: Option<Secret>) {
+        if let Some((agent, _)) = self.0.agent.get() {
+            agent.answer(id, typed);
+        }
+    }
+
+    /// The page's actions need [`Self::watch_details`] first.
+    fn control(&self) -> Result<&Rc<Control>, Error> {
+        self.0
+            .control
+            .get()
+            .filter(|_| {
+                self.0
+                    .mirror
+                    .get()
+                    .is_some_and(|m| m.read(|_| ()).is_some())
+            })
+            .ok_or(Error::Unavailable("NetworkManager is not running"))
+    }
+
+    fn wifi_device(&self) -> Result<String, Error> {
+        self.details()
+            .details
+            .wifi_device
+            .ok_or(Error::Unavailable(NO_WIFI))
+    }
+
+    /// Looks for networks again.
+    pub fn scan(&self) {
+        if let (Ok(control), Ok(device)) = (self.control(), self.wifi_device()) {
+            control.scan(&device);
+        }
+    }
+
+    /// Connects to a network in the list, with what was typed if it is new.
+    pub fn connect(&self, network: &WifiNetwork, credentials: &Credentials) -> Result<(), Error> {
+        let control = self.control()?;
+        let device = self.wifi_device()?;
+        let access_point = network.access_point.as_deref().unwrap_or("/");
+        match &network.saved {
+            Some(connection) => {
+                control.activate(connection, &device, access_point);
+                Ok(())
+            }
+            None => control
+                .connect_new(
+                    &network.name,
+                    &device,
+                    access_point,
+                    network.security,
+                    credentials,
+                    false,
+                )
+                .map_err(Error::Invalid),
+        }
+    }
+
+    pub fn connect_hidden(
+        &self,
+        name: &str,
+        security: Security,
+        credentials: &Credentials,
+    ) -> Result<(), Error> {
+        let control = self.control()?;
+        let device = self.wifi_device()?;
+        control
+            .connect_new(name, &device, "/", security, credentials, true)
+            .map_err(Error::Invalid)
+    }
+
+    /// Brings a saved connection up: a VPN, or a wired one.
+    pub fn activate(&self, connection: &str) -> Result<(), Error> {
+        self.control()?.activate(connection, "/", "/");
+        Ok(())
+    }
+
+    pub fn deactivate(&self, active: &str) -> Result<(), Error> {
+        self.control()?.deactivate(active);
+        Ok(())
+    }
+
+    /// Gives up on the connection being made.
+    pub fn cancel_connect(&self) {
+        if let Some(control) = self.0.control.get() {
+            control.cancel();
+        }
+    }
+
+    pub fn dismiss_error(&self) {
+        if let Some(control) = self.0.control.get() {
+            control.dismiss();
+        }
+    }
+
+    pub fn forget(&self, connection: &str) -> Result<(), Error> {
+        self.control()?.delete(connection);
+        Ok(())
+    }
+
+    /// Changes a saved connection; `reconnect` if it is in use and the change
+    /// only takes hold on connecting.
+    pub fn edit(
+        &self,
+        connection: &str,
+        reconnect: bool,
+        change: impl FnOnce(&mut Profile) -> Result<(), String>,
+    ) -> Result<(), Error> {
+        self.control()?
+            .edit(connection, reconnect, change)
+            .map_err(Error::Invalid)
+    }
+
+    /// Saves a connection read from a WireGuard file.
+    pub fn import(&self, import: &wireguard::Import) -> Result<(), Error> {
+        self.control()?.add(&import.profile);
+        Ok(())
     }
 
     /// Turns the Wi-Fi radio on or off.
@@ -77,6 +375,7 @@ impl Network {
             .set(enabled, Instant::now());
         state.wifi_enabled = enabled;
         self.0.store.publish(state);
+        self.0.details.invalidate();
 
         let store = self.0.store.clone();
         let weak = Rc::downgrade(&self.0);
@@ -118,6 +417,39 @@ fn read(inner: &Inner) -> State {
                 .resolve(state.wifi_enabled, Instant::now(), |a, b| a == b);
     }
     state
+}
+
+fn snapshot(inner: &Rc<Inner>) -> Snapshot {
+    let Some(control) = inner.control.get() else {
+        return Snapshot::default();
+    };
+    let Some(mirror) = inner.mirror.get() else {
+        return Snapshot::default();
+    };
+    let connections = mirror
+        .read(|objects| {
+            objects
+                .with(model::CONNECTION)
+                .map(|(path, _)| path.to_owned())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    control.follow(&connections);
+    let mut details = mirror
+        .read(|objects| model::details(objects, &control.profiles()))
+        .unwrap_or_default();
+    if details.wifi_present {
+        details.wifi_enabled = inner.wifi_enabled.borrow_mut().resolve(
+            details.wifi_enabled,
+            Instant::now(),
+            |a, b| a == b,
+        );
+    }
+    Snapshot {
+        details,
+        attempt: control.attempt(),
+        error: control.error(),
+    }
 }
 
 /// The state, from what NetworkManager publishes.

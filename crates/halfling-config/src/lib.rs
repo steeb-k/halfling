@@ -3,6 +3,7 @@
 //! Three layers, later wins per key: the defaults compiled in here, the system
 //! file (what Nix writes), and the user file. No GTK.
 
+pub mod accent;
 pub mod capture;
 pub mod edit;
 pub mod gestures;
@@ -10,6 +11,7 @@ mod load;
 pub mod niri;
 mod origin;
 mod paths;
+pub mod power;
 pub mod rules;
 mod schema;
 pub mod shortcuts;
@@ -17,10 +19,12 @@ pub mod strftime;
 pub mod wallpaper;
 pub mod xkb;
 
+pub use accent::Accent;
 pub use gestures::Gestures;
 pub use load::{ConfigError, Loaded, Warning, load, load_layers};
 pub use origin::{Origin, Origins};
 pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
+pub use power::{Power, PowerAction};
 pub use schema::{
     Appearance, Audio, Bar, Brightness, Capture, Clipboard, Clock, ColorScheme, Config, Greeter,
     Idle, Launcher, Lock, Module, Notifications, Osd, PopupPosition, Position, Session,

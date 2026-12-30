@@ -3,6 +3,7 @@
 pub mod about;
 pub mod appearance;
 pub mod bar;
+pub mod bluetooth;
 pub mod capture;
 pub mod clipboard;
 pub mod displays;
@@ -12,7 +13,10 @@ pub mod keyboard;
 pub mod launcher;
 pub mod lock;
 pub mod mouse;
+pub mod network;
 pub mod notifications;
+pub mod power;
+mod rows;
 pub mod rules;
 pub mod shortcuts;
 pub mod sound;
@@ -133,6 +137,9 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Idle => ("Idle and sleep", "weather-clear-night-symbolic"),
         SettingsPage::Lock => ("Lock screen and login", "system-lock-screen-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
+        SettingsPage::Network => ("Network", "network-wireless-symbolic"),
+        SettingsPage::Bluetooth => ("Bluetooth", "bluetooth-active-symbolic"),
+        SettingsPage::Power => ("Power", "battery-symbolic"),
     }
 }
 
@@ -153,6 +160,9 @@ pub fn section(page: SettingsPage) -> &'static str {
         | SettingsPage::Sound
         | SettingsPage::Idle
         | SettingsPage::Lock
+        | SettingsPage::Network
+        | SettingsPage::Bluetooth
+        | SettingsPage::Power
         | SettingsPage::About => "System",
     }
 }
@@ -206,6 +216,9 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
         SettingsPage::Idle => listed(idle::SETTINGS),
         SettingsPage::Lock => listed(lock::settings()),
         SettingsPage::About => listed(about::SETTINGS),
+        // These change what their services keep, not halfling's config.
+        SettingsPage::Network | SettingsPage::Bluetooth => Vec::new(),
+        SettingsPage::Power => listed(power::SETTINGS),
     }
 }
 
@@ -267,6 +280,9 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
         }
         SettingsPage::Mouse => mouse::build(store, written),
         SettingsPage::Sound => sound::build(store, written),
+        SettingsPage::Network => network::build(),
+        SettingsPage::Bluetooth => bluetooth::build(),
+        SettingsPage::Power => power::build(store, written),
         SettingsPage::Idle => idle::build(store, written),
         SettingsPage::Lock => lock::build(store, written),
         SettingsPage::About => {

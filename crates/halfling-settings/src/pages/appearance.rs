@@ -24,6 +24,14 @@ pub const SETTINGS: &[Setting] = &[
         },
     },
     Setting {
+        key: &["appearance", "accent"],
+        title: "Accent color",
+        subtitle: "A name such as blue or orange, or #rrggbb",
+        kind: Kind::Color {
+            get: |config| config.appearance.accent.text(),
+        },
+    },
+    Setting {
         key: &["appearance", "font"],
         title: "Interface font",
         subtitle: "Used by the bar, panels and this window",
@@ -46,6 +54,10 @@ fn color_scheme(config: &Config) -> String {
 pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let group = Group::new(store, "", written);
     group.add_all(SETTINGS);
+    group.widget.set_description(Some(
+        "Other programs are told the accent color by name: one of your own reaches them as \
+         the nearest of GNOME's.",
+    ));
     let page = adw::PreferencesPage::new();
     page.add(&group.widget);
     View::groups(&page, vec![group])

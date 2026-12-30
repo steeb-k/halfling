@@ -7,6 +7,7 @@ mod displays;
 mod launcher;
 mod record;
 mod rules;
+pub mod system;
 mod wallpaper;
 
 pub use record::RecordMsg;
@@ -155,6 +156,7 @@ pub enum Msg {
     LookBeforeSleep,
     /// The input has stopped or come back.
     Idle(idle::wayland::Notice),
+    System(system::SystemMsg),
     /// A connection that asked for a display change closed.
     Disconnected(u64),
     /// What niri showed before display change `.0`.
@@ -197,6 +199,11 @@ pub struct Shell {
     /// What is still to be done and answered for a new one.
     applying: Option<displays::Applying>,
     services: Services,
+    power: halfling_services::power::Power,
+    system_state: system::State,
+    system_subscriptions: Option<(Subscription, Subscription, Subscription)>,
+    /// Whether a person can be asked something.
+    unlocked: Rc<std::cell::Cell<bool>>,
     osd: Osd,
     panel: QuickSettings,
     status_click: StatusClick,
@@ -305,6 +312,10 @@ impl SimpleComponent for Shell {
             pending,
             applying: None,
             services,
+            power: halfling_services::power::Power::new(),
+            system_state: system::State::default(),
+            system_subscriptions: None,
+            unlocked: Rc::new(std::cell::Cell::new(true)),
             osd: Osd::default(),
             panel: QuickSettings::new(&input),
             status_click: StatusClick::default(),
@@ -335,6 +346,7 @@ impl SimpleComponent for Shell {
         model.configure_idle();
         model.check_lock();
         model.apply_appearance();
+        model.start_system();
         wallpaper::watch_style(&input);
         model.sync_wallpaper();
         model.panel.configure(&model.config);
@@ -427,6 +439,7 @@ impl SimpleComponent for Shell {
                 } else {
                     self.panel.hide();
                 }
+                self.show_question();
             }
             Msg::NotificationsChanged => self.notifications_changed(),
             Msg::Notification(message) => self.notification_asked(message),
@@ -508,7 +521,11 @@ impl SimpleComponent for Shell {
             Msg::DisplaysChecked(id, verdict) => self.displays_checked(id, verdict),
             Msg::DisplayCountdown(id) => self.countdown(id),
             Msg::LockCheck => self.check_lock(),
-            Msg::SystemBus(bus) => self.session_lock.connected(bus, &self.input),
+            Msg::SystemBus(bus) => {
+                self.session_lock.connected(bus, &self.input);
+                self.sync_inhibitor();
+            }
+            Msg::System(message) => self.system_asked(message),
             Msg::LogindLock => self.lock(),
             Msg::Sleep(sleeping) => self.sleep(sleeping),
             Msg::SleepInhibitor(fd) => self.session_lock.inhibited(fd),
@@ -602,6 +619,7 @@ impl Shell {
                     }
                     QuickSettingsAction::Hide => self.panel.hide(),
                 }
+                self.show_question();
                 Response::Ok
             }
             Request::Notifications { action } => self.notifications_request(action),
@@ -635,6 +653,10 @@ impl Shell {
                 Response::Idle {
                     inhibited: self.session_lock.policy.keep_awake(),
                 }
+            }
+            Request::PowerKey { key } => {
+                self.power_key(key);
+                Response::Ok
             }
             Request::Settings { page } => {
                 self.panel.hide();
@@ -721,6 +743,7 @@ impl Shell {
     /// a session that lost its own.
     fn check_lock(&mut self) {
         let (start, changed) = self.session_lock.check();
+        self.unlocked.set(!self.session_lock.locked);
         if start {
             log::warn!("the session is locked and the lock screen is gone; starting it again");
             session::start_locker_again(&self.config.session.lock_command);
@@ -865,11 +888,15 @@ impl Shell {
                 if self.panel.visible() {
                     self.status_click.focus_lost(Instant::now());
                     self.panel.hide();
+                    self.system_state.asking_power = false;
+                    self.show_question();
                 }
                 return;
             }
             PanelMsg::Close => {
                 self.panel.hide();
+                self.system_state.asking_power = false;
+                self.show_question();
                 return;
             }
             PanelMsg::Sync => Ok(()),
@@ -1177,7 +1204,7 @@ impl Shell {
         // Read before generating: a later edit then differs and is picked up.
         let user = self.user_kdl().and_then(|path| std::fs::read(path).ok());
         let current = (
-            loaded.config.niri.clone(),
+            loaded.config.effective_niri(),
             loaded.config.capture.clone(),
             loaded.config.wallpaper.enabled && loaded.config.wallpaper.in_overview_backdrop,
             user,
@@ -1363,7 +1390,10 @@ impl Shell {
             ColorScheme::Dark => adw::ColorScheme::ForceDark,
         });
         self.styles.set_font(&appearance.font);
+        self.styles.set_accent(appearance.accent);
         session::follow_color_scheme(&self.system, appearance.color_scheme);
+        session::follow_accent(&self.system, appearance.accent);
+        session::leave_accent_for_greeter(appearance.accent);
     }
 
     fn bar_visible(&self) -> bool {

@@ -113,8 +113,10 @@ pub fn refusal(text: &str) -> Option<String> {
         key.as_str(),
         "grave" | "quoteleft" | "u0060" | "u60" | "0x60"
     );
-    if chord.mods == MOD && grave {
-        return Some("Mod+Grave is reserved for the drop-down terminal.".into());
+    if (chord.mods == MOD || chord.mods == MOD | SHIFT) && grave {
+        return Some(
+            "Mod+Grave and Mod+Shift+Grave are reserved for the drop-down terminal.".into(),
+        );
     }
     if chord.mods == CTRL | SHIFT && key == "r" {
         return Some("Ctrl+Shift+R reloads pages in browsers, and stays with them.".into());
@@ -852,6 +854,8 @@ mod tests {
             "Super+Grave",
             "Mod+quoteleft",
             "Mod+U0060",
+            "Mod+Shift+grave",
+            "Super+Shift+quoteleft",
             "Mod+",
             "Mod",
             "Mod+Shift",
@@ -870,7 +874,7 @@ mod tests {
             "XF86AudioPlay",
             "Ctrl+XF86AudioRaiseVolume",
             "Mod+Shift+R",
-            "Mod+Shift+grave",
+            "Mod+Ctrl+grave",
         ] {
             assert_eq!(refusal(good), None, "{good}");
         }

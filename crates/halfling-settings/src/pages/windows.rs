@@ -218,6 +218,23 @@ macro_rules! ring {
 ring!(FOCUS_RING, focus_ring, "focus_ring");
 ring!(BORDER, border, "border");
 
+pub const ACCENT: &[Setting] = &[setting!(
+    "Follow accent color",
+    "For the focused window's ring and border, in place of the colors below",
+    Kind::Switch {
+        get: |c| {
+            let ring = &c.niri.layout.focus_ring.active_color;
+            c.niri
+                .layout
+                .follow_accent
+                .unwrap_or(*ring == halfling_config::niri::Ring::default().active_color)
+        }
+    },
+    "niri",
+    "layout",
+    "follow_accent"
+)];
+
 pub const SHADOW: &[Setting] = &[
     setting!(
         "Window shadows",
@@ -442,7 +459,7 @@ fn display(config: &Config) -> String {
 
 pub fn settings() -> impl Iterator<Item = &'static Setting> {
     [
-        SPACE, COLUMNS, FOCUS_RING, BORDER, SHADOW, WINDOWS, BACKGROUND, MOTION,
+        SPACE, COLUMNS, ACCENT, FOCUS_RING, BORDER, SHADOW, WINDOWS, BACKGROUND, MOTION,
     ]
     .into_iter()
     .flatten()
@@ -802,6 +819,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         "Mod+Alt+R steps through these. With none, niri's own.",
     );
 
+    group("Focus color", "", ACCENT);
     group("Focus ring", "A line around the focused window", FOCUS_RING);
     group(
         "Border",

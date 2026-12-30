@@ -15,8 +15,8 @@ use halfling_config::wallpaper::{Fit, parse_color};
 use halfling_config::{Loaded, Paths, edit};
 use halfling_ipc::state::{NetworkKind, Status};
 use halfling_ipc::{
-    BarAction, BrightnessAction, ClientError, IdleAction, Page, ProfileAction, QuickSettingsAction,
-    Request, Response, SettingsPage, VolumeAction,
+    BarAction, BrightnessAction, ClientError, IdleAction, Page, PowerKey, ProfileAction,
+    QuickSettingsAction, Request, Response, SettingsPage, VolumeAction,
     apps::{AppEntry, LauncherAction},
     capture::{
         CaptureAction, CaptureMode, MOST_DELAY, Record, RecordAction, RecordMode, Sound, Take,
@@ -66,6 +66,9 @@ enum Command {
     /// Change the screen brightness.
     #[command(subcommand)]
     Brightness(BrightnessCommand),
+    /// What the power button or the suspend key does, as `[power]` says;
+    /// niri runs this.
+    PowerKey { key: PowerKeyName },
     /// Read or change the power profile.
     #[command(subcommand)]
     PowerProfile(ProfileCommand),
@@ -498,6 +501,12 @@ enum PageName {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum PowerKeyName {
+    Power,
+    Suspend,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum SettingsName {
     Displays,
     Appearance,
@@ -517,6 +526,9 @@ enum SettingsName {
     Sound,
     Lock,
     About,
+    Network,
+    Bluetooth,
+    Power,
 }
 
 impl From<SettingsName> for SettingsPage {
@@ -540,6 +552,9 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Sound => Self::Sound,
             SettingsName::Lock => Self::Lock,
             SettingsName::About => Self::About,
+            SettingsName::Network => Self::Network,
+            SettingsName::Bluetooth => Self::Bluetooth,
+            SettingsName::Power => Self::Power,
         }
     }
 }
@@ -689,6 +704,12 @@ fn main() -> ExitCode {
                 BrightnessCommand::Up => BrightnessAction::Up,
                 BrightnessCommand::Down => BrightnessAction::Down,
                 BrightnessCommand::Set { percent } => BrightnessAction::Set(percent),
+            },
+        },
+        Command::PowerKey { key } => Request::PowerKey {
+            key: match key {
+                PowerKeyName::Power => PowerKey::Power,
+                PowerKeyName::Suspend => PowerKey::Suspend,
             },
         },
         Command::PowerProfile(command) => Request::PowerProfile {

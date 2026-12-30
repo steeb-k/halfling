@@ -64,6 +64,9 @@ pub struct Input {
     pub warp_mouse_to_focus: bool,
     /// Going to the workspace already shown goes back to the one before.
     pub workspace_auto_back_and_forth: bool,
+    /// niri leaves the power button alone. Set from `[power]`, never read.
+    #[serde(skip)]
+    pub disable_power_key_handling: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +351,10 @@ pub struct Layout {
     pub empty_workspace_above_first: bool,
     pub default_column_display: ColumnDisplay,
     pub struts: Struts,
+    /// The ring's and border's focused color is the accent. Unset: as long as
+    /// neither has a color of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_accent: Option<bool>,
 }
 
 /// How a new column shows its windows.
@@ -445,6 +452,7 @@ impl Default for Layout {
             empty_workspace_above_first: false,
             default_column_display: ColumnDisplay::Default,
             struts: Struts::default(),
+            follow_accent: None,
         }
     }
 }

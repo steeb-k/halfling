@@ -119,6 +119,11 @@ pub enum Request {
         action: ProfileAction,
     },
     /// Open the settings application, or raise it.
+    /// The power button or the suspend key was pressed, where halfling is
+    /// the one to act on it.
+    PowerKey {
+        key: PowerKey,
+    },
     Settings {
         page: Option<SettingsPage>,
     },
@@ -198,12 +203,15 @@ pub enum SettingsPage {
     Sound,
     Idle,
     Lock,
+    Network,
+    Bluetooth,
+    Power,
     About,
 }
 
 impl SettingsPage {
     /// In the order they are listed.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 21] = [
         Self::Appearance,
         Self::Wallpaper,
         Self::Bar,
@@ -217,8 +225,11 @@ impl SettingsPage {
         Self::Keyboard,
         Self::Gestures,
         Self::Mouse,
+        Self::Network,
+        Self::Bluetooth,
         Self::Displays,
         Self::Sound,
+        Self::Power,
         Self::Idle,
         Self::Lock,
         Self::About,
@@ -245,12 +256,22 @@ impl SettingsPage {
             Self::Sound => "sound",
             Self::Lock => "lock",
             Self::About => "about",
+            Self::Network => "network",
+            Self::Bluetooth => "bluetooth",
+            Self::Power => "power",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|page| page.name() == name)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerKey {
+    Power,
+    Suspend,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -41,9 +41,17 @@ fn sample() -> Config {
     let ring = d.niri.layout.focus_ring.clone();
     let border = d.niri.layout.border.clone();
     Config {
+        power: halfling_config::Power {
+            button: PowerAction::Ask,
+            suspend_key: PowerAction::Suspend,
+            lid: PowerAction::Lock,
+            lid_on_power: PowerAction::Nothing,
+            lid_external_display: PowerAction::Nothing,
+        },
         appearance: Appearance {
             color_scheme: d.appearance.color_scheme,
             font: d.appearance.font,
+            accent: d.appearance.accent,
         },
         bar: Bar {
             enabled: true,
@@ -174,6 +182,7 @@ fn sample() -> Config {
                 focus_follows_mouse: false,
                 warp_mouse_to_focus: false,
                 workspace_auto_back_and_forth: false,
+                disable_power_key_handling: false,
             },
             layout: Layout {
                 gaps: 8,
@@ -181,6 +190,7 @@ fn sample() -> Config {
                 default_column_width: d.niri.layout.default_column_width,
                 preset_column_widths: d.niri.layout.preset_column_widths,
                 background_color: String::new(),
+                follow_accent: Some(true),
                 focus_ring: Ring {
                     enabled: ring.enabled,
                     width: ring.width,

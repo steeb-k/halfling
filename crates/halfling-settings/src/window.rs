@@ -67,6 +67,7 @@ pub struct Window {
     shell: Option<Option<String>>,
     page: SettingsPage,
     font: gtk::CssProvider,
+    accent: gtk::CssProvider,
     /// The window has been up: showing it again must ask niri to focus it.
     shown: Cell<bool>,
     ticks: u32,
@@ -77,6 +78,9 @@ const STYLE: &str = "
 window.halfling-settings row button,
 window.halfling-settings row spinbutton > button,
 window.halfling-settings dialog button.pill { min-height: 44px; min-width: 44px; }
+window.halfling-settings button.text-button,
+window.halfling-settings headerbar button.image-button,
+window.halfling-settings dialog button { min-height: 34px; min-width: 34px; }
 window.halfling-settings .navigation-sidebar > row { min-height: 44px; }
 window.halfling-settings row.found { background-color: alpha(@accent_bg_color, 0.35); }
 ";
@@ -230,6 +234,7 @@ impl SimpleComponent for Window {
         });
 
         let font = gtk::CssProvider::new();
+        let accent = gtk::CssProvider::new();
         if let Some(display) = gdk::Display::default() {
             let style = gtk::CssProvider::new();
             style.load_from_string(&format!("{STYLE}{}", bind::swatch_css()));
@@ -241,6 +246,11 @@ impl SimpleComponent for Window {
             gtk::style_context_add_provider_for_display(
                 &display,
                 &font,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &accent,
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
         }
@@ -290,7 +300,7 @@ impl SimpleComponent for Window {
 
         let mut model = Window {
             store,
-            root,
+            root: root.clone(),
             split,
             sidebar,
             search,
@@ -304,9 +314,19 @@ impl SimpleComponent for Window {
             shell: None,
             page: SettingsPage::default(),
             font,
+            accent,
             shown: Cell::default(),
             ticks: 0,
         };
+        let show = gtk::gio::SimpleAction::new("show-page", Some(gtk::glib::VariantTy::STRING));
+        let input = sender.input_sender().clone();
+        show.connect_activate(move |_, name| {
+            let page = name
+                .and_then(|name| name.get::<String>())
+                .and_then(|name| SettingsPage::ALL.into_iter().find(|p| p.name() == name));
+            let _ = input.send(Msg::Show(page));
+        });
+        root.add_action(&show);
         model.select(model.page);
         model.apply_config();
         check_shell(&sender);
@@ -470,6 +490,7 @@ impl Window {
                 ColorScheme::Light => adw::ColorScheme::ForceLight,
                 ColorScheme::Dark => adw::ColorScheme::ForceDark,
             });
+            self.accent.load_from_string(&appearance.accent.css());
             self.font.load_from_string(&format!(
                 "window.halfling-settings, window.halfling-settings popover \
                  {{ font-family: \"{}\"; }}",

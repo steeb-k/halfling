@@ -49,6 +49,7 @@ pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> 
     let request = Request {
         swipes: request.swipes || gestures::supported(),
         swipe_lock: request.swipe_lock || gestures::lock_supported(),
+        swipe_lock_only: request.swipe_lock_only || gestures::lock_only_supported(),
         ..request
     };
     let report = match &paths.niri {

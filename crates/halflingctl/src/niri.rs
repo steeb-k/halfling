@@ -45,6 +45,7 @@ pub fn run(command: NiriCommand) -> ExitCode {
                     let request = Request {
                         swipes: halfling_niri::gestures::supported(),
                         swipe_lock: halfling_niri::gestures::lock_supported(),
+                        swipe_lock_only: halfling_niri::gestures::lock_only_supported(),
                         ..request
                     };
                     generate(&loaded, dir, request, &validate_with_niri)

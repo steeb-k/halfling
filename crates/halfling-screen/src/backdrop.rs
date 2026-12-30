@@ -13,6 +13,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::{Path, PathBuf};
 
 use gtk::prelude::*;
+use halfling_config::Accent;
 
 use crate::picture::Canvas;
 
@@ -29,6 +30,8 @@ const RADIUS: usize = 5;
 pub const LOGIN_DIRECTORY: &str = "/var/cache/halfling-wallpaper";
 /// Overrides [`LOGIN_DIRECTORY`].
 pub const LOGIN_DIRECTORY_ENV: &str = "HALFLING_LOGIN_WALLPAPER_DIR";
+/// And the file with that user's accent color.
+pub const LOGIN_ACCENT: &str = "accent";
 /// The file in a user's directory there.
 pub const LOGIN_FILE: &str = "login.halfwall";
 /// The lock screen's file for an output without one of its own.
@@ -188,6 +191,22 @@ pub fn write(dir: &Path, name: &str, canvas: &Canvas, mode: u32) -> io::Result<(
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// The accent a user's shell left, read with the same care as the copy.
+pub fn read_accent(path: &Path, owner: Option<u32>) -> Option<Accent> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let found = file.metadata().ok()?;
+    if !found.is_file() || owner.is_some_and(|uid| found.uid() != uid) {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(16).read_to_string(&mut text).ok()?;
+    Accent::parse(text.trim()).ok()
 }
 
 /// The copy at `path`, if it is one: an ordinary file, not reached through a

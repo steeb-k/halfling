@@ -172,6 +172,9 @@ pub struct Request {
     /// And the patch for swipes on a locked session
     /// ([`crate::gestures::lock_supported`]).
     pub swipe_lock: bool,
+    /// And the one that lets the lock be all the section says
+    /// ([`crate::gestures::lock_only_supported`]).
+    pub swipe_lock_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,7 +232,7 @@ pub fn generate(
         outcome,
         backup: None,
     };
-    let niri = &loaded.config.niri;
+    let niri = &loaded.config.effective_niri();
     if !niri.manage && !request.ignore_manage {
         return report(Outcome::Disabled);
     }
@@ -427,7 +430,11 @@ impl Generator<'_> {
     ) -> Result<Report, String> {
         let mut files = render::render(niri, screenshot_path, backdrop).map_err(|error| error.0)?;
         if let Some(gestures) = gestures {
-            let text = crate::gestures::file(gestures, self.request.swipe_lock);
+            let text = crate::gestures::file(
+                gestures,
+                self.request.swipe_lock,
+                self.request.swipe_lock_only,
+            );
             files.insert(crate::gestures::FILE, text);
         }
         let io = |error: io::Error| format!("{}: {error}", self.dir.display());

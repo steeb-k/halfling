@@ -3,6 +3,7 @@
 //! [`System`], so that tests do none of it.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -10,12 +11,13 @@ use std::thread;
 use gtk::gio;
 use gtk::gio::prelude::*;
 use gtk::glib::variant::ToVariant;
-use halfling_config::ColorScheme;
+use halfling_config::{Accent, ColorScheme};
 use halfling_niri::Niri;
 
 /// The settings schema and key other programs follow.
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const COLOR_SCHEME: &str = "color-scheme";
+const ACCENT: &str = "accent-color";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionAction {
@@ -41,6 +43,8 @@ pub trait System {
     fn logind(&self, method: &'static str);
     /// Ends the niri session.
     fn quit_niri(&self);
+    /// Tells GTK programs the accent, by GNOME's name for it.
+    fn set_accent(&self, name: &'static str);
     /// Sets the desktop-wide color scheme preference. True if that changed it.
     fn set_color_scheme(&self, value: &'static str) -> bool;
     /// The preference as it is.
@@ -125,6 +129,33 @@ pub fn open_link(niri: &Niri, uri: &str) {
     }
     if let Err(error) = gio::AppInfo::launch_default_for_uri(uri, gio::AppLaunchContext::NONE) {
         log::warn!("cannot open {uri}: {error}");
+    }
+}
+
+/// The same setting GNOME uses. A color of one's own goes as the nearest name.
+pub fn follow_accent(system: &dyn System, accent: Accent) {
+    system.set_accent(accent.nearest());
+}
+
+/// Leaves the accent where the login screen looks for this person's
+/// wallpaper, if there is such a place.
+pub fn leave_accent_for_greeter(accent: Accent) {
+    let user = std::env::var("USER").unwrap_or_default();
+    let Some(dir) = halfling_screen::backdrop::login_directory(&user) else {
+        return;
+    };
+    if !dir.is_dir() {
+        return;
+    }
+    let file = dir.join(halfling_screen::backdrop::LOGIN_ACCENT);
+    let text = accent.text();
+    if fs::read_to_string(&file).is_ok_and(|known| known == text) {
+        return;
+    }
+    let written = fs::write(&file, text)
+        .and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o640)));
+    if let Err(error) = written {
+        log::warn!("{}: {error}", file.display());
     }
 }
 
@@ -245,6 +276,21 @@ impl System for RealSystem {
         }
     }
 
+    fn set_accent(&self, name: &'static str) {
+        let Some(settings) = Self::interface() else {
+            return;
+        };
+        let has = settings
+            .settings_schema()
+            .is_some_and(|schema| schema.has_key(ACCENT));
+        if has
+            && settings.string(ACCENT) != name
+            && let Err(error) = settings.set_string(ACCENT, name)
+        {
+            log::warn!("cannot set the desktop's accent color: {error}");
+        }
+    }
+
     fn set_color_scheme(&self, value: &'static str) -> bool {
         let Some(settings) = Self::interface() else {
             log::warn!("{INTERFACE} is not installed, so other programs will not follow");
@@ -340,6 +386,9 @@ mod tests {
         fn quit_niri(&self) {
             self.note("quit niri".into());
         }
+        fn set_accent(&self, name: &'static str) {
+            self.note(format!("accent {name}"));
+        }
         fn set_color_scheme(&self, value: &'static str) -> bool {
             if self.1.borrow().as_deref() == Some(value) {
                 return false;
@@ -385,6 +434,14 @@ mod tests {
                 "quit niri",
             ]
         );
+    }
+
+    #[test]
+    fn programs_are_told_a_name_for_any_accent() {
+        let fake = Fake::default();
+        follow_accent(&fake, Accent::default());
+        follow_accent(&fake, Accent::Custom([250, 100, 10]));
+        assert_eq!(*fake.0.borrow(), ["accent blue", "accent orange"]);
     }
 
     #[test]

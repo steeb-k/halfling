@@ -158,12 +158,36 @@ pub fn delay_sleep(
     why: &str,
     done: impl FnOnce(Option<OwnedFd>) + 'static,
 ) {
+    inhibit(bus, "sleep", who, why, "delay", done);
+}
+
+/// Has logind leave `what` (such as `handle-power-key`) alone for as long as
+/// the descriptor handed to `done` is open. `None` if it will not.
+pub fn block(
+    bus: &gio::DBusConnection,
+    what: &str,
+    who: &str,
+    why: &str,
+    done: impl FnOnce(Option<OwnedFd>) + 'static,
+) {
+    inhibit(bus, what, who, why, "block", done);
+}
+
+fn inhibit(
+    bus: &gio::DBusConnection,
+    what: &str,
+    who: &str,
+    why: &str,
+    mode: &str,
+    done: impl FnOnce(Option<OwnedFd>) + 'static,
+) {
+    let what_is = what.to_owned();
     bus.call_with_unix_fd_list(
         Some(NAME),
         PATH,
         MANAGER,
         "Inhibit",
-        Some(&("sleep", who, why, "delay").to_variant()),
+        Some(&(what, who, why, mode).to_variant()),
         None,
         gio::DBusCallFlags::NONE,
         5000,
@@ -174,7 +198,7 @@ pub fn delay_sleep(
                 Ok((_, Some(fds))) => fds.get(0).ok(),
                 Ok((_, None)) => None,
                 Err(error) => {
-                    log::warn!("logind will not delay sleep: {error}");
+                    log::warn!("logind will not hold {what_is} back: {error}");
                     None
                 }
             };

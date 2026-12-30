@@ -24,8 +24,9 @@ pub fn style(config: &Config, window: &str) {
     // The config check keeps quotes and backslashes out of the name.
     let font = &config.appearance.font;
     let css = format!(
-        "window.{window} {{ font-family: \"{font}\"; }}\n{}",
-        include_str!("style.css")
+        "window.{window} {{ font-family: \"{font}\"; }}\n{}{}",
+        include_str!("style.css"),
+        config.appearance.accent.css()
     );
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);

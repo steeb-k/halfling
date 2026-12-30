@@ -1,0 +1,649 @@
+//! What the Network page does: connecting, with what comes of it, changing and
+//! deleting saved connections.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use glib::Variant;
+use glib::variant::{ObjectPath, ToVariant};
+
+use super::model::CONNECTION;
+use super::profile::{Credentials, Profile, Security, check_credentials};
+use super::{NAME, PATH, WIRELESS};
+use crate::Failure;
+use crate::bus::{Bus, Done};
+
+const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
+const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
+
+// NetworkManager's device states.
+const UNAVAILABLE: u32 = 20;
+const ACTIVATED: u32 = 100;
+const FAILED: u32 = 120;
+
+/// Why something did not work, in words for a person.
+pub fn explain(failure: &Failure) -> String {
+    let name = failure.name.as_str();
+    if name.ends_with("PermissionDenied")
+        || name.ends_with("NotAuthorized")
+        || name.ends_with("AccessDenied")
+    {
+        "Not allowed. Your account has to be in the networkmanager group, or allowed by polkit."
+            .into()
+    } else if name == "org.freedesktop.DBus.Error.ServiceUnknown"
+        || name == "org.freedesktop.DBus.Error.NameHasNoOwner"
+    {
+        "NetworkManager is not running".into()
+    } else {
+        failure.message.clone()
+    }
+}
+
+/// Why a device gave up, from NetworkManager's reason.
+fn reason(number: u32, password: bool) -> String {
+    match number {
+        7..=11 if password => "The password was not accepted".into(),
+        7 => "The network asked for something that was not given".into(),
+        8..=11 => "The network did not let this computer on".into(),
+        53 => "The network is out of range".into(),
+        5 | 15..=17 => "The network gave no address".into(),
+        36 => "The network device went away".into(),
+        n => format!("Could not connect (NetworkManager reason {n})"),
+    }
+}
+
+/// How the latest wish to connect is going.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Attempt {
+    #[default]
+    None,
+    Connecting(String),
+    Failed(String, String),
+}
+
+struct Running {
+    number: u64,
+    name: String,
+    device: String,
+    /// The connection, once NetworkManager has said which.
+    connection: Option<String>,
+    active: Option<String>,
+    /// Made for this attempt, so removed if it fails.
+    added: bool,
+    password: bool,
+}
+
+#[derive(Default)]
+struct Cached {
+    profile: Profile,
+    /// Changes sent and not yet answered; what is read meanwhile is stale.
+    writing: u32,
+}
+
+#[derive(Default)]
+struct State {
+    running: Option<Running>,
+    attempt: Attempt,
+    attempts: u64,
+    saved: BTreeMap<String, Cached>,
+    /// What the last change or deletion complained of.
+    error: Option<String>,
+}
+
+pub(crate) struct Control {
+    bus: Rc<dyn Bus>,
+    state: RefCell<State>,
+    changed: Box<dyn Fn()>,
+}
+
+fn path(text: &str) -> Option<ObjectPath> {
+    ObjectPath::try_from(text.to_owned()).ok()
+}
+
+impl Control {
+    pub fn new(bus: Rc<dyn Bus>, changed: impl Fn() + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            bus,
+            state: RefCell::default(),
+            changed: Box::new(changed),
+        })
+    }
+
+    pub fn attempt(&self) -> Attempt {
+        self.state.borrow().attempt.clone()
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.state.borrow().error.clone()
+    }
+
+    pub fn profiles(&self) -> BTreeMap<String, Profile> {
+        self.state
+            .borrow()
+            .saved
+            .iter()
+            .filter(|(_, cached)| !cached.profile.0.is_empty())
+            .map(|(path, cached)| (path.clone(), cached.profile.clone()))
+            .collect()
+    }
+
+    /// A call whose failure is shown and nothing else.
+    fn simply(
+        self: &Rc<Self>,
+        at: &str,
+        interface: &str,
+        method: &str,
+        arguments: Option<Variant>,
+    ) {
+        self.state.borrow_mut().error = None;
+        let weak = Rc::downgrade(self);
+        let what = method.to_owned();
+        self.call(at, interface, method, arguments, move |result| {
+            if let (Err(failure), Some(control)) = (result, weak.upgrade()) {
+                log::warn!("{what}: {}", failure.message);
+                control.state.borrow_mut().error = Some(explain(&failure));
+                (control.changed)();
+            }
+        });
+        (self.changed)();
+    }
+
+    fn call(
+        &self,
+        at: &str,
+        interface: &str,
+        method: &str,
+        arguments: Option<Variant>,
+        done: impl FnOnce(Result<Variant, Failure>) + 'static,
+    ) {
+        let done: Done = Box::new(done);
+        self.bus.call(at, interface, method, arguments, done);
+    }
+
+    /// The connections there are now: those not yet read are.
+    pub fn follow(self: &Rc<Self>, paths: &[String]) {
+        let unread: Vec<String> = {
+            let mut state = self.state.borrow_mut();
+            state.saved.retain(|path, _| paths.contains(path));
+            paths
+                .iter()
+                .filter(|path| !state.saved.contains_key(*path))
+                .cloned()
+                .collect()
+        };
+        for path in unread {
+            self.state
+                .borrow_mut()
+                .saved
+                .insert(path.clone(), Cached::default());
+            self.load(&path);
+        }
+    }
+
+    /// Reads one connection's settings, which hold no secrets.
+    pub fn load(self: &Rc<Self>, connection: &str) {
+        let weak = Rc::downgrade(self);
+        let at = connection.to_owned();
+        self.call(connection, CONNECTION, "GetSettings", None, move |result| {
+            let Some(control) = weak.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(reply) if reply.n_children() == 1 => {
+                    let profile = Profile::from_variant(&reply.child_value(0));
+                    if let Some(cached) = control.state.borrow_mut().saved.get_mut(&at)
+                        && cached.writing == 0
+                    {
+                        cached.profile = profile;
+                    }
+                    (control.changed)();
+                }
+                Ok(_) => {}
+                Err(failure) => log::debug!("cannot read a connection: {}", failure.message),
+            }
+        });
+    }
+
+    /// Changes a saved connection and, if it is in use and `reconnect` is set,
+    /// brings it up again so that the change takes hold.
+    pub fn edit(
+        self: &Rc<Self>,
+        connection: &str,
+        reconnect: bool,
+        change: impl FnOnce(&mut Profile) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let arguments = {
+            let mut state = self.state.borrow_mut();
+            state.error = None;
+            let cached = state
+                .saved
+                .get_mut(connection)
+                .ok_or("That connection is no longer there")?;
+            let mut profile = cached.profile.clone();
+            change(&mut profile)?;
+            cached.profile = profile;
+            cached.writing += 1;
+            // Secrets left out are kept by NetworkManager.
+            Variant::tuple_from_iter([cached.profile.to_variant()])
+        };
+        let weak = Rc::downgrade(self);
+        let at = connection.to_owned();
+        self.call(
+            connection,
+            CONNECTION,
+            "Update",
+            Some(arguments),
+            move |result| {
+                let Some(control) = weak.upgrade() else {
+                    return;
+                };
+                let left = control.state.borrow_mut().saved.get_mut(&at).map(|cached| {
+                    cached.writing -= 1;
+                    cached.writing
+                });
+                match result {
+                    Err(failure) => {
+                        control.state.borrow_mut().error = Some(explain(&failure));
+                    }
+                    Ok(_) if reconnect && left == Some(0) => {
+                        control.simply(PATH, NAME, "ActivateConnection", activation(&at, "/", "/"))
+                    }
+                    Ok(_) => {}
+                }
+                if left == Some(0) {
+                    control.load(&at);
+                }
+                (control.changed)();
+            },
+        );
+        (self.changed)();
+        Ok(())
+    }
+
+    pub fn delete(self: &Rc<Self>, connection: &str) {
+        self.simply(connection, CONNECTION, "Delete", None);
+    }
+
+    pub fn add(self: &Rc<Self>, profile: &Profile) {
+        let arguments = Variant::tuple_from_iter([profile.to_variant()]);
+        self.simply(SETTINGS_PATH, SETTINGS, "AddConnection", Some(arguments));
+    }
+
+    pub fn deactivate(self: &Rc<Self>, active: &str) {
+        if let Some(active) = path(active) {
+            let arguments = Variant::tuple_from_iter([active.to_variant()]);
+            self.simply(PATH, NAME, "DeactivateConnection", Some(arguments));
+        }
+    }
+
+    pub fn scan(self: &Rc<Self>, device: &str) {
+        let none = glib::VariantDict::new(None).end();
+        let arguments = Variant::tuple_from_iter([none]);
+        self.simply(device, WIRELESS, "RequestScan", Some(arguments));
+    }
+
+    fn begin(&self, name: &str, device: &str, added: bool, password: bool) -> u64 {
+        let mut state = self.state.borrow_mut();
+        state.attempts += 1;
+        let number = state.attempts;
+        state.running = Some(Running {
+            number,
+            name: name.to_owned(),
+            device: device.to_owned(),
+            connection: None,
+            active: None,
+            added,
+            password,
+        });
+        state.attempt = Attempt::Connecting(name.to_owned());
+        state.error = None;
+        number
+    }
+
+    /// Brings a saved connection up on `device` (`/` for any).
+    pub fn activate(self: &Rc<Self>, connection: &str, device: &str, access_point: &str) {
+        let (name, password) = self
+            .state
+            .borrow()
+            .saved
+            .get(connection)
+            .map(|c| (c.profile.id(), c.profile.security() != Security::Open))
+            .unwrap_or_default();
+        let number = self.begin(&name, device, false, password);
+        if let Some(running) = &mut self.state.borrow_mut().running {
+            running.connection = Some(connection.to_owned());
+        }
+        let weak = Rc::downgrade(self);
+        self.call(
+            PATH,
+            NAME,
+            "ActivateConnection",
+            activation(connection, device, access_point),
+            move |result| {
+                if let Some(control) = weak.upgrade() {
+                    control.started(number, result);
+                }
+            },
+        );
+        (self.changed)();
+    }
+
+    /// Connects to a network not yet saved. A hidden one has no access point
+    /// (`/`) and is given by name in `profile`.
+    pub fn connect_new(
+        self: &Rc<Self>,
+        name: &str,
+        device: &str,
+        access_point: &str,
+        security: Security,
+        credentials: &Credentials,
+        hidden: bool,
+    ) -> Result<(), String> {
+        check_credentials(security, credentials)?;
+        if hidden && !(1..=32).contains(&name.len()) {
+            return Err("A network's name has 1 to 32 bytes".into());
+        }
+        let profile = if hidden {
+            Profile::hidden(name, security, credentials)
+        } else {
+            Profile::wifi(security, credentials)
+        };
+        let (Some(at_device), Some(at_point)) = (path(device), path(access_point)) else {
+            return Err("That network is gone".into());
+        };
+        let number = self.begin(name, device, true, *credentials != Credentials::None);
+        let arguments = Variant::tuple_from_iter([
+            profile.to_variant(),
+            at_device.to_variant(),
+            at_point.to_variant(),
+        ]);
+        let weak = Rc::downgrade(self);
+        self.call(
+            PATH,
+            NAME,
+            "AddAndActivateConnection",
+            Some(arguments),
+            move |result| {
+                if let Some(control) = weak.upgrade() {
+                    control.started(number, result);
+                }
+            },
+        );
+        (self.changed)();
+        Ok(())
+    }
+
+    /// NetworkManager's answer to the request, not yet the outcome.
+    fn started(self: &Rc<Self>, number: u64, result: Result<Variant, Failure>) {
+        let mut state = self.state.borrow_mut();
+        let current = state.running.as_ref().is_some_and(|r| r.number == number);
+        match result {
+            Ok(reply) => {
+                let paths: Vec<String> = reply
+                    .iter()
+                    .filter_map(|child| child.str().map(str::to_owned))
+                    .collect();
+                if current && let Some(running) = &mut state.running {
+                    // `(o)` is the active connection, `(oo)` the new one first.
+                    if let [connection, active] = paths.as_slice() {
+                        running.connection = Some(connection.clone());
+                        running.active = Some(active.clone());
+                    } else {
+                        running.active = paths.first().cloned();
+                    }
+                }
+            }
+            Err(failure) => {
+                if current && let Some(running) = state.running.take() {
+                    state.attempt = Attempt::Failed(running.name, explain(&failure));
+                }
+            }
+        }
+        drop(state);
+        (self.changed)();
+    }
+
+    /// A device went from one state to another.
+    pub fn device_state(self: &Rc<Self>, device: &str, new: u32, why: u32) {
+        let mut state = self.state.borrow_mut();
+        let ours = state
+            .running
+            .as_ref()
+            .is_some_and(|r| r.device == device || r.device == "/");
+        if !ours {
+            return;
+        }
+        let failed = new == FAILED || (new == UNAVAILABLE && why != 0);
+        if new != ACTIVATED && !failed {
+            return;
+        }
+        let Some(running) = state.running.take() else {
+            return;
+        };
+        if new == ACTIVATED {
+            state.attempt = Attempt::None;
+            drop(state);
+        } else {
+            state.attempt = Attempt::Failed(running.name, reason(why, running.password));
+            drop(state);
+            // Not left behind as if it were a network that works.
+            if running.added
+                && let Some(connection) = running.connection
+            {
+                self.delete(&connection);
+            }
+        }
+        (self.changed)();
+    }
+
+    /// The person gave up.
+    pub fn cancel(self: &Rc<Self>) {
+        let running = self.state.borrow_mut().running.take();
+        self.state.borrow_mut().attempt = Attempt::None;
+        if let Some(running) = running {
+            if let Some(active) = running.active {
+                self.deactivate(&active);
+            }
+            if running.added
+                && let Some(connection) = running.connection
+            {
+                self.delete(&connection);
+            }
+        }
+        (self.changed)();
+    }
+
+    pub fn dismiss(&self) {
+        let mut state = self.state.borrow_mut();
+        state.error = None;
+        if matches!(state.attempt, Attempt::Failed(..)) {
+            state.attempt = Attempt::None;
+        }
+        drop(state);
+        (self.changed)();
+    }
+}
+
+fn activation(connection: &str, device: &str, access_point: &str) -> Option<Variant> {
+    Some(Variant::tuple_from_iter([
+        path(connection)?.to_variant(),
+        path(device)?.to_variant(),
+        path(access_point)?.to_variant(),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::profile::Ip;
+    use super::*;
+    use crate::Secret;
+    use crate::bus::fake::{Fake, refused, unit};
+
+    fn setup() -> (Rc<Fake>, Rc<Control>) {
+        let fake = Rc::new(Fake::default());
+        let control = Control::new(fake.clone(), || {});
+        (fake, control)
+    }
+
+    fn password() -> Credentials {
+        Credentials::Password(Secret::new("12345678"))
+    }
+
+    fn paths(connection: &str, active: &str) -> Result<Variant, Failure> {
+        Ok(Variant::tuple_from_iter([
+            path(connection).unwrap().to_variant(),
+            path(active).unwrap().to_variant(),
+        ]))
+    }
+
+    fn connect(control: &Rc<Control>) {
+        control
+            .connect_new("home", "/d/w", "/ap/1", Security::Wpa, &password(), false)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_connection_that_comes_up() {
+        let (fake, control) = setup();
+        connect(&control);
+        assert_eq!(control.attempt(), Attempt::Connecting("home".into()));
+        fake.answer("AddAndActivateConnection", paths("/s/9", "/a/1"));
+        // Leaving the old network is not a failure.
+        control.device_state("/d/w", 110, 60);
+        control.device_state("/d/w", 30, 0);
+        control.device_state("/d/other", FAILED, 7);
+        assert_eq!(control.attempt(), Attempt::Connecting("home".into()));
+        control.device_state("/d/w", ACTIVATED, 0);
+        assert_eq!(control.attempt(), Attempt::None);
+        assert_eq!(fake.methods(), ["AddAndActivateConnection"]);
+    }
+
+    #[test]
+    fn every_way_it_fails_is_said_and_a_new_connection_removed() {
+        for (why, said) in [
+            (7, "password"),
+            (8, "password"),
+            (11, "password"),
+            (53, "out of range"),
+            (17, "no address"),
+            (36, "went away"),
+            (99, "99"),
+        ] {
+            let (fake, control) = setup();
+            connect(&control);
+            fake.answer("AddAndActivateConnection", paths("/s/9", "/a/1"));
+            control.device_state("/d/w", FAILED, why);
+            let Attempt::Failed(name, message) = control.attempt() else {
+                panic!("{why}");
+            };
+            assert_eq!(name, "home");
+            assert!(message.contains(said), "{message}");
+            assert_eq!(fake.methods(), ["AddAndActivateConnection", "Delete"]);
+        }
+    }
+
+    #[test]
+    fn a_saved_connection_stays_and_a_refusal_is_explained() {
+        let (fake, control) = setup();
+        control.activate("/s/1", "/d/w", "/");
+        control.device_state("/d/w", FAILED, 7);
+        assert_eq!(fake.methods(), ["ActivateConnection"]);
+        let (fake, control) = setup();
+        connect(&control);
+        fake.answer(
+            "AddAndActivateConnection",
+            refused("org.freedesktop.NetworkManager.PermissionDenied"),
+        );
+        assert!(matches!(control.attempt(), Attempt::Failed(_, m) if m.contains("group")));
+        // Nothing was made.
+        assert_eq!(fake.methods(), ["AddAndActivateConnection"]);
+        control.dismiss();
+        assert_eq!(control.attempt(), Attempt::None);
+    }
+
+    #[test]
+    fn giving_up_and_a_late_answer() {
+        let (fake, control) = setup();
+        connect(&control);
+        control.cancel();
+        assert_eq!(control.attempt(), Attempt::None);
+        fake.answer("AddAndActivateConnection", paths("/s/9", "/a/1"));
+        control.device_state("/d/w", FAILED, 7);
+        assert_eq!(control.attempt(), Attempt::None);
+    }
+
+    #[test]
+    fn nothing_is_sent_that_cannot_work() {
+        let (fake, control) = setup();
+        let short = Credentials::Password(Secret::new("x"));
+        assert!(
+            control
+                .connect_new("home", "/d/w", "/ap/1", Security::Wpa, &short, false)
+                .is_err()
+        );
+        assert!(
+            control
+                .connect_new("", "/d/w", "/", Security::Open, &Credentials::None, true)
+                .is_err()
+        );
+        assert!(fake.methods().is_empty());
+    }
+
+    #[test]
+    fn two_quick_changes_both_stay() {
+        let (fake, control) = setup();
+        control.follow(&["/s/1".to_owned()]);
+        let mut profile = Profile::default();
+        profile.set("connection", "id", "home");
+        let reply = Variant::tuple_from_iter([profile.to_variant()]);
+        fake.answer("GetSettings", Ok(reply.clone()));
+        control
+            .edit("/s/1", false, |p| {
+                p.set_autoconnect(false);
+                Ok(())
+            })
+            .unwrap();
+        // Something else makes it read while the change is under way.
+        control.load("/s/1");
+        fake.answer("GetSettings", Ok(reply));
+        control
+            .edit("/s/1", false, |p| {
+                p.set_metered(super::super::profile::Metered::Yes);
+                Ok(())
+            })
+            .unwrap();
+        let sent = Profile::from_variant(&fake.arguments("Update").child_value(0));
+        assert!(!sent.autoconnect());
+        fake.answer("Update", unit());
+        fake.answer("Update", refused("x.Failed"));
+        assert_eq!(control.error().as_deref(), Some("refused"));
+        // Read again once nothing is on its way.
+        assert_eq!(fake.methods().last().unwrap(), "GetSettings");
+        // A wrong value changes nothing and sends nothing.
+        let before = fake.methods().len();
+        let wrong = Ip::default();
+        assert!(
+            control
+                .edit("/s/1", false, |p| p
+                    .set_ip(super::super::profile::Family::V4, &wrong))
+                .is_err()
+        );
+        assert_eq!(fake.methods().len(), before);
+    }
+
+    #[test]
+    fn connections_that_go_are_forgotten() {
+        let (fake, control) = setup();
+        control.follow(&["/s/1".to_owned(), "/s/2".to_owned()]);
+        control.follow(&["/s/2".to_owned()]);
+        let mut profile = Profile::default();
+        profile.set("connection", "id", "x");
+        let reply = Variant::tuple_from_iter([profile.to_variant()]);
+        // The answer for the one that went is dropped.
+        fake.answer("GetSettings", Ok(reply.clone()));
+        fake.answer("GetSettings", Ok(reply));
+        assert_eq!(control.profiles().len(), 1);
+        assert!(control.edit("/s/1", false, |_| Ok(())).is_err());
+    }
+}

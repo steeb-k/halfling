@@ -14,6 +14,8 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use halfling_config::Config;
+use halfling_screen::prompt::{self, Question};
+use halfling_services::Secret;
 use halfling_services::{audio, brightness};
 use relm4::adw;
 
@@ -74,6 +76,9 @@ pub struct QuickSettings {
     battery_text: gtk::Label,
     power: Rc<PowerSection>,
     mute: gtk::ToggleButton,
+    /// Where a password or a pairing is asked, and what is being asked.
+    question: gtk::Box,
+    asked: RefCell<Option<Question>>,
     /// Why the last switch did nothing.
     message: gtk::Label,
     volume: SliderRow,
@@ -152,6 +157,9 @@ impl QuickSettings {
         let power = PowerSection::new(shell);
         header.append(&power.button);
         content.append(&header);
+        let question = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        question.set_visible(false);
+        content.append(&question);
 
         let mute = gtk::ToggleButton::new();
         mute.add_css_class("circular");
@@ -242,6 +250,8 @@ impl QuickSettings {
             battery_text,
             power,
             mute,
+            question,
+            asked: RefCell::default(),
             message,
             volume,
             brightness,
@@ -326,6 +336,26 @@ impl QuickSettings {
         self.power.close();
         self.volume.reset();
         self.brightness.reset();
+    }
+
+    /// Shows `question` above the switches, or takes it away. The same one
+    /// again is left as it is, with what has been typed.
+    pub fn ask(
+        &self,
+        question: Option<&Question>,
+        chosen: impl Fn(&'static str, Option<Secret>) + 'static,
+    ) {
+        if self.asked.borrow().as_ref() == question {
+            return;
+        }
+        self.asked.replace(question.cloned());
+        while let Some(child) = self.question.first_child() {
+            self.question.remove(&child);
+        }
+        if let Some(question) = question {
+            self.question.append(&prompt::card(question, chosen));
+        }
+        self.question.set_visible(question.is_some());
     }
 
     /// Says why a switch did nothing, until the panel is opened again.

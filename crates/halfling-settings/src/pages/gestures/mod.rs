@@ -150,6 +150,8 @@ pub struct Page {
     patched: Cell<Option<bool>>,
     /// Whether it can also ignore swipes on a locked session.
     locks: Cell<bool>,
+    /// And keeps the lock screen's while gesture settings are off.
+    lock_only: Cell<bool>,
     unpatched: adw::PreferencesGroup,
     layout: adw::PreferencesGroup,
     layouts: [gtk::ToggleButton; 2],
@@ -167,7 +169,7 @@ pub struct Page {
     test: Rc<TestArea>,
     touchpad: Rc<touchpad::Group>,
     /// What the lists were made from.
-    shown: RefCell<Option<(Option<bool>, bool, Gestures)>>,
+    shown: RefCell<Option<Shown>>,
     syncing: Cell<bool>,
     /// The swipe length, until it has stopped changing.
     waiting: Settle,
@@ -298,6 +300,7 @@ impl Page {
             written,
             patched: Cell::default(),
             locks: Cell::default(),
+            lock_only: Cell::default(),
             unpatched,
             layout,
             layouts,
@@ -425,14 +428,15 @@ impl Page {
             || {
                 Niri::from_env()
                     .features()
-                    .map(|f| (f.swipes, f.swipe_progress, f.swipe_lock))
+                    .map(|f| (f.swipes, f.swipe_progress, f.swipe_lock, f.swipe_lock_only))
                     .ok()
             },
             move |features| {
                 let Some(page) = weak.upgrade() else { return };
-                page.patched.set(features.map(|(swipes, _, _)| swipes));
-                page.locks.set(features.is_some_and(|(_, _, lock)| lock));
-                if features.is_some_and(|(_, progress, _)| progress) {
+                page.patched.set(features.map(|f| f.0));
+                page.locks.set(features.is_some_and(|f| f.2));
+                page.lock_only.set(features.is_some_and(|f| f.3));
+                if features.is_some_and(|f| f.1) {
                     page.test.watch();
                 }
                 page.fill();
@@ -449,7 +453,7 @@ impl Page {
         let patched = self.patched.get();
         let gestures = self.gestures();
         let locks = self.locks.get();
-        let now = (patched, locks, gestures.clone());
+        let now = (patched, locks, self.lock_only.get(), gestures.clone());
         if self.shown.borrow().as_ref() == Some(&now) {
             return;
         }
@@ -463,8 +467,10 @@ impl Page {
         }
 
         self.lock.set_visible(locks);
-        // The section is what holds the lock screen's swipes back.
-        self.lock.set_sensitive(gestures.enabled);
+        // Without `locked-only`, the section that holds the lock screen's
+        // swipes back goes with the gesture settings.
+        self.lock
+            .set_sensitive(gestures.enabled || self.lock_only.get());
         self.lock_distance.set_sensitive(gestures.lock_volume);
 
         self.syncing.set(true);
@@ -790,3 +796,7 @@ mod tests {
         assert_eq!(for_app("foot", &[app]).name, "foot 2");
     }
 }
+
+/// What the page was last drawn from: the patches, the lock group and whether
+/// it works with gestures off.
+type Shown = (Option<bool>, bool, bool, Gestures);

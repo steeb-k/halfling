@@ -1,0 +1,88 @@
+`locked-only` in `gestures { swipes }`: the section then only concerns the locked session, and
+unlocked swipes behave as without it.
+
+Why: swipes must be blocked behind the lock also when halfling's gesture settings are off.
+
+Used by: crates/halfling-niri/src/gestures.rs.
+
+Present at run time: "swipe-lock-only".
+
+--- a/niri-config/src/gestures.rs
++++ b/niri-config/src/gestures.rs
+@@ -138,6 +138,8 @@
+     pub locked: Option<LockedSwipe>,
+     /// Swipes do nothing at all, locked or not, `locked` included. For a login screen.
+     pub ignore_all: bool,
++    /// The section says nothing about unlocked swipes: they stay as without it.
++    pub locked_only: bool,
+ }
+ 
+ impl Default for Swipes {
+@@ -148,6 +150,7 @@
+             apps: Vec::new(),
+             locked: None,
+             ignore_all: false,
++            locked_only: false,
+         }
+     }
+ }
+@@ -164,6 +167,8 @@
+     pub locked: Option<LockedSwipe>,
+     #[knuffel(child)]
+     pub ignore_all: bool,
++    #[knuffel(child)]
++    pub locked_only: bool,
+ }
+ 
+ impl MergeWith<SwipesPart> for Swipes {
+@@ -173,6 +178,7 @@
+         }
+         self.swap_directions |= part.swap_directions;
+         self.ignore_all |= part.ignore_all;
++        self.locked_only |= part.locked_only;
+         if part.locked.is_some() {
+             self.locked.clone_from(&part.locked);
+         }
+--- a/src/input/swipe_split.rs
++++ b/src/input/swipe_split.rs
+@@ -267,7 +267,8 @@
+     }
+ 
+     pub fn split_swipe_begin(&mut self, fingers: u32) {
+-        if self.niri.config.borrow().gestures.swipes.is_some() {
++        let split = matches!(&self.niri.config.borrow().gestures.swipes, Some(s) if !s.locked_only);
++        if split {
+             self.niri.split_swipe = Some(SplitSwipe::Undecided {
+                 fingers,
+                 travel: (0., 0.),
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -50,6 +50,7 @@
+     "swipe-gestures",
+     "swipe-progress",
+     "swipe-lock",
++    "swipe-lock-only",
+ ];
+ 
+ pub struct IpcServer {
+--- a/src/tests/swipes.rs
++++ b/src/tests/swipes.rs
+@@ -385,6 +385,18 @@
+ }
+ 
+ #[test]
++fn locked_only_leaves_unlocked_swipes_as_upstream() {
++    let (mut f, id, _) = set_up("gestures { swipes { locked-only; }; }", "a");
++    f.niri_state().split_swipe_begin(4);
++    // No waiting for an axis: the overview gesture has begun.
++    assert_eq!(f.niri().split_swipe, None);
++    lock(&mut f, id);
++    assert!(f.niri_state().swipes_blocked());
++    f.niri_state().blocked_swipe_begin(4);
++    assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
++}
++
++#[test]
+ fn ignore_all_blocks_an_unlocked_session_and_a_locked_one() {
+     let config = r#"gestures { swipes { ignore-all; locked { up "up"; }; }; }"#;
+     let (mut f, id, _) = set_up(config, "a");

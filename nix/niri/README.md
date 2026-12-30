@@ -13,6 +13,7 @@ A small patch series on top of the niri release that this flake's nixpkgs pins
 | `0006-swipe-app-keys` | Per-app entries there: a sideways swipe types a key chord, is forwarded or does nothing |
 | `0007-swipe-progress` | The `GestureEventStream` IPC request: how far such a swipe has come |
 | `0008-swipe-lock` | No swipes while locked, except three fingers up or down running a command; `ignore-all` |
+| `0009-swipe-lock-only` | `locked-only`: the section then leaves unlocked swipes as upstream |
 
 Each file starts with what it adds, why, what uses it and how to detect it.
 

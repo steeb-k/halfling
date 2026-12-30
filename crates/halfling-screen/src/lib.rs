@@ -10,6 +10,7 @@ mod entry;
 mod indicator;
 pub mod picture;
 pub mod power;
+pub mod prompt;
 mod widgets;
 
 pub use confirm::Confirmation;

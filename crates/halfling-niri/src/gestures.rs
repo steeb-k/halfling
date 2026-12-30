@@ -88,12 +88,24 @@ fn section(gestures: &Gestures, apps: Vec<String>) -> String {
     block("gestures", &[block("swipes", &body)])
 }
 
+/// The section that holds the lock screen's swipes back and leaves unlocked
+/// ones as niri has them.
+const LOCKED_ONLY: &str = "gestures {\n    swipes {\n        locked-only\n    }\n}\n";
+
 /// `halfling/gestures.kdl` for a niri that has the patches, `lock` saying
-/// whether it has the one for locked swipes too. An entry that is off, or whose
-/// expression cannot be one, is left out.
-pub(crate) fn file(gestures: &Gestures, lock: bool) -> String {
+/// whether it has the one for locked swipes too, and `lock_only` whether it has
+/// the one that lets gesture settings be off without losing that. An entry that
+/// is off, or whose expression cannot be one, is left out.
+pub(crate) fn file(gestures: &Gestures, lock: bool, lock_only: bool) -> String {
     let mut text = HEADER.to_owned();
     if !gestures.enabled {
+        if lock && lock_only {
+            let mut body = vec!["locked-only".to_owned()];
+            if gestures.lock_volume {
+                body.push(locked(gestures));
+            }
+            text.push_str(&block("gestures", &[block("swipes", &body)]));
+        }
         return text;
     }
     let mut apps = vec![test_entry(gestures.distance)];
@@ -151,6 +163,12 @@ pub fn lock_understood(validate: &dyn Fn(&Path) -> Validation) -> bool {
     matches!(answer, Ok(Some(Validation::Valid)))
 }
 
+/// Whether this niri takes `locked-only`, asked of `niri validate`.
+pub fn lock_only_understood(validate: &dyn Fn(&Path) -> Validation) -> bool {
+    let answer = Scratch::new().map(|scratch| scratch.ask(LOCKED_ONLY, validate));
+    matches!(answer, Ok(Some(Validation::Valid)))
+}
+
 /// Why niri would not take this entry, asked before it is saved. Where niri has
 /// no patches to ask, only the expression is looked at.
 pub fn check(app: &GestureApp, validate: &dyn Fn(&Path) -> Validation) -> Result<(), String> {
@@ -201,6 +219,14 @@ pub fn lock_supported() -> bool {
     match Niri::from_env().features() {
         Ok(features) => features.swipe_lock,
         Err(_) => lock_understood(&validate_with_niri),
+    }
+}
+
+/// [`supported`], for the patch behind `locked-only`.
+pub fn lock_only_supported() -> bool {
+    match Niri::from_env().features() {
+        Ok(features) => features.swipe_lock_only,
+        Err(_) => lock_only_understood(&validate_with_niri),
     }
 }
 

@@ -96,6 +96,8 @@ pub struct Ui {
     window: gtk::Window,
     /// `None` when wallpapers are not wanted here.
     backdrop: Option<Backdrop>,
+    /// Over the system's accent, the chosen user's.
+    accent: gtk::CssProvider,
     clock: Clock,
     pages: gtk::Stack,
     avatar: adw::Avatar,
@@ -303,7 +305,16 @@ impl Ui {
             None => window.set_child(Some(&overlay)),
         }
 
+        let accent = gtk::CssProvider::new();
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &accent,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
         let ui = Rc::new(Self {
+            accent,
             send: Box::new(send),
             accounts,
             time_format,
@@ -581,7 +592,21 @@ impl Ui {
         backdrop.show(canvas.as_ref());
     }
 
+    /// The listed user's accent, or else the system's.
+    fn show_accent(&self, name: &str) {
+        let listed = self.accounts.iter().any(|account| account.name == name);
+        let accent = listed
+            .then(|| {
+                let path = backdrop::login_directory(name)?.join(backdrop::LOGIN_ACCENT);
+                backdrop::read_accent(&path, Some(uid_of(name)?))
+            })
+            .flatten();
+        self.accent
+            .load_from_string(&accent.map(|a| a.css()).unwrap_or_default());
+    }
+
     pub fn set_user(&self, account: &Account) {
+        self.show_accent(&account.name);
         self.show_wallpaper(&account.name);
         self.name.set_text(&account.real_name);
         self.avatar.set_text(Some(&account.real_name));

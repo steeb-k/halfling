@@ -9,6 +9,7 @@ const BUILT_IN: &str = include_str!("style.css");
 pub struct Styles {
     built_in: gtk::CssProvider,
     user: gtk::CssProvider,
+    accent: gtk::CssProvider,
     user_path: Option<PathBuf>,
 }
 
@@ -17,6 +18,7 @@ impl Styles {
         let styles = Self {
             built_in: gtk::CssProvider::new(),
             user: gtk::CssProvider::new(),
+            accent: gtk::CssProvider::new(),
             user_path,
         };
         styles.user.connect_parsing_error(|_, section, error| {
@@ -26,6 +28,11 @@ impl Styles {
             gtk::style_context_add_provider_for_display(
                 &display,
                 &styles.built_in,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &styles.accent,
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
             gtk::style_context_add_provider_for_display(
@@ -45,6 +52,10 @@ impl Styles {
             "{BUILT_IN}\nwindow.halfling-bar, window.halfling-osd, window.halfling-quick-settings, window.halfling-notifications, window.halfling-notification-center, window.halfling-launcher, window.halfling-clipboard, window.halfling-wallpapers, window.halfling-rule-pick, window.halfling-rule-windows, window.halfling-bar popover, tooltip {{ font-family: \"{font}\"; }}\n"
         );
         self.built_in.load_from_string(&css);
+    }
+
+    pub fn set_accent(&self, accent: halfling_config::Accent) {
+        self.accent.load_from_string(&accent.css());
     }
 
     pub fn reload_user(&self) {

@@ -43,9 +43,19 @@ pub enum Slot {
     Screenshot,
     Recording,
     Wallpaper,
+    /// A password or a pairing to be answered.
+    Prompt,
+    /// Something went wrong with the power button or the lid.
+    Power,
 }
 
-const SLOTS: [Slot; 3] = [Slot::Screenshot, Slot::Recording, Slot::Wallpaper];
+const SLOTS: [Slot; 5] = [
+    Slot::Screenshot,
+    Slot::Recording,
+    Slot::Wallpaper,
+    Slot::Prompt,
+    Slot::Power,
+];
 
 #[derive(Default)]
 struct Held {
@@ -55,7 +65,7 @@ struct Held {
 
 #[derive(Default)]
 pub(super) struct Own {
-    held: [Held; 3],
+    held: [Held; 5],
     /// The screenshot files halfling has asked niri for.
     niris: RefCell<Vec<PathBuf>>,
 }

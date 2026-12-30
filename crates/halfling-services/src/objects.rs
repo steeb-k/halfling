@@ -86,6 +86,18 @@ impl Objects {
         true
     }
 
+    /// One interface of an object, read on its own.
+    pub fn insert(&mut self, path: &str, interface: &str, values: &Variant) {
+        self.0
+            .entry(path.to_owned())
+            .or_default()
+            .insert(interface.to_owned(), properties(values));
+    }
+
+    pub fn remove(&mut self, path: &str) {
+        self.0.remove(path);
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }

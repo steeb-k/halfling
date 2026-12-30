@@ -11,13 +11,17 @@ pub mod audio;
 pub mod battery;
 pub mod bluetooth;
 pub mod brightness;
+mod bus;
 pub mod clipboard;
 mod dbus;
+mod export;
 pub mod network;
 pub mod notifications;
 mod objects;
 mod pending;
+pub mod power;
 pub mod power_profile;
+mod secret;
 pub mod step;
 mod store;
 pub mod wallpaper;
@@ -25,7 +29,9 @@ pub mod wallpaper;
 use std::fmt;
 use std::path::Path;
 
+pub use bus::Failure;
 pub use halfling_ipc::state::Status;
+pub use secret::Secret;
 pub use store::Subscription;
 
 /// Why an action was not carried out. Failures that only show up later (a

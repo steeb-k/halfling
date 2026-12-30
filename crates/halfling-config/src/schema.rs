@@ -8,8 +8,10 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::accent::Accent;
 use crate::gestures::Gestures;
 use crate::niri::Niri;
+use crate::power::Power;
 use crate::strftime;
 use crate::wallpaper::Wallpaper;
 
@@ -27,6 +29,7 @@ pub struct Config {
     pub session: Session,
     pub lock: Lock,
     pub idle: Idle,
+    pub power: Power,
     pub greeter: Greeter,
     pub notifications: Notifications,
     pub launcher: Launcher,
@@ -37,12 +40,42 @@ pub struct Config {
     pub niri: Niri,
 }
 
+impl Config {
+    /// `niri` with what other sections ask of the compositor: the accent on
+    /// the ring and border, and the power keys.
+    pub fn effective_niri(&self) -> Niri {
+        let mut niri = self.niri.clone();
+        let follow = niri.layout.follow_accent;
+        let accent = self.appearance.accent.hex();
+        let layout = &mut niri.layout;
+        for (color, default) in [
+            (
+                &mut layout.focus_ring.active_color,
+                crate::niri::Ring::default().active_color,
+            ),
+            (
+                &mut layout.border.active_color,
+                crate::niri::Border::default().active_color,
+            ),
+        ] {
+            // Said nothing: a color of one's own stays.
+            if follow.unwrap_or(*color == default) {
+                color.clone_from(&accent);
+            }
+        }
+        self.power.apply(&mut niri);
+        niri
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
     pub color_scheme: ColorScheme,
     #[serde(deserialize_with = "font_family")]
     pub font: String,
+    /// halfling's surfaces, and told to GTK programs.
+    pub accent: Accent,
 }
 
 impl Default for Appearance {
@@ -50,6 +83,7 @@ impl Default for Appearance {
         Self {
             color_scheme: ColorScheme::Dark,
             font: "IBM Plex Sans".into(),
+            accent: Accent::default(),
         }
     }
 }

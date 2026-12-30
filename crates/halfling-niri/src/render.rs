@@ -180,6 +180,9 @@ fn input(niri: &Niri) -> String {
     let mouse = block("mouse", &mouse(&niri.input.mouse));
 
     let mut sections = vec![keyboard, touchpad, mouse];
+    if niri.input.disable_power_key_handling {
+        sections.push("disable-power-key-handling".to_owned());
+    }
     let input = &niri.input;
     flag(
         &mut sections,

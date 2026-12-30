@@ -84,6 +84,11 @@ impl SessionLock {
         }
     }
 
+    /// The system bus, once there is one.
+    pub fn bus(&self) -> Option<gio::DBusConnection> {
+        self.bus.clone()
+    }
+
     /// Listens to logind.
     pub fn connected(&mut self, bus: gio::DBusConnection, input: &relm4::Sender<Msg>) {
         let lock = input.clone();

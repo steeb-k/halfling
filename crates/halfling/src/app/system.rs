@@ -1,0 +1,483 @@
+//! What a person is asked (a network's password, a Bluetooth pairing, what to
+//! do about the power button), and the power button, suspend key and lid where
+//! `[power]` has halfling act on them.
+
+use std::os::fd::OwnedFd;
+
+use gtk::prelude::*;
+use halfling_config::{Power as PowerConfig, PowerAction};
+use halfling_ipc::PowerKey;
+use halfling_lockinfo::logind;
+use halfling_screen::prompt::{self, Look, Question, choice};
+use halfling_services::Secret;
+use halfling_services::bluetooth::{Ask, PairingRequest};
+use halfling_services::notifications::{DEFAULT, Post, Slot};
+use halfling_services::power::{Logind, Snapshot};
+use relm4::gtk;
+
+use super::{Msg, Shell};
+use crate::session::{self, SessionAction};
+
+#[derive(Debug)]
+pub enum SystemMsg {
+    /// Requests for passwords or pairings came or went.
+    Asked,
+    /// A choice on the question in quick settings.
+    Chosen(&'static str, Option<Secret>),
+    /// An action of the question's notification.
+    Notified(String),
+    /// Batteries, the lid and the rest.
+    Power(Box<Snapshot>),
+    /// logind handed over the keys and the lid, or would not.
+    Inhibitor(String, Option<OwnedFd>),
+}
+
+/// What the question on screen is about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum About {
+    Secret(u64),
+    Pairing(PairingRequest),
+    Power,
+}
+
+#[derive(Default)]
+pub struct State {
+    /// The power button was pressed and nothing is chosen yet.
+    pub asking_power: bool,
+    pub lid_closed: Option<bool>,
+    pub logind: Logind,
+    pub on_battery: bool,
+    /// What is held, or has been asked for.
+    inhibited: String,
+    inhibitor: Option<OwnedFd>,
+    /// What the notification was last about.
+    notified: Option<About>,
+}
+
+/// What is to be done about a key or the lid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Nothing,
+    Ask,
+    Lock,
+    Session(SessionAction),
+    /// A method of logind's manager.
+    Logind(&'static str),
+}
+
+fn act(action: PowerAction) -> Act {
+    match action {
+        // It is logind's to do, and it is doing it.
+        PowerAction::System | PowerAction::Nothing => Act::Nothing,
+        PowerAction::Ask => Act::Ask,
+        PowerAction::Lock => Act::Lock,
+        PowerAction::Suspend => Act::Session(SessionAction::Suspend),
+        PowerAction::Hibernate => Act::Logind("Hibernate"),
+        PowerAction::HybridSleep => Act::Logind("HybridSleep"),
+        PowerAction::SuspendThenHibernate => Act::Logind("SuspendThenHibernate"),
+    }
+}
+
+/// What a key does. Behind the lock nobody is asked.
+pub fn key_act(config: &PowerConfig, key: PowerKey, locked: bool) -> Act {
+    let action = match key {
+        PowerKey::Power => config.button,
+        PowerKey::Suspend => config.suspend_key,
+    };
+    match act(action) {
+        Act::Ask if locked => Act::Session(SessionAction::Suspend),
+        other => other,
+    }
+}
+
+/// What logind would have done by itself, from its own settings.
+fn as_logind(setting: &str) -> Act {
+    match setting {
+        "suspend" | "sleep" => Act::Session(SessionAction::Suspend),
+        "hibernate" => Act::Logind("Hibernate"),
+        "hybrid-sleep" => Act::Logind("HybridSleep"),
+        "suspend-then-hibernate" => Act::Logind("SuspendThenHibernate"),
+        "poweroff" => Act::Session(SessionAction::PowerOff),
+        "reboot" => Act::Session(SessionAction::Restart),
+        "lock" => Act::Lock,
+        _ => Act::Nothing,
+    }
+}
+
+/// What closing the lid does, once halfling holds the lid: all three cases are
+/// then its to carry out, also those left to the system.
+pub fn lid_act(config: &PowerConfig, logind: &Logind, external: bool, on_battery: bool) -> Act {
+    let (chosen, system) = if external {
+        (config.lid_external_display, &logind.lid_docked)
+    } else if !on_battery {
+        let system = if logind.lid_on_power.is_empty() {
+            &logind.lid
+        } else {
+            &logind.lid_on_power
+        };
+        (config.lid_on_power, system)
+    } else {
+        (config.lid, &logind.lid)
+    };
+    if chosen == PowerAction::System {
+        as_logind(system)
+    } else {
+        act(chosen)
+    }
+}
+
+/// Whether a display is on besides the laptop's own.
+fn external_display() -> bool {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return false;
+    };
+    let monitors = display.monitors();
+    (0..monitors.n_items())
+        .filter_map(|at| monitors.item(at).and_downcast::<gtk::gdk::Monitor>())
+        .filter_map(|monitor| monitor.connector())
+        .any(|name| {
+            !["eDP", "LVDS", "DSI"]
+                .iter()
+                .any(|internal| name.starts_with(internal))
+        })
+}
+
+fn power_question() -> Question {
+    Question {
+        title: "Power off?".into(),
+        body: String::new(),
+        code: None,
+        input: prompt::Input::None,
+        choices: vec![
+            choice("cancel", "Cancel", Look::Plain),
+            choice("suspend", "Suspend", Look::Plain),
+            choice("restart", "Restart", Look::Plain),
+            choice("poweroff", "Power Off", Look::Destructive),
+        ],
+    }
+}
+
+impl Shell {
+    /// Becomes the secret agent and the pairing agent, and follows the lid.
+    pub(super) fn start_system(&mut self) {
+        let unlocked = self.unlocked.clone();
+        self.services
+            .network
+            .serve_secrets("dev.halfling.Shell", move || unlocked.get());
+        let unlocked = self.unlocked.clone();
+        self.services
+            .bluetooth
+            .serve_pairing(true, move || unlocked.get());
+        let input = self.input.clone();
+        let secrets = self.services.network.subscribe_secrets(move |_| {
+            let _ = input.send(Msg::System(SystemMsg::Asked));
+        });
+        let input = self.input.clone();
+        let pairing = self.services.bluetooth.subscribe_pairing(move |_| {
+            let _ = input.send(Msg::System(SystemMsg::Asked));
+        });
+        let input = self.input.clone();
+        let power = self.power.subscribe(move |snapshot| {
+            let _ = input.send(Msg::System(SystemMsg::Power(Box::new(snapshot.clone()))));
+        });
+        self.system_subscriptions = Some((secrets, pairing, power));
+    }
+
+    /// The question that is waiting, the oldest of the most pressing kind.
+    fn waiting(&self) -> Option<(About, Question)> {
+        if self.system_state.asking_power {
+            return Some((About::Power, power_question()));
+        }
+        if let Some(request) = self.services.network.secret_requests().first() {
+            return Some((About::Secret(request.id), Question::secret(request)));
+        }
+        let request = self
+            .services
+            .bluetooth
+            .pairing_requests()
+            .first()
+            .cloned()?;
+        let name = self.services.bluetooth.device_name(&request.device);
+        let question = Question::pairing(&request, &name);
+        Some((About::Pairing(request), question))
+    }
+
+    /// Puts the waiting question into quick settings, or says in a
+    /// notification that there is one.
+    pub(super) fn show_question(&mut self) {
+        let waiting = self.waiting();
+        let input = self.input.clone();
+        self.panel
+            .ask(waiting.as_ref().map(|(_, q)| q), move |id, typed| {
+                let _ = input.send(Msg::System(SystemMsg::Chosen(id, typed)));
+            });
+        let notifications = self.services.notifications.clone();
+        let Some((about, question)) = waiting else {
+            self.system_state.notified = None;
+            notifications.dismiss_own(Slot::Prompt);
+            return;
+        };
+        if self.panel.visible() {
+            self.system_state.notified = None;
+            notifications.dismiss_own(Slot::Prompt);
+            return;
+        }
+        if self.system_state.notified.as_ref() == Some(&about) {
+            return;
+        }
+        self.system_state.notified = Some(about.clone());
+        let mut body = question.body.clone();
+        if let Some(code) = &question.code {
+            body = format!("{code}\n{body}");
+        }
+        // What needs no typing can be answered on the notification.
+        let actions = match &about {
+            About::Pairing(r) if !r.ask.is_display() && !r.ask.takes_text() => {
+                let yes = if matches!(r.ask, Ask::Confirm(_)) {
+                    "Yes, pair"
+                } else {
+                    "Allow"
+                };
+                vec![(prompt::YES, yes), (prompt::NO, "Reject")]
+            }
+            About::Pairing(r) if r.ask.is_display() => vec![(DEFAULT, "Show")],
+            _ => vec![(DEFAULT, "Answer"), ("answer", "Answer…")],
+        };
+        let input = self.input.clone();
+        notifications.post(
+            Slot::Prompt,
+            Post {
+                app_name: "Settings",
+                icon: match about {
+                    About::Secret(_) => "network-wireless-symbolic",
+                    _ => "bluetooth-active-symbolic",
+                },
+                summary: question.title,
+                body,
+                actions,
+                ..Post::default()
+            },
+            move |key| {
+                let _ = input.send(Msg::System(SystemMsg::Notified(key.to_owned())));
+            },
+        );
+    }
+
+    fn chosen(&mut self, id: &'static str, typed: Option<Secret>) {
+        let Some((about, _)) = self.waiting() else {
+            return;
+        };
+        match about {
+            About::Power => {
+                self.system_state.asking_power = false;
+                let action = match id {
+                    "suspend" => Some(SessionAction::Suspend),
+                    "restart" => Some(SessionAction::Restart),
+                    "poweroff" => Some(SessionAction::PowerOff),
+                    _ => None,
+                };
+                match action {
+                    Some(action) => self.session(action),
+                    None => self.panel.hide(),
+                }
+            }
+            About::Secret(request) => {
+                let typed = typed.filter(|t| id == prompt::YES && !t.is_empty());
+                // An empty box is not an answer; declining is its own button.
+                if id == prompt::NO || typed.is_some() {
+                    self.services.network.answer_secret(request, typed);
+                }
+            }
+            About::Pairing(request) => {
+                let bluetooth = &self.services.bluetooth;
+                match prompt::pairing_answer(&request, id, typed) {
+                    Some(answer) => {
+                        if let Err(error) = bluetooth.answer_pairing(request.id, answer) {
+                            self.panel.show_message(&error.to_string());
+                        }
+                    }
+                    None => bluetooth.cancel_pairing(),
+                }
+            }
+        }
+        self.show_question();
+    }
+
+    pub(super) fn system_asked(&mut self, message: SystemMsg) {
+        match message {
+            SystemMsg::Asked => self.show_question(),
+            SystemMsg::Chosen(id, typed) => self.chosen(id, typed),
+            SystemMsg::Notified(key) => {
+                if key == prompt::YES || key == prompt::NO {
+                    let id = if key == prompt::YES {
+                        prompt::YES
+                    } else {
+                        prompt::NO
+                    };
+                    self.chosen(id, None);
+                } else {
+                    self.show_panel(false);
+                    self.show_question();
+                }
+            }
+            SystemMsg::Power(snapshot) => self.power_changed(*snapshot),
+            SystemMsg::Inhibitor(what, fd) => {
+                // The config may have changed while logind was asked.
+                if what != self.config.power.inhibits() {
+                    return;
+                }
+                if fd.is_none() {
+                    self.power_trouble(
+                        "logind would not leave the power button or lid to halfling, \
+                         and does what the system says instead.",
+                    );
+                }
+                self.system_state.inhibitor = fd;
+            }
+        }
+    }
+
+    fn power_trouble(&self, body: &str) {
+        self.services.notifications.post(
+            Slot::Power,
+            Post {
+                app_name: "Settings",
+                icon: "dialog-warning-symbolic",
+                summary: "Power settings".into(),
+                body: body.into(),
+                ..Post::default()
+            },
+            |_| {},
+        );
+    }
+
+    /// Takes over what `[power]` wants from logind, or gives it back.
+    pub(super) fn sync_inhibitor(&mut self) {
+        let what = self.config.power.inhibits();
+        if what == self.system_state.inhibited {
+            return;
+        }
+        let Some(bus) = self.session_lock.bus() else {
+            return;
+        };
+        self.system_state.inhibitor = None;
+        self.system_state.inhibited.clone_from(&what);
+        if what.is_empty() {
+            return;
+        }
+        let input = self.input.clone();
+        logind::block(
+            &bus,
+            &what.clone(),
+            "halfling",
+            "halfling acts on it, as its settings say",
+            move |fd| {
+                let _ = input.send(Msg::System(SystemMsg::Inhibitor(what, fd)));
+            },
+        );
+    }
+
+    fn carry_out(&mut self, act: Act) {
+        match act {
+            Act::Nothing => {}
+            Act::Ask => {
+                self.system_state.asking_power = true;
+                self.show_panel(false);
+                self.show_question();
+            }
+            Act::Lock => self.lock(),
+            Act::Session(action) => self.session(action),
+            Act::Logind(method) => {
+                // Locked before sleep, as with a suspend of halfling's own.
+                session::System::logind(&self.system, method);
+            }
+        }
+    }
+
+    pub(super) fn power_key(&mut self, key: PowerKey) {
+        let locked = self.session_lock.is_locked();
+        let act = key_act(&self.config.power, key, locked);
+        self.carry_out(act);
+    }
+
+    fn power_changed(&mut self, snapshot: Snapshot) {
+        self.system_state.logind = snapshot.logind;
+        self.system_state.on_battery = snapshot.on_battery;
+        let was = std::mem::replace(&mut self.system_state.lid_closed, snapshot.lid_closed);
+        // Only a closing seen: not a lid found shut at the start.
+        if was == Some(false)
+            && snapshot.lid_closed == Some(true)
+            && self.config.power.handles_lid()
+            && self.system_state.inhibitor.is_some()
+        {
+            let act = lid_act(
+                &self.config.power,
+                &self.system_state.logind,
+                external_display(),
+                self.system_state.on_battery,
+            );
+            self.carry_out(act);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_do_what_was_chosen_and_nobody_is_asked_behind_the_lock() {
+        let config = PowerConfig {
+            button: PowerAction::Ask,
+            suspend_key: PowerAction::Hibernate,
+            ..PowerConfig::default()
+        };
+        assert_eq!(key_act(&config, PowerKey::Power, false), Act::Ask);
+        assert_eq!(
+            key_act(&config, PowerKey::Power, true),
+            Act::Session(SessionAction::Suspend)
+        );
+        assert_eq!(
+            key_act(&config, PowerKey::Suspend, false),
+            Act::Logind("Hibernate")
+        );
+        let none = PowerConfig::default();
+        assert_eq!(key_act(&none, PowerKey::Power, false), Act::Nothing);
+    }
+
+    #[test]
+    fn the_lid_has_three_cases_and_what_is_left_to_logind_is_done_as_it_would() {
+        let logind = Logind {
+            lid: "suspend".into(),
+            lid_on_power: "lock".into(),
+            lid_docked: "ignore".into(),
+            ..Logind::default()
+        };
+        let mut config = PowerConfig {
+            lid: PowerAction::Hibernate,
+            ..PowerConfig::default()
+        };
+        assert_eq!(
+            lid_act(&config, &logind, false, true),
+            Act::Logind("Hibernate")
+        );
+        assert_eq!(lid_act(&config, &logind, false, false), Act::Lock);
+        assert_eq!(lid_act(&config, &logind, true, true), Act::Nothing);
+        config.lid_external_display = PowerAction::Suspend;
+        config.lid_on_power = PowerAction::Nothing;
+        assert_eq!(
+            lid_act(&config, &logind, true, false),
+            Act::Session(SessionAction::Suspend)
+        );
+        assert_eq!(lid_act(&config, &logind, false, false), Act::Nothing);
+        // logind leaves it unsaid when it is the same as on battery.
+        let logind = Logind {
+            lid: "suspend".into(),
+            ..Logind::default()
+        };
+        assert_eq!(
+            lid_act(&PowerConfig::default(), &logind, false, false),
+            Act::Session(SessionAction::Suspend)
+        );
+    }
+}
