@@ -77,6 +77,14 @@ pub enum ShotResult {
     },
 }
 
+impl ShotResult {
+    /// Whether the picker was refused because it is up already, for this
+    /// program or another. The words are those of the patch (`0004`).
+    pub fn picker_was_up(&self) -> bool {
+        matches!(self, Self::Failed { message } if message == "the screenshot UI is already open")
+    }
+}
+
 impl Screenshot {
     /// The action as niri reads it. niri's own notification is left out
     /// wherever that can be asked for.

@@ -38,15 +38,23 @@ fn outcomes(effects: &[Effect]) -> Vec<(u64, Outcome)> {
         .collect()
 }
 
-/// A machine that has asked niri for a capture.
+/// A machine that has asked an unpatched niri for a capture.
 fn asked(mode: CaptureMode, now: Instant) -> Machine {
+    asking(mode, false, now)
+}
+
+fn asking(mode: CaptureMode, answers: bool, now: Instant) -> Machine {
     let mut machine = Machine::default();
     let job = job(1, mode, 0);
     assert_eq!(
         machine.start(job.clone(), now),
         [Effect::Shoot(job.clone())]
     );
-    assert!(machine.shooting(job, target("/s/a.png"), now).is_empty());
+    assert!(
+        machine
+            .shooting(job, target("/s/a.png"), answers, now)
+            .is_empty()
+    );
     machine
 }
 
@@ -163,7 +171,7 @@ fn a_second_region_capture_takes_the_pickers_place() {
     let now = Instant::now();
     let mut machine = asked(CaptureMode::Region, now);
     let second = job(2, CaptureMode::Region, 0);
-    let done = machine.shooting(second, target("/s/b.png"), now);
+    let done = machine.shooting(second, target("/s/b.png"), false, now);
     assert_eq!(outcomes(&done), [(1, Outcome::Canceled)]);
     assert_eq!(machine.targets().count(), 2);
     // niri's picker was still the first one, and saves where that one said.
@@ -225,9 +233,7 @@ fn locking_calls_everything_off() {
 
 /// A machine waiting for a patched niri to answer for the capture 1.
 fn answering(mode: CaptureMode, now: Instant) -> Machine {
-    let mut machine = asked(mode, now);
-    machine.answered(1);
-    machine
+    asking(mode, true, now)
 }
 
 fn saved(path: &str) -> ShotResult {
@@ -262,23 +268,52 @@ fn an_answered_capture_goes_by_niris_answer_alone() {
     }
 }
 
+fn picker_was_up() -> ShotResult {
+    ShotResult::Failed {
+        message: "the screenshot UI is already open".into(),
+    }
+}
+
 #[test]
-fn a_second_region_capture_takes_over_the_standing_request() {
+fn a_second_region_capture_takes_over_a_picker_that_is_up() {
     let now = Instant::now();
     let mut machine = answering(CaptureMode::Region, now);
-    assert!(machine.picker_standing());
     let second = job(2, CaptureMode::Region, 0);
-    let effects = machine.shooting(second, target("/s/b.png"), now);
+    let effects = machine.shooting(second, target("/s/b.png"), true, now);
+    assert!(effects.is_empty(), "niri has not said whether it is up");
+    let effects = machine.result(2, &picker_was_up());
     assert_eq!(outcomes(&effects), [(1, Outcome::Canceled)]);
-    // What the shell does next does not move it to a request never made.
-    machine.answered(2);
     assert_eq!(machine.paths(1), ["/s/b.png", "/s/a.png"]);
     let done = machine.result(1, &saved("/s/a.png"));
     let [Effect::Done(job, target, Outcome::File)] = &done[..] else {
         panic!("{done:?}");
     };
     assert_eq!((job.ticket, target.path.as_str()), (2, "/s/a.png"));
-    assert!(!machine.picker_standing());
+    assert_eq!(machine.deadline(now), None);
+}
+
+#[test]
+fn a_region_capture_asked_while_the_last_is_still_written_is_its_own() {
+    let now = Instant::now();
+    let mut machine = answering(CaptureMode::Region, now);
+    machine.shooting(
+        job(2, CaptureMode::Region, 0),
+        target("/s/b.png"),
+        true,
+        now,
+    );
+    let done = machine.result(1, &saved("/s/a.png"));
+    assert_eq!(outcomes(&done), [(1, Outcome::File)]);
+    let done = machine.result(2, &saved("/s/b.png"));
+    assert_eq!(outcomes(&done), [(2, Outcome::File)]);
+}
+
+#[test]
+fn a_picker_that_someone_else_has_up_is_a_failure() {
+    let now = Instant::now();
+    let mut machine = answering(CaptureMode::Region, now);
+    let done = machine.result(1, &picker_was_up());
+    assert!(matches!(&outcomes(&done)[..], [(1, Outcome::Failed(_))]));
 }
 
 #[test]

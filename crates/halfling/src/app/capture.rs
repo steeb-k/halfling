@@ -378,19 +378,15 @@ impl Shell {
                 .copy
                 .unwrap_or(self.config.capture.copy_to_clipboard);
         job.take.copy = Some(copy);
-        let machine = &mut self.capture.machine;
-        let standing = job.take.mode == CaptureMode::Region && machine.picker_standing();
-        let effects = machine.shooting(job.clone(), target.clone(), Instant::now());
-        if features.result {
-            machine.answered(job.ticket);
-        }
+        let effects = self.capture.machine.shooting(
+            job.clone(),
+            target.clone(),
+            features.result,
+            Instant::now(),
+        );
         // Before niri is asked: it sends its notification before its event.
         self.capture_effects(effects);
         self.capture_expect();
-        // The picker is up and its request will be answered.
-        if standing {
-            return;
-        }
 
         let (niri, input) = (self.niri.clone(), self.input.clone());
         let elsewhere = job.output.clone().filter(|output| {
@@ -476,8 +472,9 @@ impl Shell {
             .parent()
             .is_some_and(|dir| files::writable(dir).is_ok());
         // Ctrl+C in the picker copies without saving. A failed write reads the
-        // same, unless the disk shows it.
-        if job.take.mode != CaptureMode::Region || partial || !writable {
+        // same, unless the disk shows it or niri tells them apart.
+        let failed = !self.niri_features.result && (partial || !writable);
+        if job.take.mode != CaptureMode::Region || failed {
             let why = if job.take.copy == Some(false) {
                 "the picture could not be saved"
             } else {

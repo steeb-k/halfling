@@ -167,49 +167,50 @@ impl Machine {
         effects
     }
 
-    /// niri is about to be asked. A region capture takes the place of one
-    /// still waiting.
-    pub fn shooting(&mut self, mut job: Job, target: Target, now: Instant) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        let mut also = Vec::new();
-        let mut asked = None;
-        if job.take.mode == CaptureMode::Region
-            && let Some(at) = self.waiting.iter().position(Waiting::region)
-        {
-            let old = self.waiting.remove(at);
-            also = old.also;
-            also.push(old.target.clone());
-            // The answer to come is the old request's, and the picker that
-            // is up does what that one asked.
-            if old.asked.is_some() {
-                asked = old.asked;
-                job.take.copy = old.job.take.copy;
-            }
-            effects.push(Effect::Done(old.job, old.target, Outcome::Canceled));
-        }
+    /// niri is about to be asked, which `answers` tells whether it answers with
+    /// what comes of it. Without that, a region capture takes the place of one
+    /// still waiting; with it, niri says whether its picker was up already.
+    pub fn shooting(
+        &mut self,
+        job: Job,
+        target: Target,
+        answers: bool,
+        now: Instant,
+    ) -> Vec<Effect> {
+        let earlier = if answers || job.take.mode != CaptureMode::Region {
+            None
+        } else {
+            self.waiting.iter().position(Waiting::region)
+        };
         self.waiting.push(Waiting {
+            asked: answers.then_some(job.ticket),
             job,
             target,
             since: now,
             gone: None,
             unsaved: None,
-            also,
-            asked,
+            also: Vec::new(),
         });
-        effects
+        earlier
+            .map(|at| self.take_over(at, self.waiting.len() - 1))
+            .into_iter()
+            .collect()
     }
 
-    /// Whether a region capture waits for niri's answer: its picker is up, and
-    /// a second request would only be refused.
-    pub fn picker_standing(&self) -> bool {
-        self.waiting.iter().any(|w| w.region() && w.asked.is_some())
-    }
-
-    /// niri is asked for the capture `ticket` in a way that it answers.
-    pub fn answered(&mut self, ticket: u64) {
-        if let Some(waiting) = self.waiting.iter_mut().find(|w| w.job.ticket == ticket) {
-            waiting.asked.get_or_insert(ticket);
+    /// Puts the region capture at `new` in the place of the earlier one at
+    /// `at`, whose picker is the one that is up.
+    fn take_over(&mut self, at: usize, new: usize) -> Effect {
+        let old = self.waiting.remove(at);
+        let new = &mut self.waiting[new - 1];
+        new.also = old.also;
+        new.also.push(old.target.clone());
+        // The answer to come is the old request's, and the picker does what
+        // that one asked.
+        if old.asked.is_some() {
+            new.asked = old.asked;
+            new.job.take.copy = old.job.take.copy;
         }
+        Effect::Done(old.job, old.target, Outcome::Canceled)
     }
 
     fn asked_as(&self, ticket: u64) -> Option<usize> {
@@ -234,6 +235,11 @@ impl Machine {
         let Some(at) = self.asked_as(ticket) else {
             return Vec::new();
         };
+        if result.picker_was_up()
+            && let Some(standing) = self.waiting[..at].iter().rposition(Waiting::region)
+        {
+            return vec![self.take_over(standing, at)];
+        }
         let outcome = match result {
             ShotResult::Saved { path } => {
                 let waiting = &mut self.waiting[at];
