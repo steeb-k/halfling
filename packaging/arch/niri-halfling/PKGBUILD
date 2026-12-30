@@ -1,0 +1,94 @@
+# niri with halfling's patches (nix/niri/patches), in place of the distribution's
+# niri. Optional: halfling works on niri without them.
+#
+# The patches are written for niri 26.04. Where the distribution has a newer
+# niri, installing this goes back to the older release.
+#
+# Maintainer: Your Name <you@example.com>
+
+pkgname=niri-halfling
+pkgver=26.04
+pkgrel=1
+# Where the patches come from. To take another commit: HALFLING_COMMIT=<hash>
+_commit=${HALFLING_COMMIT:-8c45fc3ba45085eaacedef68c4284e1b33b5b7a7}
+# niri 26.04 does not build with libdisplay-info 0.4, so 0.3 is built here and
+# linked into it.
+_display_info=0.3.0
+pkgdesc="A scrollable-tiling Wayland compositor, with halfling's patches"
+arch=('x86_64')
+url='https://github.com/niri-wm/niri'
+license=('GPL-3.0-or-later')
+depends=(
+  cairo gcc-libs glib2 glibc hicolor-icon-theme libinput libpipewire libxkbcommon
+  mesa pango pixman seatd systemd-libs xdg-desktop-portal-gtk
+)
+makedepends=(clang git hwdata meson pkgconf python rust)
+optdepends=(
+  'bash: for the niri-session script'
+  'xdg-desktop-portal-gnome: screencasting'
+  'xwayland-satellite: X11 programs'
+)
+provides=("niri=$pkgver" 'wayland-compositor')
+conflicts=('niri')
+options=('!lto')
+source=(
+  "niri::git+$url.git#tag=v$pkgver"
+  "halfling::git+https://github.com/steeb-k/halfling.git#commit=$_commit"
+  "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/releases/$_display_info/downloads/libdisplay-info-$_display_info.tar.xz"
+)
+# The first two are pinned by tag and commit.
+sha256sums=('SKIP' 'SKIP'
+  '6ae77cd937f9cf7d1321d35c116062c4911e8447010a6a713ac4286f7a9d5987')
+
+prepare() {
+  cd niri
+  local patch
+  for patch in "$srcdir"/halfling/nix/niri/patches/*.patch; do
+    patch -p1 --fuzz=0 -i "$patch"
+  done
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  meson setup --wipe display-info-build "libdisplay-info-$_display_info" \
+    --prefix="$srcdir/display-info" --libdir=lib \
+    --default-library=static --buildtype=release 2>/dev/null ||
+    meson setup display-info-build "libdisplay-info-$_display_info" \
+      --prefix="$srcdir/display-info" --libdir=lib \
+      --default-library=static --buildtype=release
+  meson compile -C display-info-build
+  meson install -C display-info-build
+
+  cd niri
+  export PKG_CONFIG_PATH="$srcdir/display-info/lib/pkgconfig"
+  export CARGO_TARGET_DIR=target
+  export NIRI_BUILD_COMMIT=halfling
+  cargo build --frozen --release --features default
+  local shell
+  for shell in bash fish zsh; do
+    target/release/niri completions "$shell" >"$shell-completions"
+  done
+}
+
+check() {
+  cd niri
+  export PKG_CONFIG_PATH="$srcdir/display-info/lib/pkgconfig"
+  export CARGO_TARGET_DIR=target
+  XDG_RUNTIME_DIR="$(mktemp -d)" RAYON_NUM_THREADS=1 \
+    cargo test --frozen --release --all --exclude niri-visual-tests -- --skip=::egl
+}
+
+package() {
+  cd niri
+  install -Dm755 target/release/niri "$pkgdir/usr/bin/niri"
+  install -Dm755 resources/niri-session "$pkgdir/usr/bin/niri-session"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" \
+    resources/niri.service resources/niri-shutdown.target
+  install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" resources/niri.desktop
+  install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" resources/niri-portals.conf
+  install -Dm644 -t "$pkgdir/usr/share/doc/niri" resources/default-config.kdl README.md
+  install -Dm644 bash-completions "$pkgdir/usr/share/bash-completion/completions/niri"
+  install -Dm644 fish-completions "$pkgdir/usr/share/fish/vendor_completions.d/niri.fish"
+  install -Dm644 zsh-completions "$pkgdir/usr/share/zsh/site-functions/_niri"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+}

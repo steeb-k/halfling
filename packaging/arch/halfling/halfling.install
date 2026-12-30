@@ -1,0 +1,23 @@
+post_install() {
+    cat <<'MSG'
+halfling is installed. Nothing about your system was switched over.
+
+  * Choose the "halfling" session at your login screen. The shell, the lock
+    daemon and the polkit agent start in that session only.
+  * halfling does not replace a niri config you wrote yourself. In an account
+    that has one, niri starts with it; see /usr/share/doc/halfling/README.md.
+  * These have to be running, and are yours to enable:
+    NetworkManager, upower, power-profiles-daemon, PipeWire with
+    pipewire-pulse, and bluetooth if you have an adapter.
+  * Fingerprint: install fprintd and enroll a finger (fprintd-enroll).
+  * halfling's login screen is NOT set up. It replaces greetd's configuration
+    and PAM file by hand; read /usr/share/doc/halfling/README.md first.
+MSG
+}
+
+pre_remove() {
+    cat <<'MSG'
+If you pointed greetd at halfling's login screen, put your own
+/etc/greetd/config.toml and /etc/pam.d/greetd back before rebooting.
+MSG
+}

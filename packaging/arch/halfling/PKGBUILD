@@ -1,0 +1,145 @@
+# halfling for Arch Linux and distributions based on it.
+#
+# Maintainer: Your Name <you@example.com>
+
+pkgname=halfling
+pkgver=0.1.0
+pkgrel=1
+# The source is pinned. To build another commit: HALFLING_COMMIT=<hash> makepkg
+_commit=${HALFLING_COMMIT:-8c45fc3ba45085eaacedef68c4284e1b33b5b7a7}
+pkgdesc='A desktop shell for the niri compositor'
+arch=('x86_64')
+url='https://github.com/steeb-k/halfling'
+license=('GPL-3.0-or-later')
+depends=(
+  # Linked
+  cairo gcc-libs gdk-pixbuf2 glib2 glibc graphene gtk4 gtk4-layer-shell
+  libadwaita pam pango vte4
+  # Loaded or read at run time
+  adwaita-icon-theme dconf gsettings-desktop-schemas librsvg ttf-ibm-plex
+  webp-pixbuf-loader xkeyboard-config
+  # Programs and services that features of halfling use
+  bash coreutils ffmpeg greetd greetd-agreety kitty nautilus networkmanager
+  niri pipewire-pulse polkit polkit-gnome power-profiles-daemon sed shadow
+  systemd upower wf-recorder xdg-utils
+)
+makedepends=(git pkgconf rust)
+optdepends=(
+  'bluez: Bluetooth status, settings and pairing'
+  'fprintd: fingerprint unlock and login'
+  'gaze-bin: face unlock and login (AUR)'
+  'intel-media-driver: hardware video encoding on Intel graphics'
+  'mesa: hardware video encoding on AMD graphics'
+  'xwayland-satellite: X11 programs under niri'
+  'at-spi2-core: screen reader support'
+  'util-linux: a line in the journal when the session starts'
+)
+# Rust does not link with the C objects that the distribution's LTO flags make.
+options=('!lto')
+install=halfling.install
+backup=(
+  etc/pam.d/halfling-lock
+  etc/pam.d/halfling-lock-fingerprint
+  etc/pam.d/halfling-lock-face
+  etc/pam.d/halfling-greeter-fingerprint
+  etc/pam.d/halfling-greeter-face
+)
+source=(
+  "halfling::git+$url.git#commit=$_commit"
+  'session-only.conf'
+  'halfling-polkit-agent.service'
+)
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+
+prepare() {
+  cd halfling
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd halfling
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd halfling
+  export CARGO_TARGET_DIR=target
+  # The tests make their own files; they are given nothing of the builder's.
+  local scratch="$srcdir/check"
+  rm -rf "$scratch"
+  install -dm700 "$scratch/home" "$scratch/run"
+  env -u NIRI_SOCKET -u WAYLAND_DISPLAY -u DISPLAY \
+    CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+    RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+    HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/run" \
+    XDG_CONFIG_HOME="$scratch/home/.config" XDG_STATE_HOME="$scratch/home/.local/state" \
+    XDG_DATA_HOME="$scratch/home/.local/share" XDG_CACHE_HOME="$scratch/home/.cache" \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
+    DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent \
+    PULSE_SERVER=/nonexistent \
+    cargo test --frozen --workspace
+}
+
+_fill() {
+  sed -i \
+    -e 's|@bindir@|/usr/bin|g' \
+    -e 's|@datadir@|/usr/share|g' \
+    -e 's|@libexecdir@|/usr/lib/halfling|g' \
+    -e 's|@niri@|niri|g' \
+    -e 's|@agreety@|/usr/bin/agreety|g' \
+    "$@"
+}
+
+package() {
+  cd halfling
+
+  local program
+  for program in halfling halflingctl halfling-greeter halfling-greeter-auth \
+    halfling-lock halfling-lockd halfling-settings halfling-terminal; do
+    install -Dm755 "target/release/$program" "$pkgdir/usr/bin/$program"
+  done
+
+  install -Dm755 -t "$pkgdir/usr/bin" data/halfling-session data/halfling-greeter-session
+  install -Dm755 -t "$pkgdir/usr/lib/halfling" data/halfling-greeter-recover
+  _fill "$pkgdir/usr/bin/halfling-session" "$pkgdir/usr/bin/halfling-greeter-session"
+  install -Dm644 -t "$pkgdir/usr/share/halfling" crates/halfling-greeter/src/greeter.kdl
+
+  # Login session
+  install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" data/halfling.desktop
+  _fill "$pkgdir/usr/share/wayland-sessions/halfling.desktop"
+
+  # User units. The wants and the drop-ins start them in halfling's session only.
+  local units="$pkgdir/usr/lib/systemd/user"
+  install -Dm644 -t "$units" data/halfling.service data/halfling-lockd.service \
+    data/halfling-terminal.service "$srcdir/halfling-polkit-agent.service"
+  _fill "$units"/*.service
+  local unit
+  for unit in halfling halfling-lockd halfling-polkit-agent; do
+    install -Dm644 "$srcdir/session-only.conf" "$units/$unit.service.d/10-session-only.conf"
+  done
+  install -dm755 "$units/graphical-session.target.wants"
+  for unit in halfling halfling-polkit-agent; do
+    ln -s "../$unit.service" "$units/graphical-session.target.wants/$unit.service"
+  done
+
+  # For the login screen; installed, not enabled.
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" \
+    data/halfling-greeter-recover.path data/halfling-greeter-recover.service
+  _fill "$pkgdir/usr/lib/systemd/system/halfling-greeter-recover.service"
+
+  # PAM. greetd's own file is left alone: an example goes to the documentation.
+  install -Dm644 -t "$pkgdir/etc/pam.d" \
+    data/pam/halfling-lock data/pam/halfling-lock-fingerprint data/pam/halfling-lock-face \
+    data/pam/halfling-greeter-fingerprint data/pam/halfling-greeter-face
+
+  # Wallpaper, launcher entry
+  install -Dm644 -t "$pkgdir/usr/share/backgrounds/halfling" data/wallpapers/*.svg
+  install -Dm644 -t "$pkgdir/usr/share/gnome-background-properties" data/wallpapers/halfling.xml
+  install -Dm644 -t "$pkgdir/usr/share/applications" data/dev.halfling.Settings.desktop
+  _fill "$pkgdir/usr/share/gnome-background-properties/halfling.xml" \
+    "$pkgdir/usr/share/applications/dev.halfling.Settings.desktop"
+
+  install -Dm644 -t "$pkgdir/usr/share/doc/halfling" data/pam/greetd.example packaging/README.md
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+}

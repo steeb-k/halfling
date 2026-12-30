@@ -1,0 +1,14 @@
+# Asks for the password that some actions need.
+[Unit]
+Description=Polkit authentication agent for halfling's session
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=NIRI_SOCKET
+
+[Service]
+ExecStart=/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
