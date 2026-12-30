@@ -58,7 +58,6 @@ pub struct Window {
     content: adw::NavigationPage,
     stack: gtk::Stack,
     toasts: adw::ToastOverlay,
-    reset: gtk::Button,
     shell_banner: adw::Banner,
     config_banner: adw::Banner,
     /// Built when first looked at, in the order of `SettingsPage::ALL`.
@@ -300,7 +299,6 @@ impl SimpleComponent for Window {
             content,
             stack,
             toasts,
-            reset,
             shell_banner,
             config_banner,
             views: SettingsPage::ALL.iter().map(|_| None).collect(),
