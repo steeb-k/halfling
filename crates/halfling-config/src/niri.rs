@@ -22,6 +22,8 @@ pub struct Niri {
     pub window: Window,
     pub cursor: Cursor,
     pub misc: Misc,
+    pub animations: Animations,
+    pub overview: Overview,
     /// By connector name (`eDP-1`) or `"Make Model Serial"`.
     #[serde(deserialize_with = "outputs")]
     pub outputs: BTreeMap<String, Output>,
@@ -41,6 +43,8 @@ impl Default for Niri {
             window: Window::default(),
             cursor: Cursor::default(),
             misc: Misc::default(),
+            animations: Animations::default(),
+            overview: Overview::default(),
             outputs: BTreeMap::new(),
             binds: default_binds(),
             window_rules: Vec::new(),
@@ -54,6 +58,12 @@ pub struct Input {
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
     pub mouse: Mouse,
+    /// The window under the pointer takes the focus.
+    pub focus_follows_mouse: bool,
+    /// The pointer goes to the window that takes the focus.
+    pub warp_mouse_to_focus: bool,
+    /// Going to the workspace already shown goes back to the one before.
+    pub workspace_auto_back_and_forth: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +77,26 @@ pub struct Keyboard {
     #[serde(deserialize_with = "text")]
     pub options: String,
     pub numlock: bool,
+    /// XKB keyboard model. Empty is niri's.
+    #[serde(deserialize_with = "text")]
+    pub model: String,
+    /// Milliseconds a key is held before it repeats.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "delay")]
+    pub repeat_delay: Option<u32>,
+    /// Repeats a second; 0 is none.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "rate")]
+    pub repeat_rate: Option<u32>,
+    /// Which windows a layout switch applies to.
+    pub track_layout: TrackLayout,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrackLayout {
+    #[default]
+    Default,
+    Global,
+    Window,
 }
 
 impl Default for Keyboard {
@@ -76,6 +106,10 @@ impl Default for Keyboard {
             variant: String::new(),
             options: String::new(),
             numlock: true,
+            model: String::new(),
+            repeat_delay: None,
+            repeat_rate: None,
+            track_layout: TrackLayout::Default,
         }
     }
 }
@@ -220,6 +254,48 @@ fn number_in<'de, D: Deserializer<'de>>(
     }
 }
 
+fn zoom<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    number_in(deserializer, "zoom", 0.05..=0.75)
+}
+
+fn slowdown<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    number_in(deserializer, "slowdown", 0.05..=20.0)
+}
+
+fn softness<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    number_in(deserializer, "softness", 0.0..=1024.0)
+}
+
+fn spread<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    number_in(deserializer, "spread", -1024.0..=1024.0)
+}
+
+fn offset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    number_in(deserializer, "offset", -1024.0..=1024.0)
+}
+
+fn strut<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+    let value = i32::deserialize(deserializer)?;
+    if !(-65535..=65535).contains(&value) {
+        return Err(D::Error::custom(format!(
+            "strut {value} is out of range (-65535 to 65535)"
+        )));
+    }
+    Ok(value)
+}
+
+fn delay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    in_range(deserializer, "repeat_delay", 100..=5000).map(Some)
+}
+
+fn rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    in_range(deserializer, "repeat_rate", 0..=200).map(Some)
+}
+
+fn hide_after<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    in_range(deserializer, "hide_after_inactive_ms", 100..=3_600_000).map(Some)
+}
+
 fn speed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
     number_in(deserializer, "accel_speed", -1.0..=1.0)
 }
@@ -237,10 +313,20 @@ pub enum ClickMethod {
     Clickfinger,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mouse {
     pub natural_scroll: bool,
+    /// -1 (slowest) to 1.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "speed")]
+    pub accel_speed: Option<f64>,
+    pub accel_profile: AccelProfile,
+    pub left_handed: bool,
+    /// Both buttons at once are the middle one.
+    pub middle_emulation: bool,
+    /// Multiplies the distance scrolled.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "factor")]
+    pub scroll_factor: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -255,6 +341,84 @@ pub struct Layout {
     pub background_color: String,
     pub focus_ring: Ring,
     pub border: Border,
+    pub shadow: Shadow,
+    /// Empty is niri's own list.
+    pub preset_window_heights: Vec<PresetWidth>,
+    pub always_center_single_column: bool,
+    pub empty_workspace_above_first: bool,
+    pub default_column_display: ColumnDisplay,
+    pub struts: Struts,
+}
+
+/// How a new column shows its windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColumnDisplay {
+    #[default]
+    Default,
+    Normal,
+    Tabbed,
+}
+
+/// Space kept free at the screen's edges, in logical pixels. Negative takes
+/// gaps away there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Struts {
+    #[serde(deserialize_with = "strut")]
+    pub left: i32,
+    #[serde(deserialize_with = "strut")]
+    pub right: i32,
+    #[serde(deserialize_with = "strut")]
+    pub top: i32,
+    #[serde(deserialize_with = "strut")]
+    pub bottom: i32,
+}
+
+/// niri's window shadows. What is not said is niri's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shadow {
+    pub enabled: Toggle,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "softness")]
+    pub softness: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "spread")]
+    pub spread: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "offset")]
+    pub offset_x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "offset")]
+    pub offset_y: Option<f64>,
+    /// Empty is niri's.
+    #[serde(deserialize_with = "text")]
+    pub color: String,
+    pub draw_behind_window: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Animations {
+    /// `false` turns every animation off.
+    pub enabled: bool,
+    /// Above 1 is slower, below faster.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "slowdown")]
+    pub slowdown: Option<f64>,
+}
+
+impl Default for Animations {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            slowdown: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overview {
+    /// How large workspaces are in the overview.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "zoom")]
+    pub zoom: Option<f64>,
 }
 
 impl Default for Layout {
@@ -275,6 +439,12 @@ impl Default for Layout {
                 urgent_color: URGENT_COLOR.into(),
             },
             border: Border::default(),
+            shadow: Shadow::default(),
+            preset_window_heights: Vec::new(),
+            always_center_single_column: false,
+            empty_workspace_above_first: false,
+            default_column_display: ColumnDisplay::Default,
+            struts: Struts::default(),
         }
     }
 }
@@ -440,6 +610,9 @@ pub struct Cursor {
     pub theme: String,
     #[serde(deserialize_with = "cursor_size")]
     pub size: u32,
+    pub hide_when_typing: bool,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "hide_after")]
+    pub hide_after_inactive_ms: Option<u32>,
 }
 
 impl Default for Cursor {
@@ -447,14 +620,27 @@ impl Default for Cursor {
         Self {
             theme: "Adwaita".into(),
             size: 24,
+            hide_when_typing: false,
+            hide_after_inactive_ms: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Misc {
     pub hotkey_overlay_at_startup: bool,
+    /// The top left corner opens niri's overview.
+    pub hot_corners: bool,
+}
+
+impl Default for Misc {
+    fn default() -> Self {
+        Self {
+            hotkey_overlay_at_startup: false,
+            hot_corners: true,
+        }
+    }
 }
 
 /// One monitor. What is absent is left to niri.

@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use halfling_config::niri::{
-    AccelProfile, Arg, Bind, CenterFocusedColumn, ClickMethod, DefaultWidth, Niri, PresetWidth,
-    ScrollMethod, TapButtonMap, Toggle, Touchpad, Vrr,
+    AccelProfile, Arg, Bind, CenterFocusedColumn, ClickMethod, ColumnDisplay, DefaultWidth, Mouse,
+    Niri, PresetWidth, ScrollMethod, Shadow, Struts, TapButtonMap, Toggle, Touchpad, TrackLayout,
+    Vrr,
 };
 
 use crate::{gestures, rules};
@@ -150,6 +151,7 @@ fn input(niri: &Niri) -> String {
         ("layout", &keyboard.layout),
         ("variant", &keyboard.variant),
         ("options", &keyboard.options),
+        ("model", &keyboard.model),
     ]
     .into_iter()
     .filter(|(_, value)| !value.is_empty())
@@ -159,16 +161,53 @@ fn input(niri: &Niri) -> String {
     if !xkb.is_empty() {
         body.push(block("xkb", &xkb));
     }
+    if let Some(delay) = keyboard.repeat_delay {
+        body.push(format!("repeat-delay {delay}"));
+    }
+    if let Some(rate) = keyboard.repeat_rate {
+        body.push(format!("repeat-rate {rate}"));
+    }
+    match keyboard.track_layout {
+        TrackLayout::Default => {}
+        TrackLayout::Global => body.push("track-layout \"global\"".into()),
+        TrackLayout::Window => body.push("track-layout \"window\"".into()),
+    }
     flag(&mut body, keyboard.numlock, "numlock");
     let keyboard = block("keyboard", &body);
 
     let touchpad = block("touchpad", &touchpad(&niri.input.touchpad));
 
-    let mut body = Vec::new();
-    flag(&mut body, niri.input.mouse.natural_scroll, "natural-scroll");
-    let mouse = block("mouse", &body);
+    let mouse = block("mouse", &mouse(&niri.input.mouse));
 
-    format!("{HEADER}{}", block("input", &[keyboard, touchpad, mouse]))
+    let mut sections = vec![keyboard, touchpad, mouse];
+    let input = &niri.input;
+    flag(&mut sections, input.focus_follows_mouse, "focus-follows-mouse");
+    flag(&mut sections, input.warp_mouse_to_focus, "warp-mouse-to-focus");
+    flag(
+        &mut sections,
+        input.workspace_auto_back_and_forth,
+        "workspace-auto-back-and-forth",
+    );
+    format!("{HEADER}{}", block("input", &sections))
+}
+
+fn mouse(mouse: &Mouse) -> Vec<String> {
+    let mut body = Vec::new();
+    flag(&mut body, mouse.natural_scroll, "natural-scroll");
+    if let Some(speed) = mouse.accel_speed {
+        body.push(format!("accel-speed {speed:?}"));
+    }
+    match mouse.accel_profile {
+        AccelProfile::Default => {}
+        AccelProfile::Adaptive => body.push("accel-profile \"adaptive\"".into()),
+        AccelProfile::Flat => body.push("accel-profile \"flat\"".into()),
+    }
+    flag(&mut body, mouse.left_handed, "left-handed");
+    flag(&mut body, mouse.middle_emulation, "middle-emulation");
+    if let Some(factor) = mouse.scroll_factor {
+        body.push(format!("scroll-factor {factor:?}"));
+    }
+    body
 }
 
 /// What is left unsaid stays niri's own.
@@ -288,7 +327,54 @@ fn layout(niri: &Niri) -> String {
         [&b.active_color, &b.inactive_color, &b.urgent_color],
     ));
 
+    if layout.always_center_single_column {
+        body.push("always-center-single-column".into());
+    }
+    if layout.empty_workspace_above_first {
+        body.push("empty-workspace-above-first".into());
+    }
+    match layout.default_column_display {
+        ColumnDisplay::Default => {}
+        ColumnDisplay::Normal => body.push("default-column-display \"normal\"".into()),
+        ColumnDisplay::Tabbed => body.push("default-column-display \"tabbed\"".into()),
+    }
+    if !layout.preset_window_heights.is_empty() {
+        let heights: Vec<_> = layout
+            .preset_window_heights
+            .iter()
+            .copied()
+            .map(width)
+            .collect();
+        body.push(block("preset-window-heights", &heights));
+    }
+    if layout.struts != Struts::default() {
+        let s = layout.struts;
+        body.push(block(
+            "struts",
+            &[
+                format!("left {}", s.left),
+                format!("right {}", s.right),
+                format!("top {}", s.top),
+                format!("bottom {}", s.bottom),
+            ],
+        ));
+    }
+    if layout.shadow != Shadow::default() {
+        body.push(block("shadow", &shadow(&layout.shadow)));
+    }
+
     let mut text = format!("{HEADER}{}", block("layout", &body));
+    if let Some(zoom) = niri.overview.zoom {
+        text.push_str(&block("overview", &[format!("zoom {zoom:?}")]));
+    }
+    let mut animations = Vec::new();
+    flag(&mut animations, !niri.animations.enabled, "off");
+    if let Some(slowdown) = niri.animations.slowdown {
+        animations.push(format!("slowdown {slowdown:?}"));
+    }
+    if !animations.is_empty() {
+        text.push_str(&block("animations", &animations));
+    }
     let radius = niri.window.corner_radius;
     if radius > 0 {
         let rule = [
@@ -299,6 +385,34 @@ fn layout(niri: &Niri) -> String {
         text.push_str(&block("window-rule", &rule));
     }
     text
+}
+
+fn shadow(shadow: &Shadow) -> Vec<String> {
+    let mut body = Vec::new();
+    match shadow.enabled {
+        Toggle::Default => {}
+        Toggle::On => body.push("on".into()),
+        Toggle::Off => body.push("off".into()),
+    }
+    if let Some(softness) = shadow.softness {
+        body.push(format!("softness {softness:?}"));
+    }
+    if let Some(spread) = shadow.spread {
+        body.push(format!("spread {spread:?}"));
+    }
+    // niri takes the offset whole: the half not said is its default.
+    if shadow.offset_x.is_some() || shadow.offset_y.is_some() {
+        body.push(format!(
+            "offset x={:?} y={:?}",
+            shadow.offset_x.unwrap_or(0.0),
+            shadow.offset_y.unwrap_or(5.0)
+        ));
+    }
+    if !shadow.color.is_empty() {
+        body.push(format!("color {}", quote(&shadow.color)));
+    }
+    flag(&mut body, shadow.draw_behind_window, "draw-behind-window true");
+    body
 }
 
 fn bind(key: &str, bind: &Bind) -> Result<String, RenderError> {
@@ -345,13 +459,18 @@ fn binds(niri: &Niri) -> Result<String, RenderError> {
 
 fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
     let mut text = HEADER.to_owned();
-    text.push_str(&block(
-        "cursor",
-        &[
-            format!("xcursor-theme {}", quote(&niri.cursor.theme)),
-            format!("xcursor-size {}", niri.cursor.size),
-        ],
-    ));
+    let mut cursor = vec![
+        format!("xcursor-theme {}", quote(&niri.cursor.theme)),
+        format!("xcursor-size {}", niri.cursor.size),
+    ];
+    flag(&mut cursor, niri.cursor.hide_when_typing, "hide-when-typing");
+    if let Some(ms) = niri.cursor.hide_after_inactive_ms {
+        cursor.push(format!("hide-after-inactive-ms {ms}"));
+    }
+    text.push_str(&block("cursor", &cursor));
+    if !niri.misc.hot_corners {
+        text.push_str(&block("gestures", &[block("hot-corners", &["off".into()])]));
+    }
     if !niri.misc.hotkey_overlay_at_startup {
         text.push_str(&block("hotkey-overlay", &["skip-at-startup".into()]));
     }
@@ -582,6 +701,44 @@ pub(crate) mod tests {
         niri.input.keyboard.options = "caps:menu".into();
         niri.input.touchpad.click_method = ClickMethod::ButtonAreas;
         niri.input.mouse.natural_scroll = true;
+        niri.input.mouse.accel_speed = Some(0.5);
+        niri.input.mouse.accel_profile = AccelProfile::Flat;
+        niri.input.mouse.left_handed = true;
+        niri.input.mouse.middle_emulation = true;
+        niri.input.mouse.scroll_factor = Some(2.0);
+        niri.input.keyboard.model = "pc105".into();
+        niri.input.keyboard.repeat_delay = Some(300);
+        niri.input.keyboard.repeat_rate = Some(40);
+        niri.input.keyboard.track_layout = TrackLayout::Window;
+        niri.input.focus_follows_mouse = true;
+        niri.input.warp_mouse_to_focus = true;
+        niri.input.workspace_auto_back_and_forth = true;
+        niri.layout.shadow = Shadow {
+            enabled: Toggle::On,
+            softness: Some(20.0),
+            spread: Some(-2.0),
+            offset_x: Some(1.0),
+            offset_y: None,
+            color: "#0007".into(),
+            draw_behind_window: true,
+        };
+        niri.layout.preset_window_heights =
+            vec![PresetWidth::Proportion(0.25), PresetWidth::Fixed(300)];
+        niri.layout.always_center_single_column = true;
+        niri.layout.empty_workspace_above_first = true;
+        niri.layout.default_column_display = ColumnDisplay::Tabbed;
+        niri.layout.struts = Struts {
+            left: 10,
+            right: -4,
+            top: 0,
+            bottom: 2,
+        };
+        niri.animations.enabled = false;
+        niri.animations.slowdown = Some(2.0);
+        niri.overview.zoom = Some(0.4);
+        niri.cursor.hide_when_typing = true;
+        niri.cursor.hide_after_inactive_ms = Some(5000);
+        niri.misc.hot_corners = false;
         let touchpad = &mut niri.input.touchpad;
         touchpad.dwtp = Toggle::On;
         touchpad.drag = Toggle::Off;
