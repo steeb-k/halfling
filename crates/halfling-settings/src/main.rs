@@ -73,7 +73,20 @@ fn requested(arguments: &[std::ffi::OsString]) -> Result<Asked, String> {
     }
 }
 
+/// No core dumps: a password being typed would be in them.
+fn no_core_dumps() {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    if let Err(error) = setrlimit(Resource::Core, none) {
+        eprintln!("core dumps stay on: {error}");
+    }
+}
+
 fn main() -> glib::ExitCode {
+    no_core_dumps();
     let arguments: Vec<_> = std::env::args_os().collect();
     if arguments.iter().skip(1).any(|a| a == "--help" || a == "-h") {
         println!("{}", usage());

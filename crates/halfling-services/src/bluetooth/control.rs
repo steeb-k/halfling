@@ -12,6 +12,14 @@ use crate::bus::{Bus, Done};
 
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
+/// The device has no service this computer takes part in. BlueZ says so by name
+/// or, under the name for any failure, in words.
+fn nothing_to_connect(failure: &Failure) -> bool {
+    failure.name.ends_with(".NotAvailable")
+        || failure.message.contains("No more profiles to connect to")
+        || failure.message.contains("profile-unavailable")
+}
+
 /// Why something did not work, in words for a person.
 pub(crate) fn explain(failure: &Failure) -> String {
     let name = failure.name.as_str();
@@ -22,7 +30,7 @@ pub(crate) fn explain(failure: &Failure) -> String {
         "AuthenticationTimeout" => "The device did not answer in time",
         "ConnectionAttemptFailed" => "The device did not answer. Is it on and in range?",
         "NotReady" => "Bluetooth is off",
-        "NotAvailable" => "The device offers nothing this computer can use",
+        _ if nothing_to_connect(failure) => "The device offers nothing this computer can use",
         "Blocked" => "Bluetooth is blocked. Look for a switch or an airplane mode key.",
         "org.freedesktop.DBus.Error.UnknownObject" => "The device is gone",
         "org.freedesktop.DBus.Error.NoReply" => "The device did not answer in time",
@@ -190,9 +198,7 @@ impl Control {
     /// to, as many phones and computers do not, takes nothing from its being
     /// paired.
     fn connect_paired(self: &Rc<Self>, device: &str) {
-        self.connecting(device, true, |failure| {
-            !failure.name.ends_with("NotAvailable")
-        });
+        self.connecting(device, true, |failure| !nothing_to_connect(failure));
     }
 
     pub fn connect(self: &Rc<Self>, device: &str, on: bool) {
@@ -254,6 +260,23 @@ mod tests {
         );
         assert!(control.busy().is_empty());
         assert!(control.error().unwrap().contains("in range"));
+    }
+
+    #[test]
+    fn nothing_to_connect_is_told_only_when_asked_to_connect() {
+        let (fake, control) = setup();
+        let nothing = || refused("org.bluez.Error.NotAvailable");
+        control.pair("/d");
+        fake.answer("Pair", unit());
+        fake.answer("Connect", nothing());
+        assert_eq!(control.error(), None);
+        control.connect("/d", true);
+        fake.answer("Connect", nothing());
+        assert!(control.error().unwrap().contains("nothing"));
+        assert!(nothing_to_connect(&Failure {
+            name: "org.bluez.Error.Failed".into(),
+            message: "No more profiles to connect to".into(),
+        }));
     }
 
     #[test]

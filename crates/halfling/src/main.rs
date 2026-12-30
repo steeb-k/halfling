@@ -39,7 +39,20 @@ fn return_large_memory() {
     }
 }
 
+/// No core dumps: a password being typed would be in them.
+fn no_core_dumps() {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    if let Err(error) = setrlimit(Resource::Core, none) {
+        eprintln!("core dumps stay on: {error}");
+    }
+}
+
 fn main() {
+    no_core_dumps();
     return_large_memory();
     let env = env_logger::Env::new().filter_or(LOG_ENV, "info");
     let mut logger = env_logger::Builder::from_env(env);
