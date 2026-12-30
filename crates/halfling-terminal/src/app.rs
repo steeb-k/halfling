@@ -73,6 +73,7 @@ pub struct App {
     window: gtk::Window,
     slider: Slider,
     tab_view: adw::TabView,
+    tab_bar: adw::TabBar,
     strip: gtk::Box,
     shown_strip: RefCell<Strip>,
     css: gtk::CssProvider,
@@ -161,6 +162,7 @@ impl App {
             window,
             slider,
             tab_view,
+            tab_bar,
             strip,
             shown_strip: RefCell::default(),
             css,
@@ -1276,6 +1278,21 @@ impl App {
             if let Some(page) = page {
                 view.set_selected_page(page);
             }
+        });
+        // A click on a tab, or its menu closing, leaves the keyboard with the
+        // tab or with what scrolls the terminal, where typing is lost.
+        let weak = self.weak.clone();
+        self.window.connect_focus_widget_notify(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade()
+                    && let Some(widget) = GtkWindowExt::focus(&app.window)
+                    && (widget.is_ancestor(&app.tab_bar) || widget.is::<gtk::ScrolledWindow>())
+                    && widget.ancestor(gtk::Popover::static_type()).is_none()
+                {
+                    app.focus_terminal();
+                }
+            });
         });
     }
 
