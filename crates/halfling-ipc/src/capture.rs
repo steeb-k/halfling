@@ -80,8 +80,8 @@ pub enum RecordAction {
     Start(Record),
     /// Answered when the file is finished.
     Stop,
-    /// Starts a screen recording with the options last chosen in the toolbar, or
-    /// stops the one running.
+    /// Starts a screen recording with the default options, whatever was last
+    /// chosen in the toolbar, or stops the one running.
     Toggle,
     Status,
 }

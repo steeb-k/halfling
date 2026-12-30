@@ -32,6 +32,8 @@ pub enum Reason {
     User,
     Locked,
     OutputLost,
+    /// Its mode, scale or rotation: the recorder does not outlive that.
+    OutputChanged,
     DiskFull,
     MaxLength,
     Shutdown,
@@ -279,20 +281,24 @@ impl<R: Recorder> Machine<R> {
         self.stop(Reason::OutputLost, now)
     }
 
-    /// The recorder of this ticket has ended.
-    pub fn exited(&mut self, ticket: u64, now: Instant) -> Vec<Effect> {
+    /// The recorder of this ticket has ended. `changed`: its output is no longer
+    /// as it was at the start.
+    pub fn exited(&mut self, ticket: u64, changed: bool, now: Instant) -> Vec<Effect> {
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Running(running) if running.spec.ticket == ticket => {
                 let early = now.saturating_duration_since(running.since) < EARLY;
                 let spec = running.spec;
-                if running.stop.is_none() && early && spec.encoder.hardware {
+                if running.stop.is_none() && !changed && early && spec.encoder.hardware {
                     let mut again = spec.clone();
                     again.encoder = spec.software.clone();
                     let mut effects = vec![Effect::HardwareFailed(Box::new(spec))];
                     effects.extend(self.begin(again, now));
                     return effects;
                 }
-                let reason = running.stop.map(|(reason, _)| reason);
+                let reason = running
+                    .stop
+                    .map(|(reason, _)| reason)
+                    .or(changed.then_some(Reason::OutputChanged));
                 vec![Effect::Finished(Box::new(spec), reason)]
             }
             other => {

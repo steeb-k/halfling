@@ -11,7 +11,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use halfling_config::capture::Dirs;
 use halfling_ipc::Response;
-use halfling_ipc::capture::{Record, RecordAction, RecordMode, Recording, Sound};
+use halfling_ipc::capture::{Record, RecordAction, Recording, Sound};
 use halfling_services::audio;
 use halfling_services::notifications::{DEFAULT, Image, Post, Slot};
 use relm4::ComponentController as _;
@@ -20,7 +20,6 @@ use super::capture::{CLEAR, answer, monitor, refusal};
 use super::{LOCKED, Msg, Shell};
 use crate::bar::Update;
 use crate::bar::recording::Indicator;
-use crate::capture::options::Options;
 use crate::capture::record::finalize::{Made, finalize};
 use crate::capture::record::left::{self, Left};
 use crate::capture::record::machine::{Effect, Machine, PATIENCE, Reason};
@@ -80,6 +79,8 @@ pub(super) struct Recorder {
     /// The process the note on disk is about.
     noted: Option<u32>,
     pub(super) indicator: Option<Indicator>,
+    /// How the recorded output was when the recorder started.
+    shape: Option<Shape>,
     /// The shell is waiting for the recorder before it ends.
     quitting: bool,
     notified: u64,
@@ -104,6 +105,7 @@ impl Recorder {
             timer: None,
             noted: None,
             indicator: None,
+            shape: None,
             quitting: false,
             notified: 0,
             last: None,
@@ -113,6 +115,20 @@ impl Recorder {
     pub(super) fn selecting(&self) -> bool {
         self.selector.visible()
     }
+}
+
+/// What of an output a recorder depends on: its size and its scale.
+type Shape = (i32, i32, f64);
+
+fn shape(connector: &str) -> Option<Shape> {
+    let monitor = monitor(Some(connector))?;
+    let area = monitor.geometry();
+    Some((area.width(), area.height(), monitor.scale()))
+}
+
+/// Whether the output is there still, but not as it was.
+fn reshaped(before: Option<Shape>, now: Option<Shape>) -> bool {
+    before.zip(now).is_some_and(|(before, now)| before != now)
 }
 
 fn message(message: RecordMsg) -> Msg {
@@ -172,6 +188,7 @@ fn why(reason: Option<Reason>) -> Option<&'static str> {
         Some(Reason::User) => None,
         Some(Reason::Locked) => Some("Stopped because the screen was locked"),
         Some(Reason::OutputLost) => Some("Stopped because the display was disconnected"),
+        Some(Reason::OutputChanged) => Some("Stopped because the display's settings changed"),
         Some(Reason::DiskFull) => Some("Stopped because the disk is nearly full"),
         Some(Reason::MaxLength) => Some("Stopped at the longest length set"),
         Some(Reason::Shutdown) => Some("Stopped because halfling restarted"),
@@ -243,10 +260,10 @@ impl Shell {
                     self.record.stopping.push(reply);
                     self.record_stop(Reason::User);
                 } else {
-                    let options = Options::load(self.paths.state.as_deref());
+                    // Not the toolbar's options: as with the keys that take a
+                    // screenshot at once, it is always the same.
                     let output = self.focused().0;
-                    let record = options.record(RecordMode::Screen);
-                    self.record_start(record, output, Some(reply));
+                    self.record_start(Record::default(), output, Some(reply));
                 }
             }
         }
@@ -341,7 +358,10 @@ impl Shell {
             RecordMsg::Tick => self.record_tick(),
             RecordMsg::Locked => self.record_stop(Reason::Locked),
             RecordMsg::Exited(ticket) => {
-                let effects = self.record.machine.exited(ticket, Instant::now());
+                let output = self.record.machine.running().map(|spec| &spec.output);
+                let now = output.and_then(|output| shape(output));
+                let changed = reshaped(self.record.shape, now);
+                let effects = self.record.machine.exited(ticket, changed, Instant::now());
                 self.record_effects(effects);
             }
             RecordMsg::Finalized(finalized) => self.record_finalized(*finalized),
@@ -468,6 +488,7 @@ impl Shell {
     }
 
     fn record_began(&mut self, spec: &Spec) {
+        self.record.shape = shape(&spec.output);
         if let Some(handle) = self.record.machine.handle() {
             let pid = handle.pid();
             self.record.noted = Some(pid);
@@ -697,6 +718,8 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use halfling_ipc::capture::RecordMode;
+
     use super::*;
 
     #[test]
@@ -716,5 +739,26 @@ mod tests {
         assert!(lines[2].ends_with(" · Screencast.mp4"), "{said}");
         assert_eq!(body(&made, Some(Reason::User)).lines().count(), 2);
         assert_eq!(length(3723), "1:02:03");
+        let said = body(&made, Some(Reason::OutputChanged));
+        assert!(said.starts_with("Stopped because the display's settings changed.\n"));
+    }
+
+    #[test]
+    fn an_output_has_changed_only_if_it_is_there_and_different() {
+        let before = Some((640, 400, 2.0));
+        assert!(!reshaped(before, before));
+        assert!(reshaped(before, Some((1280, 800, 1.0))));
+        assert!(reshaped(before, Some((400, 640, 2.0))));
+        // Gone is another reason, and an unknown start says nothing.
+        assert!(!reshaped(before, None));
+        assert!(!reshaped(None, before));
+    }
+
+    #[test]
+    fn the_direct_key_records_the_screen_plainly() {
+        let record = Record::default();
+        assert_eq!(record.mode, RecordMode::Screen);
+        assert_eq!(record.audio, Sound::None);
+        assert_eq!((record.delay, record.pointer, record.fps), (0, false, None));
     }
 }

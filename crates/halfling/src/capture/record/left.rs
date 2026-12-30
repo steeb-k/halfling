@@ -145,6 +145,12 @@ mod tests {
             locked: false,
         };
         write(Some(&dir), &left);
+        // Its arguments can be read only a moment after it has started.
+        let deadline = Instant::now() + PATIENCE;
+        while !writes(left.pid, &working) {
+            assert!(Instant::now() < deadline, "it did not start");
+            thread::sleep(Duration::from_millis(1));
+        }
         // Another process of that number would be left alone.
         assert!(!writes(left.pid, &dir.join("b.mkv")));
         let waiter = thread::spawn(move || child.wait());

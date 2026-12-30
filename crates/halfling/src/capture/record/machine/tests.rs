@@ -203,7 +203,7 @@ fn every_way_to_stop_asks_the_recorder_once_and_then_finishes() {
         assert!(scene.machine.stop(Reason::User, now).is_empty());
         assert_eq!(scene.machine.status(now).unwrap().state, "stopping");
         assert_eq!(scene.log(), ["start libx264", "interrupt"]);
-        let effects = scene.machine.exited(1, now);
+        let effects = scene.machine.exited(1, false, now);
         assert_eq!(names(&effects), [format!("finished Some({reason:?})")]);
         assert!(!scene.machine.busy());
     }
@@ -250,7 +250,7 @@ fn the_disk_floor_and_the_longest_length_stop_it() {
     let mut scene = Scene::running(|spec| spec.most = Some(Duration::from_secs(60)));
     assert!(scene.tick(59_000).is_empty());
     scene.tick(60_000);
-    let effects = scene.machine.exited(1, scene.now);
+    let effects = scene.machine.exited(1, false, scene.now);
     assert_eq!(names(&effects), ["finished Some(MaxLength)"]);
 
     let mut scene = Scene::running(|_| {});
@@ -258,7 +258,7 @@ fn the_disk_floor_and_the_longest_length_stop_it() {
     assert!(scene.machine.tick(Some(500), now).is_empty());
     assert!(scene.machine.tick(None, now).is_empty());
     scene.machine.tick(Some(499), now);
-    let effects = scene.machine.exited(1, now);
+    let effects = scene.machine.exited(1, false, now);
     assert_eq!(names(&effects), ["finished Some(DiskFull)"]);
 }
 
@@ -278,7 +278,10 @@ fn a_recorder_that_cannot_start_or_dies_is_reported() {
     for ms in [100, 60_000] {
         let mut scene = Scene::running(|_| {});
         let now = scene.at(ms);
-        assert_eq!(names(&scene.machine.exited(1, now)), ["finished None"]);
+        assert_eq!(
+            names(&scene.machine.exited(1, false, now)),
+            ["finished None"]
+        );
     }
 }
 
@@ -292,20 +295,38 @@ fn a_hardware_encoder_that_fails_at_once_gives_way_to_software() {
     };
     let mut scene = Scene::running(hardware);
     let now = scene.at(500);
-    let effects = scene.machine.exited(1, now);
+    let effects = scene.machine.exited(1, false, now);
     assert_eq!(names(&effects), ["hardware failed", "began"]);
     assert_eq!(scene.log(), ["start h264_vaapi", "start libx264"]);
 
     // After working for a while it is a crash like any other.
     let mut scene = Scene::running(hardware);
     let now = scene.at(20_000);
-    assert_eq!(names(&scene.machine.exited(1, now)), ["finished None"]);
+    assert_eq!(
+        names(&scene.machine.exited(1, false, now)),
+        ["finished None"]
+    );
+    // Nor is one whose output changed under it: that is not the encoder's fault.
+    let mut scene = Scene::running(hardware);
+    let now = scene.at(500);
+    assert_eq!(
+        names(&scene.machine.exited(1, true, now)),
+        ["finished Some(OutputChanged)"]
+    );
+    // What it was asked to stop for comes first.
+    let mut scene = Scene::running(|_| {});
+    let now = scene.at(500);
+    scene.machine.stop(Reason::Locked, now);
+    assert_eq!(
+        names(&scene.machine.exited(1, true, now)),
+        ["finished Some(Locked)"]
+    );
     // And one that was asked to stop is not started again.
     let mut scene = Scene::running(hardware);
     let now = scene.at(500);
     scene.machine.stop(Reason::User, now);
     assert_eq!(
-        names(&scene.machine.exited(1, now)),
+        names(&scene.machine.exited(1, false, now)),
         ["finished Some(User)"]
     );
 }
