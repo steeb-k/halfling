@@ -358,9 +358,7 @@ impl Shell {
             RecordMsg::Tick => self.record_tick(),
             RecordMsg::Locked => self.record_stop(Reason::Locked),
             RecordMsg::Exited(ticket) => {
-                let output = self.record.machine.running().map(|spec| &spec.output);
-                let now = output.and_then(|output| shape(output));
-                let changed = reshaped(self.record.shape, now);
+                let changed = self.record_reshaped();
                 let effects = self.record.machine.exited(ticket, changed, Instant::now());
                 self.record_effects(effects);
             }
@@ -369,9 +367,20 @@ impl Shell {
         }
     }
 
+    /// Whether the recorded output has changed since the recorder started.
+    fn record_reshaped(&self) -> bool {
+        let running = self.record.machine.running();
+        running.is_some_and(|spec| reshaped(self.record.shape, shape(&spec.output)))
+    }
+
     fn record_tick(&mut self) {
         if self.session_lock.is_locked() {
             self.record_stop(Reason::Locked);
+        }
+        // The recorder ends by itself when the picture gets smaller; when it
+        // gets larger it would go on with a corner of it.
+        if self.record_reshaped() {
+            self.record_stop(Reason::OutputChanged);
         }
         let free = self
             .record

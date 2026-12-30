@@ -32,7 +32,7 @@ pub enum Reason {
     User,
     Locked,
     OutputLost,
-    /// Its mode, scale or rotation: the recorder does not outlive that.
+    /// Its mode, scale or rotation: the recorder ends, or records a part of it.
     OutputChanged,
     DiskFull,
     MaxLength,
