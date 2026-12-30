@@ -27,7 +27,10 @@ pub const SETTINGS: &[Setting] = &[Setting {
 /// Written by this page's own dialogs.
 pub const BINDS: &[&str] = &["niri", "binds"];
 
-pub const RESERVED: (&str, &str) = ("Mod+Grave", "Reserved for the drop-down terminal");
+pub const RESERVED: (&str, &str) = (
+    "Mod+Grave  ·  Mod+Shift+Grave",
+    "Reserved for the drop-down terminal",
+);
 
 /// What a row says after its name.
 fn keys_text(shortcut: &Shortcut) -> String {

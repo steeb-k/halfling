@@ -55,9 +55,9 @@ impl About {
     pub fn new(store: &Rc<Store>) -> Self {
         let widget = adw::PreferencesPage::new();
         let versions = group(&widget, "Versions");
-        row(&versions, "Settings").set_subtitle(env!("CARGO_PKG_VERSION"));
-        let shell = row(&versions, "Shell");
-        let niri = row(&versions, "niri");
+        row(&versions, "Settings version").set_subtitle(env!("CARGO_PKG_VERSION"));
+        let shell = row(&versions, "Shell version");
+        let niri = row(&versions, "niri version");
         let files = group(&widget, "Config files");
         let system = row(&files, "System");
         let user = row(&files, "User");
