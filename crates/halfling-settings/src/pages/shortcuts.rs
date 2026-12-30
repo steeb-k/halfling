@@ -198,7 +198,9 @@ fn capture(parent: &gtk::Widget, take: Rc<Take>) {
         );
         let chord = chord_of(engraved(&widget, keycode, key), held);
         // Print and the media keys do nothing in the entry, and may be alone.
-        let alone = chord.as_deref().is_some_and(|c| refusal(c).is_none());
+        // Nor do F1 and the like, which may not: better said than ignored.
+        let alone = chord.as_deref().is_some_and(|c| refusal(c).is_none())
+            || (gdk::Key::F1..=gdk::Key::F35).contains(&key);
         if plain && (moving || (typing && !alone)) {
             return glib::Propagation::Proceed;
         }

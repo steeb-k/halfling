@@ -445,7 +445,11 @@ fn bind(key: &str, bind: &Bind) -> Result<String, RenderError> {
         line.push_str(" allow-inhibiting=false");
     }
     if let Some(title) = &bind.title {
-        let _ = write!(line, " hotkey-overlay-title={}", quote(title));
+        let _ = write!(
+            line,
+            " hotkey-overlay-title={}",
+            quote(&plain_markup(title))
+        );
     }
     let _ = write!(line, " {{ {}", bind.action);
     for arg in &bind.args {
@@ -497,6 +501,14 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
         let _ = writeln!(text, "screenshot-path {}", quote(path));
     }
     text
+}
+
+/// Text as Pango markup: niri reads the titles in its overlay as that, and
+/// leaves out one that is broken.
+fn plain_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// niri draws a backdrop surface behind the workspaces, whose own color would
@@ -599,7 +611,7 @@ pub(crate) mod tests {
             .iter()
             .find(|(name, _)| name.to_string() == "hotkey-overlay-title")
             .unwrap();
-        assert_eq!(string(title.1), NASTY);
+        assert_eq!(string(title.1), plain_markup(NASTY));
         let action = node.children().next().unwrap();
         assert_eq!(string(&action.arguments[0]), NASTY);
         assert_eq!(action.arguments.len(), 3);
@@ -632,6 +644,14 @@ pub(crate) mod tests {
         assert!(without.starts_with(MARKER));
         assert!(!without.contains("include \"user.kdl\""));
         assert!(without.contains("// user.kdl is skipped"));
+    }
+
+    #[test]
+    fn a_title_is_text_in_niris_overlay() {
+        assert_eq!(
+            plain_markup("<b>A & \"B\"</b>"),
+            "&lt;b&gt;A &amp; \"B\"&lt;/b&gt;"
+        );
     }
 
     #[test]

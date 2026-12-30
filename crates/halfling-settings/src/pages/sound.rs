@@ -128,6 +128,7 @@ impl Device {
             Which::Input => "Microphone",
         };
         let name = adw::ComboRow::new();
+        super::whole_names(&name);
         name.set_use_markup(false);
         name.set_title(title);
         group.add(&name);

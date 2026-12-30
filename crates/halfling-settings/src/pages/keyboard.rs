@@ -455,6 +455,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
             row.set_title(title);
             // The names are long.
             row.set_use_subtitle(true);
+            super::whole_names(&row);
             special.add(&row);
             row
         })

@@ -380,6 +380,47 @@ fn pick(
     search.grab_focus();
 }
 
+/// Has the list of `row` show long names whole, on several lines. Its own cuts
+/// them short, and some differ only at the end.
+fn whole_names(row: &adw::ComboRow) {
+    let factory = gtk::SignalListItemFactory::new();
+    let combo = row.downgrade();
+    factory.connect_bind(move |_, item| {
+        let (Some(item), Some(combo)) = (item.downcast_ref::<gtk::ListItem>(), combo.upgrade())
+        else {
+            return;
+        };
+        let Some(object) = item.item().and_downcast::<gtk::StringObject>() else {
+            return;
+        };
+        let label = gtk::Label::new(Some(&object.string()));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_width_chars(24);
+        label.set_max_width_chars(24);
+        let mark = gtk::Image::from_icon_name("object-select-symbolic");
+        let here = item.position();
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        line.append(&label);
+        line.append(&mark);
+        item.set_accessible_label(&object.string());
+        item.set_child(Some(&line));
+        combo
+            .bind_property("selected", &mark, "opacity")
+            .transform_to(move |_, selected: u32| Some(f64::from(u8::from(selected == here))))
+            .sync_create()
+            .build();
+    });
+    factory.connect_unbind(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(None::<&gtk::Widget>);
+        }
+    });
+    row.set_list_factory(Some(&factory));
+}
+
 fn index_of(object: &gtk::glib::Object) -> Option<usize> {
     object
         .downcast_ref::<gtk::StringObject>()
