@@ -103,11 +103,11 @@ pub const SETTINGS: &[Setting] = &[
 
 /// The ways of capturing, and what `halflingctl` is given for each.
 const KEYS: [(&str, &str); 5] = [
-    ("Open the toolbar", "capture toolbar"),
+    ("Open the toolbar", "capture"),
     ("Capture the screen", "capture screen"),
     ("Capture the window", "capture window"),
     ("Capture a region", "capture region"),
-    ("Start or stop recording", "record toggle"),
+    ("Start or stop recording", "capture record toggle"),
 ];
 
 /// The keys that run `halflingctl <args>`.

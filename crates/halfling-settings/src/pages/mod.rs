@@ -39,6 +39,8 @@ pub struct View {
     refresh: Vec<Box<dyn Fn()>>,
     shell: Vec<Box<ShellNews>>,
     kept: Vec<Box<dyn Any>>,
+    /// Instead of taking the page's keys out of the file and offering Undo.
+    pub reset: Option<Box<dyn Fn()>>,
     /// The window rules page is also told about windows.
     pub rules: Option<Rc<rules::Page>>,
 }
@@ -52,6 +54,7 @@ impl View {
             refresh: Vec::new(),
             shell: Vec::new(),
             kept: Vec::new(),
+            reset: None,
             rules: None,
         }
     }
@@ -216,7 +219,9 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
             view.also_refresh(move || shown.fetch());
             let shown = displays.clone();
             view.also_apply(move || shown.fetch());
-            view.also_shell(move |version| displays.set_shell(version.is_some()));
+            let shown = displays.clone();
+            view.also_shell(move |version| shown.set_shell(version.is_some()));
+            view.reset = Some(Box::new(move || displays.ask_reset()));
             view
         }
         SettingsPage::Appearance => appearance::build(store, written),

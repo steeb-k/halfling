@@ -51,7 +51,7 @@ pub fn server_patience(request: &Request) -> Duration {
     match request {
         Request::Reload => Duration::from_secs(14),
         // A reload's worth, then watching niri take the change up.
-        Request::DisplayApply { .. } => Duration::from_secs(20),
+        Request::DisplayApply { .. } | Request::DisplayReset => Duration::from_secs(20),
         // Somebody may take their time over niri's region picker.
         Request::Capture {
             action: CaptureAction::Take(take),
@@ -127,6 +127,9 @@ pub enum Request {
     DisplayApply {
         changes: Vec<OutputChange>,
     },
+    /// Take the user's display settings away, as [`Self::DisplayApply`]: to be
+    /// kept or taken back.
+    DisplayReset,
     DisplayKeep,
     DisplayRevert,
     DisplayStatus,
@@ -660,6 +663,7 @@ mod tests {
 
     #[test]
     fn display_requests_on_the_wire() {
+        round_trip(Request::DisplayReset, r#"{"request":"display-reset"}"#);
         round_trip(Request::DisplayKeep, r#"{"request":"display-keep"}"#);
         round_trip(Request::DisplayRevert, r#"{"request":"display-revert"}"#);
         round_trip(Request::DisplayStatus, r#"{"request":"display-status"}"#);

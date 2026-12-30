@@ -474,7 +474,10 @@ impl SimpleComponent for Shell {
                 });
             }
             Msg::Ipc(Request::DisplayApply { changes }, connection, reply) => {
-                self.apply_displays(changes, connection, reply);
+                self.apply_displays(Some(changes), connection, reply);
+            }
+            Msg::Ipc(Request::DisplayReset, connection, reply) => {
+                self.apply_displays(None, connection, reply);
             }
             Msg::Ipc(Request::Capture { action }, _, reply) => {
                 self.capture_requested(action, reply);
@@ -639,7 +642,7 @@ impl Shell {
             }
             Request::Wallpaper { action } => self.wallpaper_request(action),
             // Answered when the change is on screen, in `update`.
-            Request::DisplayApply { .. } => Response::Error {
+            Request::DisplayApply { .. } | Request::DisplayReset => Response::Error {
                 message: "a display change cannot be answered here".into(),
             },
             Request::DisplayKeep => self.keep_displays(),

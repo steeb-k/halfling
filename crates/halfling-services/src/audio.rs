@@ -5,6 +5,7 @@ mod mix;
 mod pulse;
 
 use std::cell::RefCell;
+use std::ffi::CString;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -12,6 +13,7 @@ pub use self::mix::{Mix, unload_leftovers};
 use futures_util::StreamExt;
 pub use halfling_ipc::state::Audio as State;
 
+pub use self::pulse::Choice;
 use self::pulse::{Connection, Device, Snapshot};
 use crate::pending::{PATIENCE, Pending, close};
 use crate::store::Store;
@@ -28,8 +30,19 @@ struct Requested {
     input_volume: Pending<f64>,
 }
 
+/// Every output and microphone there is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Devices {
+    pub outputs: Vec<Choice>,
+    pub inputs: Vec<Choice>,
+    /// The server's names for the defaults.
+    pub output: Option<String>,
+    pub input: Option<String>,
+}
+
 struct Inner {
     store: Store<State>,
+    devices: Store<Devices>,
     /// The latest from the server, with what has been asked of it since.
     snapshot: RefCell<Snapshot>,
     connection: Connection,
@@ -39,19 +52,22 @@ struct Inner {
 #[derive(Clone)]
 pub struct Audio(Rc<Inner>);
 
-impl Default for Audio {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Audio {
-    /// Only the sound server is watched, for a program that shows nothing else.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
+        Self::open(false)
+    }
+
+    /// With the list of devices, for a program that lets one be chosen.
+    pub fn with_devices() -> Self {
+        Self::open(true)
+    }
+
+    fn open(all: bool) -> Self {
         // Connects in the background and retries until the server is there.
-        let (connection, mut snapshots) = Connection::open();
+        let (connection, mut snapshots) = Connection::open(all);
         let inner = Rc::new(Inner {
             store: Store::new(),
+            devices: Store::new(),
             snapshot: RefCell::default(),
             connection,
             requested: RefCell::default(),
@@ -66,6 +82,7 @@ impl Audio {
         glib::MainContext::ref_thread_default().spawn_local(async move {
             while let Some(snapshot) = snapshots.next().await {
                 let Some(inner) = weak.upgrade() else { break };
+                inner.devices.publish(devices_of(&snapshot));
                 inner.snapshot.replace(snapshot);
                 inner.store.invalidate();
             }
@@ -79,6 +96,28 @@ impl Audio {
 
     pub fn subscribe(&self, callback: impl Fn(&State) + 'static) -> Subscription {
         self.0.store.subscribe(callback)
+    }
+
+    /// Empty unless made by [`Self::with_devices`].
+    pub fn devices(&self) -> Devices {
+        self.0.devices.get()
+    }
+
+    pub fn subscribe_devices(&self, callback: impl Fn(&Devices) + 'static) -> Subscription {
+        self.0.devices.subscribe(callback)
+    }
+
+    /// Makes the output called `name` the default. The sound server keeps it.
+    pub fn choose_output(&self, name: &str) {
+        if let Ok(name) = CString::new(name) {
+            self.0.connection.set_default_output(name);
+        }
+    }
+
+    pub fn choose_input(&self, name: &str) {
+        if let Ok(name) = CString::new(name) {
+            self.0.connection.set_default_input(name);
+        }
     }
 
     /// What a recorder is to listen to.
@@ -194,6 +233,16 @@ fn sources_of(snapshot: &Snapshot) -> Sources {
     }
 }
 
+fn devices_of(snapshot: &Snapshot) -> Devices {
+    let name = |device: &Option<Device>| device.as_ref().map(|device| device.name.clone());
+    Devices {
+        outputs: snapshot.outputs.clone(),
+        inputs: snapshot.inputs.clone(),
+        output: name(&snapshot.output),
+        input: name(&snapshot.input),
+    }
+}
+
 fn read(inner: &Inner) -> State {
     state_of(
         &inner.snapshot.borrow(),
@@ -262,8 +311,8 @@ mod tests {
         // A microphone without an output.
         let state = state_of(
             &Snapshot {
-                output: None,
                 input: Some(device(&[65536], true)),
+                ..Snapshot::default()
             },
             &mut requested,
             now,
@@ -273,7 +322,7 @@ mod tests {
         let state = state_of(
             &Snapshot {
                 output: Some(device(&[16384, 32768], false)),
-                input: None,
+                ..Snapshot::default()
             },
             &mut requested,
             now,
@@ -283,7 +332,7 @@ mod tests {
         assert!(state.available && !state.muted && !state.input_present);
         let sources = sources_of(&Snapshot {
             output: Some(device(&[1], false)),
-            input: None,
+            ..Snapshot::default()
         });
         assert_eq!(sources.output.as_deref(), Some("alsa_output.x.monitor"));
         assert_eq!(sources.mic, None);

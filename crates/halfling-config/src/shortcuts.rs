@@ -108,7 +108,12 @@ pub fn refusal(text: &str) -> Option<String> {
         return Some("That is not a key combination.".into());
     };
     let key = chord.key.to_ascii_lowercase();
-    if chord.mods == MOD && key == "grave" {
+    // xkb has more names than one for it.
+    let grave = matches!(
+        key.as_str(),
+        "grave" | "quoteleft" | "u0060" | "u60" | "0x60"
+    );
+    if chord.mods == MOD && grave {
         return Some("Mod+Grave is reserved for the drop-down terminal.".into());
     }
     if chord.mods == CTRL | SHIFT && key == "r" {
@@ -171,13 +176,81 @@ impl Action {
         }
     }
 
-    /// The command of a `spawn` or `spawn-sh`, as one line.
-    pub fn command(&self) -> Option<String> {
-        if self.name != "spawn" && self.name != "spawn-sh" {
-            return None;
-        }
-        Some(self.args.iter().map(arg_text).collect::<Vec<_>>().join(" "))
+    /// Whether a shell reads the command.
+    pub fn in_shell(&self) -> bool {
+        self.name == "spawn-sh"
     }
+
+    /// The command of a `spawn` or `spawn-sh`, as one line: what
+    /// [`command_bind`] makes the same action of.
+    pub fn command(&self) -> Option<String> {
+        let words = self.args.iter().map(arg_text);
+        match self.name.as_str() {
+            "spawn" => Some(
+                words
+                    .map(|word| quoted(&word))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            "spawn-sh" => Some(words.collect::<Vec<_>>().join(" ")),
+            _ => None,
+        }
+    }
+}
+
+/// `word` such that [`words`] reads it back as one.
+fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "_-+=./:,@%~{}[]#!?*$&;|<>()^`".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_owned();
+    }
+    if !word.contains('\'') {
+        return format!("'{word}'");
+    }
+    let mut out = String::from('"');
+    for c in word.chars() {
+        if matches!(c, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
+/// A command line as separate words. Quotes and backslashes group and escape as
+/// in a shell; nothing else means anything, so what is between the quotes
+/// reaches the program as it stands.
+pub fn words(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next() {
+                        None => return Err(format!("A quotation mark ({c}) is not closed.")),
+                        Some(end) if end == c => break,
+                        Some('\\') if c == '"' && matches!(chars.peek(), Some('"' | '\\')) => {
+                            word.extend(chars.next());
+                        }
+                        Some(other) => word.push(other),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_default().push(
+                chars
+                    .next()
+                    .ok_or("There is nothing after the last backslash.")?,
+            ),
+            c if c.is_whitespace() => words.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    Ok(words)
 }
 
 fn arg_text(arg: &Arg) -> String {
@@ -444,7 +517,10 @@ const ACTIONS: &[(&str, Group, &str)] = &[
 /// Which group an action belongs in and what it is called.
 pub fn describe(action: &Action, title: Option<&str>) -> (Group, String) {
     if let Some(command) = action.command() {
-        if let Some((_, group, name)) = COMMANDS.iter().find(|(known, ..)| *known == command) {
+        // Run by a shell it is a person's own, whatever it says.
+        if !action.in_shell()
+            && let Some((_, group, name)) = COMMANDS.iter().find(|(known, ..)| *known == command)
+        {
             return (*group, (*name).to_owned());
         }
         let name = title.map_or(command, str::to_owned);
@@ -695,18 +771,28 @@ pub fn reset(current: &Binds, base: &Binds, shortcut: &Shortcut) -> Binds {
     binds
 }
 
-/// What a command of the person's own is bound as.
-pub fn command_bind(name: &str, command: &str) -> Bind {
-    Bind {
-        action: "spawn-sh".into(),
-        args: vec![Arg::Text(command.to_owned())],
+/// What a command of the person's own is bound as. A shell reads it only if
+/// asked for.
+pub fn command_bind(name: &str, command: &str, shell: bool) -> Result<Bind, String> {
+    let args = if shell {
+        vec![command.to_owned()]
+    } else {
+        words(command)?
+    };
+    if args.first().is_none_or(|program| program.trim().is_empty()) {
+        return Err("There is no program to run.".into());
+    }
+    Ok(Bind {
+        action: if shell { "spawn-sh" } else { "spawn" }.into(),
+        args: args.into_iter().map(Arg::Text).collect(),
         title: Some(name.to_owned()),
         repeat: false,
         ..Bind::default()
-    }
+    })
 }
 
-/// Every key of `shortcut` runs `bind` instead: a renamed or changed command.
+/// Every key of `shortcut` runs what `bind` does instead: a renamed or changed
+/// command. How each key behaves otherwise stays.
 pub fn replaced(current: &Binds, shortcut: &Shortcut, bind: &Bind) -> Binds {
     let mut binds = current.clone();
     for (key, off) in shortcut
@@ -718,8 +804,11 @@ pub fn replaced(current: &Binds, shortcut: &Shortcut, bind: &Bind) -> Binds {
         binds.insert(
             key.clone(),
             Bind {
+                action: bind.action.clone(),
+                args: bind.args.clone(),
+                title: bind.title.clone(),
                 disabled: off,
-                ..bind.clone()
+                ..current.get(key).unwrap_or(bind).clone()
             },
         );
     }
@@ -761,6 +850,8 @@ mod tests {
             "control+shift+r",
             "Mod+grave",
             "Super+Grave",
+            "Mod+quoteleft",
+            "Mod+U0060",
             "Mod+",
             "Mod",
             "Mod+Shift",
@@ -887,12 +978,74 @@ mod tests {
     }
 
     #[test]
+    fn a_command_line_becomes_words_and_back() {
+        let read = |line: &str| words(line).unwrap();
+        assert_eq!(read("  foot  -e a "), ["foot", "-e", "a"]);
+        assert_eq!(
+            read(r#"a 'b c' "d \"e\" \n" f\ g '' x'y'z"#),
+            ["a", "b c", r#"d "e" \n"#, "f g", "", "xyz"]
+        );
+        assert!(read("  ").is_empty());
+        for bad in ["a 'b", "a \"b", "a \\"] {
+            assert!(words(bad).is_err(), "{bad}");
+        }
+        for args in [
+            vec!["sh", "-c", "echo \"$(id)\" 'x' `y` \\ $HOME"],
+            vec!["a", "", " ", "\n", "line\nline", "'", "\"", "\\", "\\\\'"],
+            vec!["~/bin/x", "a|b", "日本 語"],
+        ] {
+            let action = Action {
+                name: "spawn".into(),
+                args: args.iter().map(|a| Arg::Text((*a).into())).collect(),
+            };
+            let line = action.command().unwrap();
+            assert_eq!(read(&line), args, "{line}");
+            let bind = command_bind("n", &line, false).unwrap();
+            assert_eq!(Action::of(&bind), action);
+        }
+        // The shell's text is not touched.
+        let line = "echo \"$(id)\"  | cat 'x";
+        let bind = command_bind("n", line, true).unwrap();
+        assert_eq!(bind.action, "spawn-sh");
+        assert_eq!(Action::of(&bind).command().unwrap(), line);
+        assert!(command_bind("n", " ", false).is_err());
+        assert!(command_bind("n", "''", false).is_err());
+        assert!(command_bind("n", " ", true).is_err());
+    }
+
+    #[test]
+    fn a_shells_line_is_ones_own_even_if_halfling_has_it_too() {
+        let base = defaults();
+        let bind = command_bind("My lock", "halflingctl lock", true).unwrap();
+        let all = list(&added(&base, "Mod+Alt+L", bind), &base);
+        let mine = find(&all, "My lock");
+        assert!(mine.custom);
+        assert_eq!(mine.group, Group::Custom);
+    }
+
+    #[test]
+    fn a_rename_keeps_how_the_key_behaves() {
+        let base = defaults();
+        let mut bind = command_bind("Music", "x", false).unwrap();
+        bind.allow_when_locked = true;
+        bind.repeat = true;
+        let binds = added(&base, "Mod+Alt+M", bind);
+        let all = list(&binds, &base);
+        let new = command_bind("Tunes", "y", false).unwrap();
+        let renamed = replaced(&binds, find(&all, "Music"), &new);
+        let bind = &renamed["Mod+Alt+M"];
+        assert!(bind.allow_when_locked && bind.repeat);
+        assert_eq!(bind.title.as_deref(), Some("Tunes"));
+        assert_eq!(bind.args, new.args);
+    }
+
+    #[test]
     fn own_commands_keep_their_keys_while_off() {
         let base = defaults();
         let binds = added(
             &base,
             "mod+alt+m",
-            command_bind("Music", "playerctl play-pause"),
+            command_bind("Music", "playerctl play-pause", false).unwrap(),
         );
         let all = list(&binds, &base);
         let music = find(&all, "Music");
@@ -907,7 +1060,7 @@ mod tests {
         assert_eq!(music.off_keys, ["Mod+Alt+M"]);
         assert_eq!(enabled(&off, music), binds);
         assert_eq!(removed(&off, music), base);
-        let renamed = replaced(&off, music, &command_bind("Tunes", "x"));
+        let renamed = replaced(&off, music, &command_bind("Tunes", "x", true).unwrap());
         assert!(renamed["Mod+Alt+M"].disabled);
         assert_eq!(renamed["Mod+Alt+M"].title.as_deref(), Some("Tunes"));
     }

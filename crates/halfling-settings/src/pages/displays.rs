@@ -294,7 +294,8 @@ impl Displays {
         status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         status.set_xalign(0.0);
         status.set_hexpand(true);
-        let reset = gtk::Button::with_label("Reset");
+        let reset = gtk::Button::with_label("Discard");
+        reset.set_tooltip_text(Some("Forget the changes that were not applied"));
         reset.set_valign(gtk::Align::Center);
         let apply = gtk::Button::with_label("Apply");
         apply.set_valign(gtk::Align::Center);
@@ -650,6 +651,44 @@ impl Displays {
             .set_sensitive(!state.busy && !state.staged.is_empty());
     }
 
+    /// Takes the page's settings out of the file, after asking. As with every
+    /// change here the shell takes it back unless it is kept: niri's own choice
+    /// may be a mode that shows nothing.
+    pub fn ask_reset(&self) {
+        if let Some(why) = self.unavailable() {
+            self.state.borrow_mut().message = Some(why.replace("Apply", "Reset"));
+            return self.show_status();
+        }
+        if self.state.borrow().busy {
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("Reset Displays?"),
+            Some(
+                "What you have set for your displays is removed. You then have 15 seconds to \
+                 keep the result.",
+            ),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("reset", "Reset")]);
+        dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        super::focus_first(&dialog, "Cancel");
+        let this = self.this.clone();
+        dialog.connect_response(Some("reset"), move |_, _| {
+            let Some(this) = this.upgrade() else { return };
+            {
+                let mut state = this.state.borrow_mut();
+                state.staged.clear();
+                state.busy = true;
+                state.message = None;
+            }
+            this.fill();
+            this.request(Request::DisplayReset);
+        });
+        dialog.present(Some(&self.root));
+    }
+
     fn send_changes(&self) {
         let changes = {
             let mut state = self.state.borrow_mut();
@@ -661,9 +700,13 @@ impl Displays {
             state.staged.values().cloned().collect()
         };
         self.fill();
+        self.request(Request::DisplayApply { changes });
+    }
+
+    fn request(&self, request: Request) {
         let this = self.this.clone();
         shell::background(
-            move || shell::hold(&Request::DisplayApply { changes }),
+            move || shell::hold(&request),
             move |answer| {
                 if let Some(this) = this.upgrade() {
                     this.answered(answer);

@@ -159,9 +159,13 @@ impl Search {
         let send = event.clone();
         self.results
             .connect_row_activated(move |_, row| send(Event::Chosen(row.index() as usize)));
-        // Enter takes the first.
+        // Enter takes the first of what the words find now: the list follows
+        // the typing a moment later.
         let send = event.clone();
-        self.entry.connect_activate(move |_| send(Event::Chosen(0)));
+        self.entry.connect_activate(move |_| {
+            send(Event::Changed);
+            send(Event::Chosen(0));
+        });
         self.entry.connect_stop_search(|entry| entry.set_text(""));
     }
 

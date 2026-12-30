@@ -1,10 +1,10 @@
 //! Sound, the screen's brightness, and the popups of the keys that change them.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use halfling_services::audio::{Audio, State};
+use halfling_services::audio::{Audio, Devices, State};
 
 use super::View;
 use crate::bind::{Group, Kind, Setting};
@@ -109,11 +109,13 @@ enum Which {
     Input,
 }
 
-/// One device: its name and mute, and its volume.
+/// The default device of one kind: which one it is, its mute and its volume.
 struct Device {
     which: Which,
-    name: adw::ActionRow,
-    mute: gtk::Switch,
+    name: adw::ComboRow,
+    /// The server's names for what the list offers.
+    names: RefCell<Vec<String>>,
+    mute: adw::SwitchRow,
     scale: gtk::Scale,
     percent: gtk::Label,
     syncing: Cell<bool>,
@@ -125,16 +127,9 @@ impl Device {
             Which::Output => "Output",
             Which::Input => "Microphone",
         };
-        let name = adw::ActionRow::new();
+        let name = adw::ComboRow::new();
         name.set_use_markup(false);
         name.set_title(title);
-        let label = gtk::Label::new(Some("Mute"));
-        label.add_css_class("dim-label");
-        let mute = gtk::Switch::new();
-        mute.set_valign(gtk::Align::Center);
-        mute.update_property(&[gtk::accessible::Property::Label(&format!("Mute {title}"))]);
-        name.add_suffix(&label);
-        name.add_suffix(&mute);
         group.add(&name);
 
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -157,10 +152,17 @@ impl Device {
         row.set_activatable(false);
         row.set_child(Some(&line));
         group.add(&row);
+        let mute = adw::SwitchRow::new();
+        mute.set_title(match which {
+            Which::Output => "Mute output",
+            Which::Input => "Mute microphone",
+        });
+        group.add(&mute);
 
         let device = Rc::new(Self {
             which,
             name,
+            names: RefCell::default(),
             mute,
             scale,
             percent,
@@ -175,6 +177,19 @@ impl Device {
                     Which::Output => service.set_muted(mute.is_active()),
                     Which::Input => service.set_input_muted(mute.is_active()),
                 };
+            }
+        });
+        let (weak, service) = (Rc::downgrade(&device), audio.clone());
+        device.name.connect_selected_notify(move |row| {
+            let Some(device) = weak.upgrade() else { return };
+            if device.syncing.get() {
+                return;
+            }
+            if let Some(name) = device.names.borrow().get(row.selected() as usize) {
+                match device.which {
+                    Which::Output => service.choose_output(name),
+                    Which::Input => service.choose_input(name),
+                }
             }
         });
         // The server takes these as they come; no config is written.
@@ -193,6 +208,26 @@ impl Device {
         device
     }
 
+    /// Offers the devices there are, with the default one chosen.
+    fn offer(&self, devices: &Devices) {
+        let (all, default) = match self.which {
+            Which::Output => (&devices.outputs, &devices.output),
+            Which::Input => (&devices.inputs, &devices.input),
+        };
+        self.syncing.set(true);
+        let labels: Vec<&str> = all.iter().map(|one| one.description.as_str()).collect();
+        self.name.set_model(Some(&gtk::StringList::new(&labels)));
+        self.names
+            .replace(all.iter().map(|one| one.name.clone()).collect());
+        let at = all
+            .iter()
+            .position(|one| Some(&one.name) == default.as_ref());
+        self.name
+            .set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
+        self.name.set_sensitive(!all.is_empty());
+        self.syncing.set(false);
+    }
+
     fn show(&self, state: &State) {
         let (name, volume, muted, missing) = match self.which {
             Which::Output => (
@@ -209,7 +244,11 @@ impl Device {
             ),
         };
         let there = name.is_some();
-        self.name.set_subtitle(name.as_deref().unwrap_or(missing));
+        // The whole name fits below the title, not beside it.
+        self.name.set_use_subtitle(there);
+        if !there {
+            self.name.set_subtitle(missing);
+        }
         self.syncing.set(true);
         self.mute.set_sensitive(there);
         self.mute.set_active(muted && there);
@@ -226,18 +265,22 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let page = adw::PreferencesPage::new();
     let devices = adw::PreferencesGroup::new();
     devices.set_title("Devices");
-    devices.set_description(Some(
-        "The default output and microphone. Choosing other devices and per-app volumes are \
-         not here yet.",
-    ));
     page.add(&devices);
-    let audio = Audio::new();
-    let rows = [Which::Output, Which::Input].map(|which| Device::new(which, &audio, &devices));
-    for row in &rows {
+    let audio = Audio::with_devices();
+    let rows =
+        Rc::new([Which::Output, Which::Input].map(|which| Device::new(which, &audio, &devices)));
+    for row in &*rows {
+        row.offer(&audio.devices());
         row.show(&audio.state());
     }
+    let offered = rows.clone();
+    let choices = audio.subscribe_devices(move |devices| {
+        for row in &*offered {
+            row.offer(devices);
+        }
+    });
     let subscription = audio.subscribe(move |state| {
-        for row in &rows {
+        for row in &*rows {
             row.show(state);
         }
     });
@@ -257,6 +300,6 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     .collect();
     let mut view = View::groups(&page, groups);
     // Held for as long as the page.
-    view.keep((audio, subscription));
+    view.keep((audio, subscription, choices));
     view
 }

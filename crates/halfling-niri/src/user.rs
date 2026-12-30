@@ -137,19 +137,29 @@ pub fn check_config(niri: &Niri, validate: &dyn Fn(&Path) -> Validation) -> Resu
     let mut niri = niri.clone();
     niri.window_rules.clear();
     let files = crate::render(&niri, None, false).map_err(|error| error.0)?;
-    let scratch = Scratch::new().map_err(|error| error.to_string())?;
+    let scratch = Scratch::new().map_err(unchecked)?;
     for (name, text) in &files {
         let text = if *name == crate::ENTRY {
             crate::render::entry(None)
         } else {
             text.clone()
         };
-        fs::write(scratch.0.join(name), text).map_err(|error| error.to_string())?;
+        fs::write(scratch.0.join(name), text).map_err(unchecked)?;
     }
     match validate(&scratch.0.join(crate::ENTRY)) {
-        Validation::Invalid(error) => Err(crate::rules::plain(&error)),
+        Validation::Invalid(error) => {
+            Err(format!("niri refuses it: {}", crate::rules::plain(&error)))
+        }
         _ => Ok(()),
     }
+}
+
+/// Without room for a copy nothing can be said of the change, and it waits.
+fn unchecked(error: std::io::Error) -> String {
+    format!(
+        "it could not be checked with niri: {}: {error}",
+        std::env::temp_dir().display()
+    )
 }
 
 /// [`check_config`] with the niri on `PATH`.
@@ -219,7 +229,12 @@ mod tests {
         niri.binds = shortcuts::added(
             &niri.binds,
             "Mod+Alt+M",
-            shortcuts::command_bind("A \"b\"\n{", "sh -c 'echo \"x\"' \\ {}"),
+            shortcuts::command_bind("A \"b\"\n{", "sh -c 'echo \"x\"' \\ {}", true).unwrap(),
+        );
+        niri.binds = shortcuts::added(
+            &niri.binds,
+            "Mod+Alt+N",
+            shortcuts::command_bind("N", "a \"$(id) \n\\\\ '\" '\"#' '' /-", false).unwrap(),
         );
         assert_eq!(check_config_with_niri(&niri), Ok(()));
         niri.binds.insert(

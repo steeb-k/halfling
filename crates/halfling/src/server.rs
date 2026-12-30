@@ -111,7 +111,10 @@ fn serve(stream: &UnixStream, input: &Sender<Msg>) -> io::Result<()> {
             }
         };
         let quit = request == Request::Quit;
-        if matches!(request, Request::DisplayApply { .. }) {
+        if matches!(
+            request,
+            Request::DisplayApply { .. } | Request::DisplayReset
+        ) {
             lease.held = true;
             // Held open for as long as the change is pending, saying nothing.
             stream.set_read_timeout(None)?;

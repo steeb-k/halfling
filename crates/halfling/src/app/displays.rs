@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gtk::glib;
-use halfling_config::edit::{self, Change};
+use halfling_config::edit::{self, Change, Edit};
 use halfling_ipc::Response;
 use halfling_ipc::display::{ChangeEnd, Display, OutputChange};
 use halfling_niri::{Entry, Niri, Outcome, Verdict};
@@ -31,7 +31,8 @@ const OVERRIDDEN: &str = "The change did not take effect: another setting overri
 /// A change on its way to the screen.
 pub(super) struct Applying {
     id: u64,
-    changes: Vec<OutputChange>,
+    /// `None` takes away all that the user's file says about displays.
+    changes: Option<Vec<OutputChange>>,
     reply: mpsc::Sender<Response>,
     before: Vec<Display>,
     /// The file already said so.
@@ -48,7 +49,7 @@ fn error(message: impl Into<String>) -> Response {
 impl Shell {
     pub(super) fn apply_displays(
         &mut self,
-        changes: Vec<OutputChange>,
+        changes: Option<Vec<OutputChange>>,
         connection: u64,
         reply: mpsc::Sender<Response>,
     ) {
@@ -114,7 +115,11 @@ impl Shell {
         if let Some(problem) = loaded.errors.first() {
             return self.abandon(format!("Nothing was changed: {problem}"));
         }
-        let written = display_change::edits(&changes, &displays, &loaded.config.niri.outputs)
+        let edits = match &changes {
+            Some(changes) => display_change::edits(changes, &displays, &loaded.config.niri.outputs),
+            None => Ok(vec![Edit::unset(["niri", "outputs"])]),
+        };
+        let written = edits
             .and_then(|edits| edit::prepare(&self.paths, &edits).map_err(|error| error.to_string()))
             .and_then(|prepared| self.pending.write(id, &prepared));
         let change = match written {
@@ -177,7 +182,9 @@ impl Shell {
         let (id, before, changes) = (
             applying.id,
             applying.before.clone(),
-            applying.changes.clone(),
+            // What is not said is niri's to choose: there is nothing to compare
+            // with, and the person looking decides.
+            applying.changes.clone().unwrap_or_default(),
         );
         let (niri, input) = (self.niri.clone(), self.input.clone());
         thread::spawn(move || {

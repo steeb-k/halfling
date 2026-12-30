@@ -293,7 +293,7 @@ impl Page {
         if now.radius > 0 {
             let line = row(
                 &format!("Rounded corners, radius {}", now.radius),
-                "Every window. Set under niri's window settings.",
+                "Every window. Set under Windows and layout.",
             );
             line.add_suffix(&gtk::Label::new(Some("built in")));
             self.builtin_list.append(&line);

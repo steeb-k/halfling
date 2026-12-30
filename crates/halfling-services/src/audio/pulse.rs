@@ -62,11 +62,22 @@ impl Device {
     }
 }
 
+/// A device that can be made the default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// The server's name for it.
+    pub name: String,
+    pub description: String,
+}
+
 /// The default devices. Both `None` while there is no server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub output: Option<Device>,
     pub input: Option<Device>,
+    /// Every device, if they were asked for.
+    pub outputs: Vec<Choice>,
+    pub inputs: Vec<Choice>,
 }
 
 type Request = (u32, Command);
@@ -76,11 +87,16 @@ type Request = (u32, Command);
 pub(super) struct Connection {
     writer: Arc<Mutex<Option<mpsc::Sender<Request>>>>,
     asked: Arc<AtomicU32>,
+    /// All devices are looked at, not the default ones alone.
+    all: bool,
 }
 
 impl Connection {
-    pub fn open() -> (Self, UnboundedReceiver<Snapshot>) {
-        let connection = Self::default();
+    pub fn open(all: bool) -> (Self, UnboundedReceiver<Snapshot>) {
+        let connection = Self {
+            all,
+            ..Self::default()
+        };
         let (sender, receiver) = unbounded();
         let own = connection.clone();
         let spawned = thread::Builder::new()
@@ -149,7 +165,7 @@ impl Connection {
                 }
             })?;
 
-        let (mut session, first) = Session::new(version);
+        let (mut session, first) = Session::new(version, self.all);
         let send = |requests: Vec<Request>| {
             for request in requests {
                 // A writer that has gone also closes the connection.
@@ -203,6 +219,14 @@ impl Connection {
             device_name: None,
             volume,
         }));
+    }
+
+    pub fn set_default_output(&self, name: CString) {
+        self.ask(Command::SetDefaultSink(name));
+    }
+
+    pub fn set_default_input(&self, name: CString) {
+        self.ask(Command::SetDefaultSource(name));
     }
 
     pub fn set_output_muted(&self, output: &Device, mute: bool) {
@@ -301,6 +325,8 @@ enum Query {
     Server,
     Sink,
     Source,
+    Sinks,
+    Sources,
 }
 
 #[derive(Default)]
@@ -317,12 +343,14 @@ struct Session {
     asked: BTreeMap<u32, Query>,
     found: Snapshot,
     stale: bool,
+    all: bool,
 }
 
 impl Session {
-    fn new(version: u16) -> (Self, Vec<Request>) {
+    fn new(version: u16, all: bool) -> (Self, Vec<Request>) {
         let mut session = Self {
             version,
+            all,
             // 0 and 1 were the handshake's.
             seq: 2,
             asked: BTreeMap::new(),
@@ -395,6 +423,8 @@ impl Session {
                         }
                         Err(error) => log::warn!("cannot read the microphone: {error}"),
                     },
+                    Query::Sinks => self.found.outputs = self.choices(&mut cursor, false),
+                    Query::Sources => self.found.inputs = self.choices(&mut cursor, true),
                 }
                 if query != Query::Subscription {
                     self.finish(&mut step);
@@ -440,6 +470,37 @@ impl Session {
             step.send
                 .push(self.ask(Query::Source, Command::GetSourceInfo(which)));
         }
+        if self.all {
+            step.send
+                .push(self.ask(Query::Sinks, Command::GetSinkInfoList));
+            step.send
+                .push(self.ask(Query::Sources, Command::GetSourceInfoList));
+        }
+    }
+
+    /// The devices of a list; of sources, without the monitors of outputs. What
+    /// comes after one that cannot be read is left out.
+    fn choices(&self, cursor: &mut Cursor<&[u8]>, sources: bool) -> Vec<Choice> {
+        let mut choices = Vec::new();
+        while cursor.position() < cursor.get_ref().len() as u64 {
+            let read = device(cursor, self.version)
+                .and_then(|found| skip_rest(cursor, self.version).map(|()| found));
+            match read {
+                Ok((device, monitor_of)) => {
+                    if !(sources && monitor_of.is_some()) {
+                        choices.push(Choice {
+                            name: device.name,
+                            description: device.description,
+                        });
+                    }
+                }
+                Err(error) => {
+                    log::warn!("cannot read the list of audio devices: {error}");
+                    break;
+                }
+            }
+        }
+        choices
     }
 
     fn finish(&mut self, step: &mut Step) {
@@ -492,6 +553,48 @@ fn device(cursor: &mut Cursor<&[u8]>, version: u16) -> io::Result<(Device, Optio
         muted,
     };
     Ok((device, monitor))
+}
+
+/// Passes over what follows [`device`] in a list.
+fn skip_rest(cursor: &mut Cursor<&[u8]>, version: u16) -> io::Result<()> {
+    let mut skip = || -> Result<(), protocol::ProtocolError> {
+        let mut fields = protocol::TagStructReader::new(cursor, version);
+        fields.read_usec()?;
+        fields.read_string()?;
+        fields.read_u32()?;
+        let _: protocol::Props = fields.read()?;
+        fields.read_usec()?;
+        if version >= 15 {
+            let _: protocol::Volume = fields.read()?;
+            fields.read_u32()?;
+            fields.read_u32()?;
+            fields.read_index()?;
+        }
+        if version >= 16 {
+            for _ in 0..fields.read_u32()? {
+                fields.read_string()?;
+                fields.read_string()?;
+                fields.read_u32()?;
+                if version >= 24 {
+                    fields.read_u32()?;
+                }
+                if version >= 34 {
+                    fields.read_string()?;
+                    fields.read_u32()?;
+                }
+            }
+            fields.read_string()?;
+        }
+        if version >= 21 {
+            for _ in 0..fields.read_u8()? {
+                fields.read_tag()?;
+                fields.read_u8()?;
+                let _: protocol::Props = fields.read()?;
+            }
+        }
+        Ok(())
+    };
+    skip().map_err(invalid)
 }
 
 #[cfg(test)]
@@ -571,7 +674,7 @@ mod tests {
 
     #[test]
     fn a_round_finds_the_default_devices() {
-        let (mut session, first) = Session::new(VERSION);
+        let (mut session, first) = Session::new(VERSION, false);
         assert!(matches!(first[0].1, Command::Subscribe(_)));
         assert!(matches!(first[1].1, Command::GetServerInfo));
         let step = answer_round(&mut session, first[1].0, None);
@@ -586,7 +689,7 @@ mod tests {
 
     #[test]
     fn a_monitor_is_not_a_microphone() {
-        let (mut session, first) = Session::new(VERSION);
+        let (mut session, first) = Session::new(VERSION, false);
         let step = answer_round(&mut session, first[1].0, Some(3));
         assert_eq!(step.snapshot.unwrap().input, None);
     }
@@ -611,8 +714,57 @@ mod tests {
     }
 
     #[test]
+    fn every_device_is_listed_where_asked_for() {
+        let (mut session, first) = Session::new(VERSION, true);
+        let step = session
+            .handle(&reply(first[1].0, &server("speakers", "mic")))
+            .unwrap();
+        assert!(matches!(
+            step.send[2..],
+            [
+                (_, Command::GetSinkInfoList),
+                (_, Command::GetSourceInfoList)
+            ]
+        ));
+        let mut second = sink();
+        second.name = c"hdmi".into();
+        second.description = None;
+        // A format the crate does not know, in the first of two.
+        let mut sinks = reply(step.send[2].0, &sink());
+        let encoding = sinks.len() - 3;
+        sinks[encoding] = 7;
+        let head = reply(0, &sink()).len() - body_length(&sink());
+        sinks.extend(&reply(0, &second)[head..]);
+
+        let mut monitor = source(Some(3));
+        monitor.name = c"speakers.monitor".into();
+        let mut sources = reply(step.send[3].0, &monitor);
+        sources.extend(&reply(0, &source(None))[head..]);
+
+        session.handle(&reply(step.send[0].0, &sink())).unwrap();
+        session
+            .handle(&reply(step.send[1].0, &source(None)))
+            .unwrap();
+        session.handle(&sinks).unwrap();
+        let found = session.handle(&sources).unwrap().snapshot.unwrap();
+        let names = |list: &[Choice]| -> Vec<String> {
+            list.iter().map(|one| one.description.clone()).collect()
+        };
+        assert_eq!(names(&found.outputs), ["Speakers", "hdmi"]);
+        assert_eq!(names(&found.inputs), ["mic"]);
+    }
+
+    /// How long the contents are without the head of the reply.
+    fn body_length<T: protocol::CommandReply>(contents: &T) -> usize {
+        let bytes = reply(0, contents);
+        let mut cursor = Cursor::new(bytes.as_slice());
+        Command::read_tag_prefixed(&mut cursor, VERSION).unwrap();
+        bytes.len() - cursor.position() as usize
+    }
+
+    #[test]
     fn a_change_during_a_round_starts_another() {
-        let (mut session, first) = Session::new(VERSION);
+        let (mut session, first) = Session::new(VERSION, false);
         for _ in 0..3 {
             assert!(session.handle(&event()).unwrap().send.is_empty());
         }
@@ -628,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_device_that_is_gone_is_none_and_a_refusal_is_checked() {
-        let (mut session, first) = Session::new(VERSION);
+        let (mut session, first) = Session::new(VERSION, false);
         let step = session
             .handle(&reply(first[1].0, &server("gone", "gone")))
             .unwrap();

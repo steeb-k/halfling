@@ -146,6 +146,7 @@ struct Page {
     written: Rc<dyn Fn()>,
     rules: Rc<Rules>,
     layouts: adw::PreferencesGroup,
+    special: adw::PreferencesGroup,
     system: adw::SwitchRow,
     rows: RefCell<Vec<gtk::Widget>>,
     choices: Vec<adw::ComboRow>,
@@ -164,24 +165,27 @@ impl Page {
         )
     }
 
-    fn write(self: &Rc<Self>, edits: &[Edit]) {
-        match self.store.change(edits) {
+    fn write(self: &Rc<Self>, edits: &[Edit]) -> Result<(), String> {
+        let written = self.store.change(edits);
+        match &written {
             Ok(()) => {
                 self.layouts.set_description(None);
                 (self.written)();
             }
             Err(error) => {
                 self.layouts
-                    .set_description(Some(&glib::markup_escape_text(&error)));
+                    .set_description(Some(&glib::markup_escape_text(error)));
                 self.shown.replace(None);
             }
         }
         self.fill();
+        written
     }
 
     fn write_layouts(self: &Rc<Self>, chosen: &[Chosen]) {
         let (layout, variant) = xkb::joined(chosen);
-        self.write(&[
+        // The page says why, if it is refused.
+        let _ = self.write(&[
             Edit::set(LAYOUT.iter().copied(), Scalar::Text(layout)),
             Edit::set(VARIANT.iter().copied(), Scalar::Text(variant)),
         ]);
@@ -313,10 +317,11 @@ impl Page {
             row.set_selected(at.map_or(0, |at| at as u32 + 1));
             row.set_sensitive(theirs.is_none());
             row.set_visible(!names.is_empty());
-            if group == "grp" && chosen.iter().any(|o| *o == "grp:win_space_toggle") {
-                row.set_subtitle("Mod+Space opens the launcher, so this one does not switch");
-            } else {
-                row.set_subtitle("");
+            if group == "grp" {
+                let taken = chosen.iter().any(|o| *o == "grp:win_space_toggle");
+                self.special.set_description(
+                    taken.then_some("Mod+Space opens the launcher, so it does not switch layouts"),
+                );
             }
         }
         self.syncing.set(false);
@@ -391,9 +396,21 @@ impl Page {
                 let weak = Rc::downgrade(self);
                 let name = option.name.clone();
                 row.connect_active_notify(move |row| {
-                    if let Some(page) = weak.upgrade() {
-                        let options = xkb::with_option(&page.config().2, &name, row.is_active());
-                        page.write(&[Edit::set(OPTIONS.iter().copied(), Scalar::Text(options))]);
+                    let Some(page) = weak.upgrade() else { return };
+                    let set = page.config().2;
+                    let on = row.is_active();
+                    // As when it is put back below.
+                    if xkb::split_options(&set).contains(&name) == on {
+                        return;
+                    }
+                    let options = xkb::with_option(&set, &name, on);
+                    let edit = Edit::set(OPTIONS.iter().copied(), Scalar::Text(options));
+                    match page.write(&[edit]) {
+                        Ok(()) => row.set_subtitle(&name),
+                        Err(error) => {
+                            row.set_subtitle(&format!("Not changed: {error}"));
+                            row.set_active(!on);
+                        }
                     }
                 });
                 expander.add_row(&row);
@@ -433,6 +450,8 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         .map(|&(_, title, _)| {
             let row = adw::ComboRow::new();
             row.set_title(title);
+            // The names are long.
+            row.set_use_subtitle(true);
             special.add(&row);
             row
         })
@@ -456,6 +475,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         written,
         rules,
         layouts,
+        special,
         system,
         rows: RefCell::default(),
         choices,
@@ -484,7 +504,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
                 .and_then(|at| page.rules.options_of(group).nth(at))
                 .map(|entry| entry.name.clone());
             let options = xkb::with_choice(&page.config().2, group, choice.as_deref());
-            page.write(&[Edit::set(OPTIONS.iter().copied(), Scalar::Text(options))]);
+            let _ = page.write(&[Edit::set(OPTIONS.iter().copied(), Scalar::Text(options))]);
         });
     }
     let weak = Rc::downgrade(&keyboard);

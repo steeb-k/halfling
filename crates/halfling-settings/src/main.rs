@@ -119,6 +119,7 @@ fn main() -> glib::ExitCode {
         // Presented when told which page to show.
         .visible_on_activate(false)
         .run::<window::Window>(());
+    store::finish();
     glib::ExitCode::SUCCESS
 }
 

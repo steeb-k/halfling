@@ -448,6 +448,15 @@ fn accept(paths: &Paths, file: &Path, new: &str, before: &Loaded) -> Result<(), 
     {
         return Err(format!("unknown key `{}`", warning.key));
     }
+    // A key halfling will not take, unless a person's own hand put it there.
+    let had = working(&before.config.niri.binds);
+    if let Some((key, reason)) = working(&after.config.niri.binds)
+        .keys()
+        .filter(|key| !had.contains_key(*key))
+        .find_map(|key| crate::shortcuts::refusal(key).map(|reason| (key.clone(), reason)))
+    {
+        return Err(format!("{key} cannot be a shortcut. {reason}"));
+    }
     Ok(())
 }
 
@@ -1844,7 +1853,7 @@ mod bind_tests {
         let added = shortcuts::added(
             &now(),
             "Mod+Alt+M",
-            shortcuts::command_bind("M \"q\"\n", "a b"),
+            shortcuts::command_bind("M \"q\"\n", "a b", false).unwrap(),
         );
         commit(&paths, &added);
         commit(&paths, &shortcuts::disabled(&now(), &named("M \"q\"\n")));
@@ -1855,6 +1864,45 @@ mod bind_tests {
 
         // Made from a table that is no longer the file's.
         assert!(prepare_binds(&paths, &base, &Binds::new()).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keys_that_are_not_halflings_are_refused_on_every_way_in() {
+        let (dir, paths) = scratch("binds-refused");
+        let file = dir.join("config.toml");
+        for key in [
+            "Ctrl+Shift+R",
+            "shift+control+r",
+            "Mod+grave",
+            "F5",
+            "Alt+Tab",
+        ] {
+            let path = format!("niri.binds.\"{key}\"");
+            let bind = "{ action = \"close-window\" }";
+            for (path, value) in [
+                (format!("{path}.action"), "close-window".to_owned()),
+                (path.clone(), bind.to_owned()),
+                ("niri.binds".into(), format!("{{ \"{key}\" = {bind} }}")),
+                (
+                    "niri".into(),
+                    format!("{{ binds = {{ \"{key}\" = {bind} }} }}"),
+                ),
+            ] {
+                let error = set(&paths, &path, &value).unwrap_err().to_string();
+                assert!(error.contains("cannot be a shortcut"), "{path}: {error}");
+            }
+        }
+        assert!(!file.exists());
+        for key in ["Mod+Alt+Y", "Print", "XF86AudioPlay"] {
+            set(&paths, &format!("niri.binds.\"{key}\".action"), "quit").unwrap();
+        }
+        // One written by hand is left alone, and in nobody's way.
+        fs::write(&file, "[niri.binds]\nF5 = { action = \"quit\" }\n").unwrap();
+        set(&paths, "bar.size", "40").unwrap();
+        set(&paths, "niri.binds.F5.title", "Mine").unwrap();
+        set(&paths, "niri.binds.F5.disabled", "true").unwrap();
+        assert!(set(&paths, "niri.binds.F5.disabled", "false").is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 

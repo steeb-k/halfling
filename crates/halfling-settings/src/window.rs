@@ -397,6 +397,9 @@ impl SimpleComponent for Window {
                 }
             }
             Msg::AskReset => {
+                if let Some(reset) = &self.view(self.page).reset {
+                    return reset();
+                }
                 let input = sender.input_sender().clone();
                 reset::ask(
                     &self.root,

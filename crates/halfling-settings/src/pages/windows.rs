@@ -611,6 +611,7 @@ impl Widths {
     ) {
         let changed = Rc::new(changed);
         let settle = Settle::default();
+        let waiting = settle.clone();
         let weak = Rc::downgrade(self);
         let (kind, spin) = (width.kind.clone(), width.spin.clone());
         let now = changed.clone();
@@ -620,7 +621,9 @@ impl Widths {
             if page.syncing.get() {
                 return;
             }
-            // Another measure starts somewhere sensible.
+            // Another measure starts somewhere sensible, and an amount of the
+            // old one still on its way is not of this one.
+            waiting.cancel();
             page.syncing.set(true);
             let selected = kind.selected().checked_sub(u32::from(auto));
             spin_kind.set_visible(selected.is_some());

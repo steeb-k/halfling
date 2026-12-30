@@ -196,10 +196,13 @@ fn capture(parent: &gtk::Widget, take: Rc<Take>) {
                 | gdk::Key::Up
                 | gdk::Key::Down
         );
-        if plain && (moving || typing) {
+        let chord = chord_of(engraved(&widget, keycode, key), held);
+        // Print and the media keys do nothing in the entry, and may be alone.
+        let alone = chord.as_deref().is_some_and(|c| refusal(c).is_none());
+        if plain && (moving || (typing && !alone)) {
             return glib::Propagation::Proceed;
         }
-        match chord_of(engraved(&widget, keycode, key), held) {
+        match chord {
             Some(chord) => {
                 offer(chord);
                 glib::Propagation::Stop
@@ -249,6 +252,15 @@ fn losers(current: &Binds, new: &Binds, own: Option<&Action>) -> Vec<String> {
         }
     }
     lost
+}
+
+/// Without it the words go to the program as they are.
+fn shell_row(on: bool) -> adw::SwitchRow {
+    let row = adw::SwitchRow::new();
+    row.set_title("Run in a shell");
+    row.set_subtitle("Needed for pipes, variables and wildcards");
+    row.set_active(on);
+    row
 }
 
 struct Page {
@@ -623,8 +635,10 @@ impl Page {
         let command = adw::EntryRow::new();
         command.set_title("Command");
         command.set_text(&shortcut.action.command().unwrap_or_default());
+        let shell = shell_row(shortcut.action.in_shell());
         group.add(&name);
         group.add(&command);
+        group.add(&shell);
         let save = adw::ButtonRow::new();
         save.set_title("Save name and command");
         group.add(&save);
@@ -639,7 +653,10 @@ impl Page {
                 return page.tell("A command needs a name and something to run.");
             }
             let binds = page.binds();
-            let bind = shortcuts::command_bind(&name, &command);
+            let bind = match shortcuts::command_bind(&name, &command, shell.is_active()) {
+                Ok(bind) => bind,
+                Err(reason) => return page.tell(&reason),
+            };
             let new = shortcuts::replaced(&binds, &shortcut, &bind);
             if let Some((_, edited)) = page.editor.borrow_mut().as_mut() {
                 *edited = Action::of(&bind);
@@ -659,15 +676,16 @@ impl Page {
         name.set_title("Name");
         let command = adw::EntryRow::new();
         command.set_title("Command");
+        let shell = shell_row(false);
         group.add(&name);
         group.add(&command);
+        group.add(&shell);
         body.add(&group);
         let next = adw::PreferencesGroup::new();
         let why = gtk::Label::new(None);
         why.add_css_class("error");
         why.set_wrap(true);
         why.set_visible(false);
-        next.set_description(Some("The command runs in a shell."));
         let keys = adw::ButtonRow::new();
         keys.set_title("Choose the keys");
         next.add(&keys);
@@ -683,8 +701,15 @@ impl Page {
                 why.set_visible(true);
                 return;
             }
+            let bind = match shortcuts::command_bind(&title, &line, shell.is_active()) {
+                Ok(bind) => bind,
+                Err(reason) => {
+                    why.set_label(&reason);
+                    why.set_visible(true);
+                    return;
+                }
+            };
             why.set_visible(false);
-            let bind = shortcuts::command_bind(&title, &line);
             let (weak, shut) = (Rc::downgrade(&page), shut.clone());
             capture(
                 keys.upcast_ref(),

@@ -3,7 +3,9 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::fs;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 #[cfg(test)]
 use halfling_config::edit::Scalar;
@@ -11,6 +13,9 @@ use halfling_config::edit::{self, Edit, Prepared};
 use halfling_config::shortcuts::Binds;
 use halfling_config::{Loaded, Origin, Origins, Paths};
 use halfling_niri::{UserKdl, check_config_with_niri};
+
+/// The longest the program stays for it. niri has 5 s for each answer.
+const FINISH: Duration = Duration::from_secs(15);
 
 /// The files' text, to notice changes by.
 type Contents = Vec<Option<Vec<u8>>>;
@@ -28,6 +33,31 @@ pub struct Store {
     /// The shell brings niri's files up to the config. Without it, this
     /// program does.
     shell: Cell<bool>,
+    /// Something was left to the shell since it last answered.
+    left: Cell<bool>,
+}
+
+/// The one thread that brings niri's files up to the config.
+#[derive(Default)]
+struct Generating {
+    running: bool,
+    /// Something changed since it last read the config.
+    again: bool,
+}
+
+static GENERATING: Mutex<Generating> = Mutex::new(Generating {
+    running: false,
+    again: false,
+});
+static GENERATED: Condvar = Condvar::new();
+
+fn generating() -> MutexGuard<'static, Generating> {
+    GENERATING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits for niri's files, before the program ends.
+pub fn finish() {
+    let _ = GENERATED.wait_timeout_while(generating(), FINISH, |now| now.running);
 }
 
 impl Store {
@@ -39,6 +69,7 @@ impl Store {
             snapshot,
             user_kdl,
             shell: Cell::new(true),
+            left: Cell::default(),
         }
     }
 
@@ -65,6 +96,10 @@ impl Store {
 
     pub fn set_shell(&self, running: bool) {
         self.shell.set(running);
+        // It went before it could have seen the last changes, perhaps.
+        if self.left.replace(false) && !running {
+            self.generate();
+        }
     }
 
     /// Reads the files again. True if anything changed.
@@ -111,7 +146,7 @@ impl Store {
             if let Err(error) = check_config_with_niri(&after.config.niri)
                 && check_config_with_niri(&self.loaded().config.niri).is_ok()
             {
-                return Err(format!("niri refuses it: {error}"));
+                return Err(error);
             }
         }
         prepared.commit().map_err(|error| error.to_string())?;
@@ -124,18 +159,38 @@ impl Store {
 
     /// Brings niri's files up to the config, if there is no shell to.
     pub fn generate(&self) {
-        if self.shell.get() || self.paths.niri.is_none() {
+        if self.paths.niri.is_none() {
             return;
         }
+        if self.shell.get() {
+            self.left.set(true);
+            return;
+        }
+        let mut now = generating();
+        now.again = true;
+        if std::mem::replace(&mut now.running, true) {
+            return;
+        }
+        drop(now);
         let paths = self.paths.clone();
         thread::spawn(move || {
-            let loaded = halfling_config::load(&paths);
-            halfling_niri::apply(
-                &loaded,
-                &paths,
-                "halfling-settings",
-                halfling_niri::Request::default(),
-            );
+            loop {
+                {
+                    let mut now = generating();
+                    if !std::mem::replace(&mut now.again, false) {
+                        now.running = false;
+                        GENERATED.notify_all();
+                        return;
+                    }
+                }
+                let loaded = halfling_config::load(&paths);
+                halfling_niri::apply(
+                    &loaded,
+                    &paths,
+                    "halfling-settings",
+                    halfling_niri::Request::default(),
+                );
+            }
         });
     }
 }
