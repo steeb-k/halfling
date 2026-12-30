@@ -195,16 +195,35 @@ pub fn start_directory(
 }
 
 /// Whether a link a program printed may be opened. Output is not to be trusted
-/// to choose what handles it.
+/// to choose what handles it, nor to have a program or a launcher started.
 pub fn openable(link: &str) -> bool {
+    if link.chars().any(|c| c.is_control() || c == ' ') {
+        return false;
+    }
+    if link
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+    {
+        return local_path(link, &glib::host_name()).is_some_and(|path| only_read(&path));
+    }
     let Some((scheme, rest)) = link.split_once(':') else {
         return false;
     };
-    ["http", "https", "ftp", "file", "mailto"]
+    ["http", "https", "ftp", "mailto"]
         .iter()
         .any(|known| scheme.eq_ignore_ascii_case(known))
         && !rest.is_empty()
-        && !link.chars().any(|c| c.is_control() || c == ' ')
+}
+
+/// A folder, or a file that opening does not run.
+fn only_read(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    let launcher = path
+        .extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case("desktop"));
+    path.metadata().is_ok_and(|found| {
+        found.is_dir() || found.is_file() && !launcher && found.permissions().mode() & 0o111 == 0
+    })
 }
 
 /// The bar, as far as it bears on the room there is.
@@ -388,6 +407,33 @@ mod tests {
         ] {
             assert!(!openable(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_local_link_never_starts_anything() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("halfling-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, mode, opens) in [
+            ("notes.txt", 0o644, true),
+            ("run.sh", 0o755, false),
+            ("App.desktop", 0o644, false),
+            ("App.DESKTOP", 0o644, false),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, "").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            for link in [
+                format!("file://{}", path.display()),
+                format!("FILE://localhost{}", path.display()),
+            ] {
+                assert_eq!(openable(&link), opens, "{link}");
+            }
+            assert!(!openable(&format!("file://elsewhere{}", path.display())));
+        }
+        assert!(!openable("file:///dev/null"));
+        assert!(!openable("file:///no/such/file"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

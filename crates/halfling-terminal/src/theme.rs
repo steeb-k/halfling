@@ -51,10 +51,13 @@ pub fn css(config: &Terminal, accent: Accent, dark: bool) -> String {
          .halfling-terminal .terminal-bar button, .halfling-terminal .terminal-bar entry {{ \
          min-height: 44px; min-width: 44px; }}\n\
          .halfling-terminal tabbar .box {{ padding-top: 0; padding-bottom: 0; }}\n\
-         .halfling-terminal tabbar tab {{ min-height: 44px; }}\n\
+         .halfling-terminal tabbar tab {{ min-height: 44px; padding-top: 0; \
+         padding-bottom: 0; }}\n\
+         .halfling-terminal tabbar .end-action {{ padding-top: 0; padding-bottom: 0; }}\n\
          .halfling-terminal tabbar tabbox {{ padding-top: 0; padding-bottom: 0; }}\n\
          .halfling-terminal tabbar tab button {{ min-width: 44px; min-height: 44px; }}\n\
-         .halfling-terminal tabbar .end-action button {{ min-width: 44px; min-height: 44px; }}\n\
+         .halfling-terminal tabbar .end-action button {{ min-width: 44px; min-height: 44px; \
+         padding: 0; }}\n\
          .halfling-terminal popover.menu modelbutton {{ min-height: 44px; }}\n",
         accent = accent.css(),
     )

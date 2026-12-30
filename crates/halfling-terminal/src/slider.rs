@@ -8,10 +8,12 @@
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, graphene, gsk};
+use gtk::{gdk, graphene};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum View {
+    /// Nothing that can be seen. Not nothing at all: GTK then gives the
+    /// surface no buffer, and it is neither there for niri nor gets the keyboard.
     #[default]
     Nothing,
     /// The child itself.
@@ -84,7 +86,12 @@ mod imp {
             };
             let (width, height) = (widget.width() as f32, widget.height() as f32);
             let (position, alpha) = match self.view.get() {
-                View::Nothing => return,
+                View::Nothing => {
+                    return snapshot.append_color(
+                        &gdk::RGBA::new(0.0, 0.0, 0.0, 1.0 / 255.0),
+                        &graphene::Rect::new(0.0, 0.0, 1.0, 1.0),
+                    );
+                }
                 View::Live => return widget.snapshot_child(&child, snapshot),
                 View::Slid(position) => (position, 1.0),
                 View::Faded(alpha) => (1.0, alpha),
@@ -97,11 +104,11 @@ mod imp {
             snapshot.save();
             snapshot.translate(&graphene::Point::new(0.0, offset as f32));
             match self.frozen.borrow().as_ref() {
-                Some((texture, w, h)) => snapshot.append_scaled_texture(
-                    texture,
-                    gsk::ScalingFilter::Linear,
-                    &graphene::Rect::new(0.0, 0.0, *w, *h),
-                ),
+                // Not a scaled texture: GTK draws those by way of a picture in
+                // logical pixels, and the text would turn sharp only at rest.
+                Some((texture, w, h)) => {
+                    snapshot.append_texture(texture, &graphene::Rect::new(0.0, 0.0, *w, *h));
+                }
                 None => widget.snapshot_child(&child, snapshot),
             }
             snapshot.restore();
@@ -125,7 +132,7 @@ impl Slider {
         slider
     }
 
-    fn scale(&self) -> f64 {
+    pub fn scale(&self) -> f64 {
         self.native()
             .and_then(|native| native.surface())
             .map_or(1.0, |surface| surface.scale())

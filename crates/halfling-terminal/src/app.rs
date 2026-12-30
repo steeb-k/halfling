@@ -17,8 +17,9 @@ use halfling_lockinfo::supervise::Status;
 use halfling_niri::Niri;
 use vte::prelude::*;
 
-use crate::anim::{Motion, Phase, Style};
+use crate::anim::{Motion, Phase, Screen, Style};
 use crate::child::{self, Account};
+use crate::hold::Held;
 use crate::logic::{self, Do, Shortcut};
 use crate::server::Call;
 use crate::slider::{Slider, View};
@@ -33,6 +34,10 @@ const PROMPT: Duration = Duration::from_millis(250);
 const LOCK_LOOK: Duration = Duration::from_millis(500);
 /// The longest the slide waits for the surface's first frame.
 const FIRST_FRAME: Duration = Duration::from_millis(500);
+/// How long the slide waits for the keyboard, which comes a frame or two after
+/// the surface: the cursor is drawn hollow without it, and would fill in when
+/// the slide ends.
+const KEYBOARD: Duration = Duration::from_millis(60);
 
 /// What the strip above the tabs is showing.
 #[derive(Default)]
@@ -53,6 +58,8 @@ struct Frames {
     last: i64,
     longest: i64,
     freeze: Duration,
+    /// From the surface being asked for to the start of the motion.
+    waited: Duration,
 }
 
 pub struct App {
@@ -60,7 +67,7 @@ pub struct App {
     main_loop: glib::MainLoop,
     paths: Paths,
     config: RefCell<Config>,
-    account: Account,
+    account: RefCell<Account>,
     niri: Niri,
     lock: Option<Files>,
     window: gtk::Window,
@@ -73,6 +80,10 @@ pub struct App {
     motion: RefCell<Motion>,
     frames: RefCell<Frames>,
     ticking: Cell<bool>,
+    /// Programs made to wait while the terminal moves.
+    held: RefCell<Vec<Held>>,
+    /// The picture was taken before a new shell had said anything.
+    silent: Cell<bool>,
     /// Bumped when hidden: a frame callback of an earlier showing ends itself.
     showing: Cell<u64>,
     /// Opening waits for the surface, and for a new shell's first words.
@@ -93,23 +104,6 @@ impl App {
     pub fn start(main_loop: &glib::MainLoop, requests: UnboundedReceiver<Call>) -> Rc<Self> {
         let paths = Paths::from_env();
         let config = load(&paths);
-        let user = halfling_lockinfo::user::current();
-        let account = match user {
-            Some(user) => Account {
-                name: user.name,
-                home: user.home,
-                shell: user.shell,
-            },
-            None => {
-                log::error!("no passwd entry; using {}", child::FALLBACK);
-                Account {
-                    name: String::new(),
-                    home: "/".into(),
-                    shell: child::FALLBACK.into(),
-                }
-            }
-        };
-
         let window = gtk::Window::new();
         window.init_layer_shell();
         window.set_namespace(Some(NAMESPACE));
@@ -161,7 +155,7 @@ impl App {
             main_loop: main_loop.clone(),
             paths,
             config: RefCell::new(config),
-            account,
+            account: RefCell::new(account()),
             niri: Niri::from_env(),
             lock: Files::from_env(),
             window,
@@ -174,6 +168,8 @@ impl App {
             motion: RefCell::default(),
             frames: RefCell::default(),
             ticking: Cell::default(),
+            held: RefCell::default(),
+            silent: Cell::default(),
             showing: Cell::default(),
             waiting: Cell::default(),
             presented: Cell::new(Instant::now()),
@@ -277,6 +273,7 @@ impl App {
             self.new_tab();
         }
         let style = self.style();
+        self.hold(style);
         if !self.window.is_visible() {
             self.place();
             self.motion.borrow_mut().snap_hidden();
@@ -311,6 +308,30 @@ impl App {
         self.frames.replace(Frames::default());
     }
 
+    /// Programs that are printing wait until the motion is over.
+    fn hold(&self, style: Style) {
+        if style == Style::None || !self.held.borrow().is_empty() {
+            return;
+        }
+        let held: Vec<_> = self
+            .tabs
+            .borrow()
+            .iter()
+            .filter_map(|tab| tab.hold())
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        self.held.replace(held);
+        // Not for long, whatever becomes of the motion.
+        let turn = self.turn.get();
+        self.later(Duration::from_secs(1), move |app| {
+            if app.turn.get() == turn {
+                app.held.take();
+            }
+        });
+    }
+
     fn close(&self) {
         if !self.window.is_visible() || !self.motion.borrow().opening() {
             return;
@@ -326,6 +347,7 @@ impl App {
             self.hidden();
             return;
         }
+        self.hold(style);
         self.freeze();
         self.show_position(style);
         self.start_ticking();
@@ -340,6 +362,7 @@ impl App {
 
     /// Unmapped: nothing drawn, no input, no keyboard. The programs go on.
     fn hidden(&self) {
+        self.held.take();
         self.waiting.set(None);
         self.showing.set(self.showing.get() + 1);
         self.ticking.set(false);
@@ -397,9 +420,13 @@ impl App {
     /// Takes the picture, unless something has changed that is not yet laid
     /// out; then the terminal itself is moved for a frame.
     fn freeze(&self) {
-        if !self.slider.is_frozen() && self.slider.drawn() {
+        let said = self.current().is_none_or(|tab| tab.spoke.get());
+        // A slow shell's prompt gets into the picture when it comes.
+        let old = self.slider.is_frozen() && !(self.silent.get() && said);
+        if !old && self.slider.drawn() {
             let started = Instant::now();
             if self.slider.freeze() {
+                self.silent.set(!said);
                 self.frames.borrow_mut().freeze = started.elapsed();
             }
         }
@@ -443,7 +470,9 @@ impl App {
             let Some(app) = weak.upgrade().filter(|app| app.showing.get() == showing) else {
                 return glib::ControlFlow::Break;
             };
-            let more = app.tick(clock.frame_time());
+            let now = clock.frame_time();
+            let frame = clock.refresh_info(now).0;
+            let more = app.tick(now, if frame > 0 { frame } else { 16_667 });
             app.ticking.set(more);
             if more {
                 glib::ControlFlow::Continue
@@ -453,8 +482,9 @@ impl App {
         });
     }
 
-    /// One frame. False once at rest.
-    fn tick(&self, now: i64) -> bool {
+    /// The frame at `now`; the next is due `frame` later, in microseconds.
+    /// False once at rest.
+    fn tick(&self, now: i64, frame: i64) -> bool {
         // Not laid out until a first frame, which shows nothing.
         if self.slider.width() <= 1 || self.slider.height() <= 1 {
             return self.window.is_visible();
@@ -465,6 +495,9 @@ impl App {
             if !self.slider.drawn() && self.presented.get().elapsed() < FIRST_FRAME {
                 return true;
             }
+            if !self.window.is_active() && self.presented.get().elapsed() < KEYBOARD {
+                return true;
+            }
             let ready = self
                 .current()
                 .is_none_or(|tab| tab.spoke.get() || tab.dead.get());
@@ -472,6 +505,7 @@ impl App {
                 return true;
             }
             self.waiting.set(None);
+            self.frames.borrow_mut().waited = self.presented.get().elapsed();
         }
         let style = self.style();
         let phase = self.motion.borrow().phase();
@@ -486,9 +520,14 @@ impl App {
             frames.last = now;
             frames.count += 1;
         }
-        let more = self.motion.borrow_mut().step(now, style);
+        let screen = Screen {
+            frame: frame as f64 / 1e6,
+            pixel: 1.0 / (f64::from(self.slider.height()) * self.slider.scale()),
+        };
+        let more = self.motion.borrow_mut().step(now, style, screen);
         self.show_position(style);
         if !more {
+            self.held.take();
             self.log_frames();
             if self.motion.borrow().phase() == Phase::Hidden {
                 self.hidden();
@@ -508,11 +547,12 @@ impl App {
             "close"
         };
         log::info!(
-            "slide {way}: {} frames in {:.1} ms, longest gap {:.1} ms, picture taken in {:.1} ms",
+            "slide {way}: {} frames in {:.1} ms, longest gap {:.1} ms, picture taken in {:.1} ms, begun after {:.1} ms",
             frames.count,
             (frames.last - frames.first) as f64 / 1000.0,
             frames.longest as f64 / 1000.0,
             frames.freeze.as_secs_f64() * 1000.0,
+            frames.waited.as_secs_f64() * 1000.0,
         );
     }
 
@@ -762,7 +802,7 @@ impl App {
     }
 
     fn retitle(&self) {
-        let home = child::home(&self.account);
+        let home = child::home(&self.account.borrow());
         for index in 0..self.tab_view.n_pages() {
             let page = self.tab_view.nth_page(index);
             if let Some(tab) = self.tab_of(&page) {
@@ -777,7 +817,9 @@ impl App {
             return;
         }
         self.dismiss();
-        let home = child::home(&self.account);
+        // The shell may have been changed since the last one.
+        let account = account();
+        let home = child::home(&account);
         // A new tab is zoomed as the others are.
         let scale = self.current().map_or(1.0, |tab| tab.terminal.font_scale());
         let directory = self.current().map_or_else(
@@ -797,7 +839,8 @@ impl App {
         let page = self.tab_view.append(&tab.widget);
         page.set_title("Terminal");
         self.tab_view.set_selected_page(&page);
-        tab.start(&config.terminal.command, &self.account, &directory);
+        tab.start(&config.terminal.command, &account, &directory);
+        self.account.replace(account);
         self.slider.thaw();
     }
 
@@ -887,11 +930,17 @@ impl App {
         clipboard.append(Some("Copy"), Some("term.copy"));
         clipboard.append(Some("Paste"), Some("term.paste"));
         menu.append_section(None, &clipboard);
-        if link.is_some() {
+        if let Some(link) = &link {
             let links = gio::Menu::new();
             links.append(Some("Open Link"), Some("term.open-link"));
             links.append(Some("Copy Link"), Some("term.copy-link"));
-            menu.append_section(None, &links);
+            // Its text need not say where it goes.
+            let mut short: String = logic::clean(link);
+            if let Some((at, _)) = short.char_indices().nth(40) {
+                short.truncate(at);
+                short.push('…');
+            }
+            menu.append_section(Some(&short), &links);
         }
         let tabs = gio::Menu::new();
         tabs.append(Some("Find"), Some("term.find"));
@@ -900,6 +949,8 @@ impl App {
         menu.append_section(None, &tabs);
         self.link.replace(link);
         self.enable("copy", tab.terminal.has_selection());
+        // The menu names the link; the tooltip would lie over it.
+        tab.terminal.set_tooltip_text(None);
         tab.terminal.set_context_menu_model(Some(&menu));
     }
 
@@ -964,9 +1015,33 @@ impl App {
             return;
         }
         let confirm = self.config.borrow().terminal.confirm_multiline_paste;
-        if !logic::ask_before_paste(&text, confirm, false)
-            || !logic::ask_before_paste(&text, confirm, tab.bracketed_paste())
-        {
+        if !logic::ask_before_paste(&text, confirm, false) {
+            tab.terminal.paste_text(&text);
+            tab.terminal.grab_focus();
+            return;
+        }
+        // At the end of a frame VTE has shown all it has read.
+        let Some(clock) = self.slider.frame_clock() else {
+            return;
+        };
+        let (weak, of, clip) = (self.weak.clone(), Rc::downgrade(tab), Cell::new(Some(text)));
+        let handler = Rc::new(Cell::new(None));
+        let own = handler.clone();
+        handler.set(Some(clock.connect_after_paint(move |clock| {
+            if let Some(handler) = own.take() {
+                clock.disconnect(handler);
+            }
+            if let (Some(app), Some(tab), Some(text)) = (weak.upgrade(), of.upgrade(), clip.take())
+            {
+                app.paste_lines(&tab, text);
+            }
+        })));
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
+    }
+
+    /// Several lines: at once if the program takes them as one paste.
+    fn paste_lines(&self, tab: &Rc<Tab>, text: String) {
+        if tab.bracketed_paste() {
             tab.terminal.paste_text(&text);
             tab.terminal.grab_focus();
             return;
@@ -1350,6 +1425,24 @@ impl App {
             Shortcut::ZoomIn => zoom(|scale| scale * 1.1),
             Shortcut::ZoomOut => zoom(|scale| scale / 1.1),
             Shortcut::ZoomReset => zoom(|_| 1.0),
+        }
+    }
+}
+
+fn account() -> Account {
+    match halfling_lockinfo::user::current() {
+        Some(user) => Account {
+            name: user.name,
+            home: user.home,
+            shell: user.shell,
+        },
+        None => {
+            log::error!("no passwd entry; using {}", child::FALLBACK);
+            Account {
+                name: String::new(),
+                home: "/".into(),
+                shell: child::FALLBACK.into(),
+            }
         }
     }
 }

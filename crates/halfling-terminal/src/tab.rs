@@ -8,15 +8,21 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use halfling_config::{Accent, CursorShape, Terminal as Config};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use vte::prelude::*;
 
 use crate::child::{self, Account};
+use crate::hold::Held;
 use crate::logic;
 use crate::theme::{self, rgba};
 
 /// A command that fails sooner than this leaves its tab, so that what it said
 /// can be read.
 const TOO_SOON: Duration = Duration::from_secs(2);
+
+/// Output this recent counts as still coming. VTE looks for it ten times a
+/// second while hidden.
+const PRINTING: Duration = Duration::from_millis(300);
 
 /// PCRE2's flags: VTE insists on multiline.
 const CASELESS: u32 = 0x0000_0008;
@@ -29,6 +35,27 @@ const LINK: &str = r#"(?:(?:https?|ftp)://|mailto:)[^\s"'<>]*[^\s"'<>.,;:!?()\[\
 /// environment, nothing inherited.
 const SPAWN_NO_PARENT_ENVIRONMENT: u32 = 1 << 25;
 
+/// What systemd gives the session's services, before any wrapper adds to it.
+fn session_environment() -> Option<Vec<String>> {
+    let answer = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .and_then(|bus| {
+            bus.call_sync(
+                Some("org.freedesktop.systemd1"),
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                Some(&("org.freedesktop.systemd1.Manager", "Environment").to_variant()),
+                None,
+                gio::DBusCallFlags::NO_AUTO_START,
+                500,
+                gio::Cancellable::NONE,
+            )
+        })
+        .inspect_err(|error| log::debug!("no session environment: {error}"))
+        .ok()?;
+    answer.child_value(0).as_variant()?.get()
+}
+
 pub struct Tab {
     pub terminal: vte::Terminal,
     /// What goes in the tab's page.
@@ -40,6 +67,7 @@ pub struct Tab {
     started: Cell<Instant>,
     /// Something has been printed.
     pub spoke: Cell<bool>,
+    printed: Cell<Option<Instant>>,
     link_tag: Cell<i32>,
 }
 
@@ -68,6 +96,7 @@ impl Tab {
             given_name: RefCell::default(),
             started: Cell::new(Instant::now()),
             spoke: Cell::default(),
+            printed: Cell::default(),
             link_tag: Cell::new(-1),
         });
         match vte::Regex::for_match(LINK, CASELESS | MULTILINE | UTF) {
@@ -79,13 +108,31 @@ impl Tab {
             Err(error) => log::warn!("links are not found: {error}"),
         }
         let weak = Rc::downgrade(&tab);
-        tab.terminal.connect_contents_changed(move |_| {
+        tab.terminal.connect_contents_changed(move |terminal| {
             if let Some(tab) = weak.upgrade() {
-                tab.spoke.set(true);
+                // VTE says so once for the empty screen as well.
+                if terminal.cursor_position() != (0, 0) {
+                    tab.spoke.set(true);
+                }
+                tab.printed.set(Some(Instant::now()));
             }
+        });
+        // The text of an OSC 8 link can say anything; this says where it goes.
+        tab.terminal.connect_hyperlink_hover_uri_notify(|terminal| {
+            let link = terminal.hyperlink_hover_uri();
+            terminal.set_tooltip_text(link.map(|link| logic::clean(&link)).as_deref());
         });
         tab.configure(config);
         tab
+    }
+
+    /// Makes a program that is printing wait, for as long as the result lives.
+    /// One that is quiet is left alone: the user may have stopped it.
+    pub fn hold(&self) -> Option<Held> {
+        self.printed
+            .get()
+            .filter(|at| at.elapsed() < PRINTING)
+            .and_then(|_| Held::new(self.terminal.pty()?.fd()))
     }
 
     pub fn configure(&self, config: &Config) {
@@ -140,6 +187,7 @@ impl Tab {
         };
         let environment = child::environment(
             std::env::vars_os(),
+            session_environment().as_deref(),
             account,
             &shell,
             option_env!("GDK_PIXBUF_MODULE_FILE"),
@@ -252,10 +300,29 @@ impl Tab {
     }
 
     /// Whether the program has asked for bracketed paste. VTE does not say, but
-    /// an empty paste sends the two brackets if it has, and nothing if not.
+    /// pasting nothing makes it send the two brackets if so. Another line, with
+    /// nothing at its end, is plugged in for that, so that the program sees
+    /// none of it. (Not no line at all: VTE 0.84 crashes on that.)
+    ///
+    /// To be called right after a frame: changing lines drops output that VTE has
+    /// read and not yet shown, and then there is none.
     pub fn bracketed_paste(&self) -> bool {
+        let Some(pty) = self.terminal.pty() else {
+            return false;
+        };
+        // An earlier paste still on its way would be cut short: ask instead.
+        let line = pty.fd();
+        let mut line = [PollFd::new(&line, PollFlags::OUT)];
+        let now = Timespec::default();
+        if !matches!(poll(&mut line, Some(&now)), Ok(1..)) {
+            return false;
+        }
         let sent = Rc::new(Cell::new(false));
         let seen = sent.clone();
+        let Ok(nowhere) = vte::Pty::new_sync(vte::PtyFlags::DEFAULT, gio::Cancellable::NONE) else {
+            return false;
+        };
+        self.terminal.set_pty(Some(&nowhere));
         let handler = self.terminal.connect_commit(move |_, _, length| {
             if length > 0 {
                 seen.set(true);
@@ -263,6 +330,7 @@ impl Tab {
         });
         self.terminal.paste_text("");
         self.terminal.disconnect(handler);
+        self.terminal.set_pty(Some(&pty));
         sent.get()
     }
 }

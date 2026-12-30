@@ -96,16 +96,24 @@ const DROPPED: &[&str] = &[
     "WINDOWID",
     "XDG_ACTIVATION_TOKEN",
     "DESKTOP_STARTUP_ID",
+    "_",
 ];
 
 /// Lists that the package's wrapper adds store directories to.
 const WRAPPED: &[&str] = &["XDG_DATA_DIRS", "GI_TYPELIB_PATH", "GIO_EXTRA_MODULES"];
 
+fn wrapped(name: &str) -> bool {
+    WRAPPED.contains(&name) || name == "GDK_PIXBUF_MODULE_FILE"
+}
+
 /// `NAME=value` lines for the child, from halfling-terminal's own environment:
 /// the session's variables stay, halfling's and its wrapper's do not.
+/// `session` is the session's environment as systemd has it, from before the
+/// wrapper; without it, what looks like the wrapper's is left out.
 /// `pixbuf` is the loader file the build was given.
 pub fn environment(
     base: impl IntoIterator<Item = (OsString, OsString)>,
+    session: Option<&[String]>,
     account: &Account,
     shell: &str,
     pixbuf: Option<&str>,
@@ -130,6 +138,11 @@ pub fn environment(
             (!kept.is_empty()).then(|| format!("{name}={}", kept.join(":")))
         })
         .collect();
+    if let Some(session) = session {
+        let own = |line: &str| line.split_once('=').is_some_and(|(name, _)| wrapped(name));
+        environment.retain(|line| !own(line));
+        environment.extend(session.iter().filter(|line| own(line)).cloned());
+    }
     let home = home(account);
     for (name, value) in [
         ("SHELL", shell),
@@ -224,7 +237,8 @@ mod tests {
         ]
         .map(|(name, value)| (name.into(), value.into()));
         let made = environment(
-            base,
+            base.clone(),
+            None,
             &account("/bin/zsh"),
             "/bin/zsh",
             Some("/nix/store/built"),
@@ -246,6 +260,31 @@ mod tests {
                 "COLORTERM=truecolor",
             ]
         );
+
+        // What the session itself has in these lists stays, store or not.
+        let session = [
+            "GIO_EXTRA_MODULES=/nix/store/gvfs/lib",
+            "XDG_DATA_DIRS=/nix/store/desktops/share:/usr/share",
+            "PATH=/not/taken",
+            "HALFLING_LOG=debug",
+        ]
+        .map(str::to_owned);
+        let made = environment(
+            base,
+            Some(&session),
+            &account("/bin/zsh"),
+            "/bin/zsh",
+            Some("/nix/store/built"),
+        );
+        assert!(made.contains(&session[0]) && made.contains(&session[1]));
+        assert!(!made.contains(&session[2]) && !made.contains(&session[3]));
+        for gone in ["GI_TYPELIB_PATH=", "GDK_PIXBUF_MODULE_FILE="] {
+            assert!(!made.iter().any(|line| line.starts_with(gone)), "{gone}");
+        }
+        let lists = made
+            .iter()
+            .filter(|line| line.starts_with("XDG_DATA_DIRS="));
+        assert_eq!(lists.count(), 1);
     }
 
     /// The environment given to a program is the one it sees. A fixed `sh`,
@@ -258,6 +297,7 @@ mod tests {
                 ("KEEP".into(), "a b".into()),
                 ("HALFLING_X".into(), "1".into()),
             ],
+            None,
             &account,
             "/bin/sh",
             None,
