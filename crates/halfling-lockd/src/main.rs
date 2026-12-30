@@ -123,7 +123,13 @@ impl Daemon {
             Msg::LogindReturned => {
                 self.inhibitor.replace(None);
                 self.asking.set(false);
-                self.inhibit();
+                // The new logind knows nothing of a sleep the old one announced
+                // and never says that it is over.
+                if self.machine.borrow().sleeping() {
+                    self.step(Event::Resumed);
+                } else {
+                    self.inhibit();
+                }
             }
         }
     }

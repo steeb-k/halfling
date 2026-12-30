@@ -186,6 +186,23 @@ fn a_second_word_of_sleep_changes_nothing() {
 }
 
 #[test]
+fn a_missed_wake_does_not_leave_the_next_sleep_unlocked() {
+    let mut world = World::new(Locker::Up(ms(300)));
+    world.sleep();
+    world.pass(ms(500));
+    assert_eq!(world.starts, 1);
+    // No word of the wake; unlocked in the meantime.
+    world.seen.locker = Status::Unlocked;
+    world.seen.shown = false;
+    world.inhibited = true;
+    world.sleep();
+    assert_eq!(world.starts, 2);
+    assert!(world.inhibited);
+    world.pass(ms(500));
+    assert!(!world.inhibited);
+}
+
+#[test]
 fn an_unlock_after_waking_stays_unlocked() {
     let mut world = World::new(Locker::Up(ms(300)));
     world.sleep();
@@ -258,6 +275,36 @@ fn asking_locks_once() {
     world.seen.locker = Status::Abandoned;
     world.event(Event::Asked);
     assert_eq!(world.starts, 2);
+}
+
+#[test]
+fn the_shell_passing_on_what_the_daemon_heard_starts_one_locker() {
+    let mut machine = Machine::new(LIMIT);
+    let now = Instant::now();
+    let unlocked = Seen {
+        locker: Status::Unlocked,
+        shown: false,
+        hint: false,
+    };
+    let start = vec![Action::Start];
+    // logind's `Lock`, then the shell; the locker is not to be seen yet.
+    assert_eq!(machine.handle(Event::Asked, unlocked, now), start);
+    assert!(
+        machine
+            .handle(Event::Asked, unlocked, now + ms(50))
+            .is_empty()
+    );
+    // Asked again by a person.
+    assert_eq!(machine.handle(Event::Asked, unlocked, now + ms(900)), start);
+    // And while sleep waits for a lock.
+    let later = now + ms(5000);
+    let sleeping = Event::Sleeping { lock: true };
+    assert_eq!(machine.handle(sleeping, unlocked, later), start);
+    assert!(
+        machine
+            .handle(Event::Asked, unlocked, later + ms(5))
+            .is_empty()
+    );
 }
 
 #[test]

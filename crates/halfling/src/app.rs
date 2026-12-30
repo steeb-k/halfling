@@ -143,7 +143,7 @@ pub enum Msg {
     LockCheck,
     /// The system bus is there.
     SystemBus(gio::DBusConnection),
-    /// logind asks for the session to be locked; `halfling-lockd` does that.
+    /// logind asks for the session to be locked.
     LogindLock,
     /// The machine is about to sleep, or has woken.
     Sleep(bool),
@@ -516,8 +516,7 @@ impl SimpleComponent for Shell {
                 self.sync_inhibitor();
             }
             Msg::System(message) => self.system_asked(message),
-            // The daemon locks; the shell only gets out of the way.
-            Msg::LogindLock => self.clear_for_lock(),
+            Msg::LogindLock => self.lock_for_logind(),
             Msg::Sleep(sleeping) => self.sleep(sleeping),
             Msg::Idle(notice) => {
                 let todo = self.session_lock.notice(notice);
@@ -718,10 +717,12 @@ impl Shell {
         session::perform(&self.system, action, &self.config.session.lock_command);
     }
 
-    /// Before a lock that something else is putting up.
-    fn clear_for_lock(&mut self) {
-        self.close_panels();
-        self.record_stop(Reason::Locked);
+    /// logind wants the session locked. `halfling-lockd` hears that too, and
+    /// takes the two for one; asking it finds out whether it is there at all.
+    fn lock_for_logind(&mut self) {
+        if !self.session_lock.is_locked() {
+            self.lock();
+        }
     }
 
     fn close_panels(&mut self) {
@@ -792,14 +793,14 @@ impl Shell {
         }
     }
 
-    /// The daemon holds sleep back and locks. The shell gets out of the way,
-    /// and starts its waits over after the wake.
+    /// The daemon holds sleep back until the lock is up; the shell asks for the
+    /// lock and starts its waits over after the wake.
     fn sleep(&mut self, sleeping: bool) {
         if !sleeping {
             let todo = self.session_lock.restart_waits();
             self.idle_asked(todo);
         } else if self.session_lock.lock_before_sleep() {
-            self.clear_for_lock();
+            self.lock_for_logind();
         }
     }
 

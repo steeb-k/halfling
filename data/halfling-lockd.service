@@ -12,7 +12,10 @@ StartLimitIntervalSec=0
 [Service]
 ExecStart=@bindir@/halfling-lockd
 Restart=always
-RestartSec=1
+# Sleep is not held back while it is gone: quickly at first, then every 5 s.
+RestartSec=100ms
+RestartSteps=6
+RestartMaxDelaySec=5
 TimeoutStopSec=5
 
 [Install]

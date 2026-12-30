@@ -9,6 +9,9 @@ use halfling_lockinfo::supervise::{Restarts, Status};
 const RETRY: Duration = Duration::from_secs(1);
 /// The most tries before one sleep.
 const TRIES: u32 = 3;
+/// Requests this close together are one: the shell passes logind's on, which the
+/// daemon has heard itself, and the locker takes a moment to be seen.
+const SAME: Duration = Duration::from_millis(500);
 /// How long halfling's own locker is given to show itself before logind's word
 /// that the session is locked is taken instead. That is for another locker,
 /// which leaves no note.
@@ -85,6 +88,8 @@ pub struct Machine {
     limit: Duration,
     sleep: Option<Sleep>,
     restarts: Restarts,
+    /// The last start because somebody asked.
+    asked: Option<Instant>,
 }
 
 impl Machine {
@@ -93,6 +98,7 @@ impl Machine {
             limit,
             sleep: None,
             restarts: Restarts::default(),
+            asked: None,
         }
     }
 
@@ -115,9 +121,14 @@ impl Machine {
             // A second locker is turned away by the file lock, but there is no
             // use in starting one.
             Event::Asked => {
-                if seen.locker == Status::Locked {
+                let same = self
+                    .asked
+                    .is_some_and(|at| now.saturating_duration_since(at) < SAME);
+                // One that sleep waits for is seen to already.
+                if seen.locker == Status::Locked || same || self.waiting() {
                     Vec::new()
                 } else {
+                    self.asked = Some(now);
                     vec![Action::Start]
                 }
             }
@@ -128,8 +139,9 @@ impl Machine {
     }
 
     fn sleeps(&mut self, lock: bool, seen: Seen, now: Instant) -> Vec<Action> {
-        // Said twice: the wait is not started over.
-        if self.sleep.is_some() {
+        // Said twice: the wait is not started over. One that is over belongs to
+        // an earlier sleep, whose wake was missed.
+        if self.waiting() {
             return Vec::new();
         }
         let mut sleep = Sleep {

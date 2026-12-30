@@ -12,5 +12,7 @@ logger -t halfling-session -- "$output" 2>/dev/null || true
 export HALFLING_SESSION=1
 niri-session
 status=$?
-systemctl --user unset-environment HALFLING_SESSION 2>/dev/null || true
+# Not while another session of this account goes on: its units still ask for it.
+systemctl --user --quiet is-active niri.service ||
+  systemctl --user unset-environment HALFLING_SESSION 2>/dev/null || true
 exit $status
