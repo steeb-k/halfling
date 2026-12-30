@@ -374,6 +374,12 @@ fn main() -> ExitCode {
         report(panic);
         std::process::abort();
     }));
+    // `pkill -USR1 halfling-lock`, which asks the lock screen to unlock, matches
+    // this program's name too. It means nothing here and must not end it.
+    for signal in [libc::SIGUSR1, libc::SIGUSR2] {
+        // SAFETY: ignoring a signal, before any thread is started.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
