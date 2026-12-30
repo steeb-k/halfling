@@ -1,0 +1,57 @@
+# The NixOS module on a configuration that says nothing but `enable = true`: it
+# evaluates, no assertion of it fails, and it brings the whole session. Nothing
+# here is built beyond the note of having looked.
+{
+  lib,
+  pkgs,
+  nixosSystem,
+  halflingModule,
+}:
+let
+  config =
+    (nixosSystem {
+      system = pkgs.stdenv.hostPlatform.system;
+      modules = [
+        halflingModule
+        {
+          # The least a configuration can be and still be one.
+          fileSystems."/" = {
+            device = "/dev/disk/by-label/nixos";
+            fsType = "ext4";
+          };
+          boot.loader.grub.device = "nodev";
+          system.stateVersion = "26.11";
+          programs.halfling.enable = true;
+        }
+      ];
+    }).config;
+
+  failed = map (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
+  missing = lib.attrNames (
+    lib.filterAttrs (_: present: !present) {
+      "niri" = config.programs.niri.enable;
+      "shell unit" = config.systemd.user.services ? halfling;
+      "lock daemon" =
+        lib.elem "graphical-session.target"
+          config.systemd.user.services.halfling-lockd.wantedBy;
+      "lock PAM services" =
+        config.security.pam.services ? halfling-lock
+        && config.security.pam.services ? halfling-lock-fingerprint
+        && config.security.pam.services ? halfling-lock-face;
+      "polkit agent" = config.systemd.user.services ? halfling-polkit-agent;
+      "PulseAudio server" = config.services.pipewire.pulse.enable;
+      "NetworkManager" = config.networking.networkmanager.enable;
+      "UPower" = config.services.upower.enable;
+      "power-profiles-daemon" = config.services.power-profiles-daemon.enable;
+      "Bluetooth" = config.hardware.bluetooth.enable;
+      "no fingerprint unasked" = !config.services.fprintd.enable;
+    }
+  );
+  # Evaluated, not built: the whole system's derivation.
+  system = builtins.unsafeDiscardStringContext config.system.build.toplevel.drvPath;
+in
+assert lib.assertMsg (failed == [ ]) "failed assertions: ${toString failed}";
+assert lib.assertMsg (missing == [ ]) "missing: ${toString missing}";
+pkgs.runCommand "halfling-module-bare" { inherit system; } ''
+  echo "$system" > $out
+''

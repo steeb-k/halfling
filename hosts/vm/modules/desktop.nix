@@ -6,19 +6,6 @@
   ...
 }:
 
-let
-  sessionService = description: exec: {
-    inherit description;
-    wantedBy = [ "graphical-session.target" ];
-    partOf = [ "graphical-session.target" ];
-    after = [ "graphical-session.target" ];
-    serviceConfig = {
-      ExecStart = exec;
-      Restart = "on-failure";
-      RestartSec = 2;
-    };
-  };
-in
 {
   # halfling writes niri's config, in ~/.config/niri.
   programs.niri.enable = true;
@@ -59,9 +46,6 @@ in
 
   # Accessibility. Without this NixOS exports GTK_A11Y=none.
   services.gnome.at-spi2-core.enable = true;
-
-  # Stand-ins that the Rust shell should eventually replace.
-  systemd.user.services.polkit-agent = sessionService "Polkit authentication agent" "${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1";
 
   # Services that the shell is a client of.
   services.upower.enable = true;

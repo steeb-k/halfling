@@ -95,6 +95,8 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
+      default = pkgs.callPackage ./package.nix { };
+      defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
       description = "The halfling package to run.";
     };
 
@@ -122,6 +124,81 @@ in
         it too.
       '';
     };
+
+    bluetooth.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether to turn Bluetooth on ({option}`hardware.bluetooth.enable`), for
+        the Bluetooth page and pairing. Without an adapter it does nothing.
+      '';
+    };
+
+    biometrics = {
+      fingerprint.enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Whether to turn on fprintd ({option}`services.fprintd.enable`). The
+          lock screen, and the login screen if it is halfling's, then offer the
+          fingerprint reader. NixOS also adds it to `login`, `sudo` and others.
+        '';
+      };
+
+      face.enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Whether halfling's screens look at the camera, with Gaze. halfling
+          does not bring Gaze: import its NixOS module and set
+          `services.gaze.enable = true` as well.
+        '';
+      };
+    };
+
+    polkitAgent.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether to run polkit-gnome's authentication agent in the niri session,
+        which asks for the password that some power actions need. Turn it off
+        to run another agent.
+      '';
+    };
+
+    logindFallback =
+      let
+        action =
+          what:
+          lib.mkOption {
+            type = lib.types.nullOr (
+              lib.types.enum [
+                "ignore"
+                "poweroff"
+                "reboot"
+                "halt"
+                "suspend"
+                "hibernate"
+                "hybrid-sleep"
+                "suspend-then-hibernate"
+                "lock"
+              ]
+            );
+            default = null;
+            description = ''
+              What logind does ${what} while nothing else has taken it over:
+              at the login screen, on a console, or with the halfling shell
+              not running. `null` leaves logind's setting as it is. Whatever
+              is chosen, a suspend still locks the session first.
+            '';
+          };
+      in
+      {
+        powerKey = action "when the power button is pressed";
+        lidSwitch = action "when the lid is closed";
+        lidSwitchExternalPower = action "when the lid is closed on external power";
+        lidSwitchDocked = action "when the lid is closed with a dock or another display";
+      };
 
     greeter = {
       enable = lib.mkEnableOption "halfling's login screen, run by greetd";
@@ -296,15 +373,46 @@ in
             gaze = lib.mkIf (gazeOn "halfling-greeter-face") { args = [ "local" ]; };
           };
         }
-        // lib.optionalAttrs haveGaze { gaze.control = lib.mkDefault decides; };
+        // lib.optionalAttrs haveGaze {
+          gaze = {
+            control = lib.mkDefault decides;
+            enable = lib.mkIf (cfg.biometrics.face.enable && cfg.greeter.biometrics) (lib.mkDefault true);
+          };
+        };
       };
     })
 
     (lib.mkIf cfg.enable {
+      assertions = [
+        {
+          assertion = cfg.biometrics.face.enable -> haveGaze && (config.services.gaze.enable or false);
+          message = ''
+            programs.halfling.biometrics.face.enable needs Gaze: import its NixOS
+            module and set services.gaze.enable = true.
+          '';
+        }
+      ];
+
       # The lock screen asks `passwd -S` whether the password is locked before it
       # lets a finger or a face in.
       warnings =
-        lib.optional
+        lib.optional (!config.networking.networkmanager.enable) ''
+          programs.halfling: networking.networkmanager.enable is off, so the
+          Network page and the network status are unavailable.
+        ''
+        ++ lib.optional (!config.services.upower.enable) ''
+          programs.halfling: services.upower.enable is off, so there is no battery
+          status and halfling cannot act on the lid.
+        ''
+        ++ lib.optional (!config.services.pipewire.pulse.enable && !config.services.pulseaudio.enable) ''
+          programs.halfling: neither services.pipewire.pulse.enable nor
+          services.pulseaudio.enable is on, so volume control is unavailable.
+        ''
+        ++ lib.optional (!config.services.power-profiles-daemon.enable) ''
+          programs.halfling: services.power-profiles-daemon.enable is off, so
+          there is no power mode.
+        ''
+        ++ lib.optional
           (
             !config.users.mutableUsers
             && !(config.security.wrappers ? passwd)
@@ -326,6 +434,8 @@ in
         # "Show in Files" asks for.
         pkgs.kitty
         pkgs.nautilus
+        # niri starts it for X11 programs.
+        pkgs.xwayland-satellite
       ];
       environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 
@@ -363,11 +473,43 @@ in
           useDefaultRules = false;
           rules.auth = { inherit deny; };
         }
-        // lib.optionalAttrs haveGaze { gaze.control = lib.mkDefault decides; };
+        // lib.optionalAttrs haveGaze {
+          gaze = {
+            control = lib.mkDefault decides;
+            enable = lib.mkIf cfg.biometrics.face.enable (lib.mkDefault true);
+          };
+        };
       };
 
-      # halfling reads and sets the volume through PulseAudio's protocol.
-      services.pipewire.pulse.enable = lib.mkIf config.services.pipewire.enable (lib.mkDefault true);
+      # The session, and what niri needs around it (portals, keyring, polkit).
+      programs.niri.enable = lib.mkDefault true;
+      security.polkit.enable = true;
+
+      # The services halfling is a client of. Each can be turned off; the part
+      # of halfling that needs it then says it is unavailable.
+      services.pipewire = {
+        enable = lib.mkDefault (!config.services.pulseaudio.enable);
+        # halfling reads and sets the volume through PulseAudio's protocol.
+        pulse.enable = lib.mkIf config.services.pipewire.enable (lib.mkDefault true);
+      };
+      security.rtkit.enable = lib.mkDefault true;
+      networking.networkmanager.enable = lib.mkDefault true;
+      services.upower.enable = lib.mkDefault true;
+      # Not beside another program that manages the same thing.
+      services.power-profiles-daemon.enable = lib.mkDefault (
+        !(config.services.tlp.enable || config.services.auto-cpufreq.enable || config.services.tuned.enable)
+      );
+      hardware.bluetooth.enable = lib.mkIf cfg.bluetooth.enable (lib.mkDefault true);
+      services.fprintd.enable = lib.mkIf cfg.biometrics.fingerprint.enable (lib.mkDefault true);
+
+      services.logind.settings.Login = lib.filterAttrs (_: action: action != null) {
+        HandlePowerKey = cfg.logindFallback.powerKey;
+        HandleLidSwitch = cfg.logindFallback.lidSwitch;
+        HandleLidSwitchExternalPower = cfg.logindFallback.lidSwitchExternalPower;
+        HandleLidSwitchDocked = cfg.logindFallback.lidSwitchDocked;
+      };
+
+      fonts.packages = [ pkgs.ibm-plex ];
 
       # Where the color scheme is written for other programs to follow.
       programs.dconf.enable = lib.mkDefault true;
@@ -393,6 +535,25 @@ in
         wantedBy = [ "graphical-session.target" ];
         # Otherwise NixOS replaces the session's PATH with a minimal one.
         enableDefaultPath = false;
+      };
+      # Locks before sleep and on logind's request, whatever the shell does.
+      systemd.user.services.halfling-lockd = {
+        wantedBy = [ "graphical-session.target" ];
+        # The lock command is looked for on the session's PATH.
+        enableDefaultPath = false;
+      };
+      systemd.user.services.halfling-polkit-agent = lib.mkIf cfg.polkitAgent.enable {
+        description = "Polkit authentication agent for halfling's session";
+        wantedBy = [ "graphical-session.target" ];
+        partOf = [ "graphical-session.target" ];
+        after = [ "graphical-session.target" ];
+        # Other desktops bring their own.
+        unitConfig.ConditionEnvironment = "NIRI_SOCKET";
+        serviceConfig = {
+          ExecStart = "${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1";
+          Restart = "on-failure";
+          RestartSec = 2;
+        };
       };
       # The dropdown terminal, started when first asked for. What runs in it
       # gets the session's PATH too.

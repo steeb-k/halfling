@@ -59,6 +59,12 @@
           inherit (nixpkgs) lib;
           inherit (nixpkgs.lib) nixosSystem;
         };
+        # The module with nothing but `enable = true`.
+        module-bare = import ./nix/module-bare-test.nix {
+          inherit pkgs halflingModule;
+          inherit (nixpkgs) lib;
+          inherit (nixpkgs.lib) nixosSystem;
+        };
         # What the script that restarts a hung greetd does and leaves alone.
         greeter-recover = import ./nix/greeter-recover-test.nix { inherit pkgs; };
         # The tests again, with the patched niri validating what only it takes.
