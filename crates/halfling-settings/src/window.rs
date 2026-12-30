@@ -438,7 +438,6 @@ impl Window {
         self.view(page);
         self.stack.set_visible_child_name(page.name());
         self.content.set_title(title(page).0);
-        self.reset.set_visible(page != SettingsPage::About);
         let index = SettingsPage::ALL.iter().position(|known| *known == page)?;
         let row = self.sidebar.row_at_index(index as i32)?;
         self.sidebar.select_row(Some(&row));
