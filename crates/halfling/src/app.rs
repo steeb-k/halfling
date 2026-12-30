@@ -284,7 +284,9 @@ impl SimpleComponent for Shell {
             config: loaded.config,
             niri: niri.clone(),
             snapshot: Snapshot::default(),
-            niri_features: Default::default(),
+            // Asked here too, for a capture that comes before the event stream
+            // has said it.
+            niri_features: niri.features().unwrap_or_default(),
             bars: Vec::new(),
             bar_override: None,
             server,
