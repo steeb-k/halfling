@@ -346,6 +346,13 @@ mod tests {
         scan.pictures.iter().map(|p| p.name.as_str()).collect()
     }
 
+    /// Not with `mkfifo`: a child process holds on to the pipes of tests beside
+    /// this one until it has started, and those wait for their end.
+    fn fifo(path: &Path) {
+        let kind = rustix::fs::FileType::Fifo;
+        rustix::fs::mknodat(rustix::fs::CWD, path, kind, 0o600.into(), 0).unwrap();
+    }
+
     #[test]
     fn folders_are_searched_to_a_depth_and_links_do_not_loop() {
         let dir = Temp::new("loop");
@@ -360,9 +367,7 @@ mod tests {
         symlink("/nonexistent", dir.0.join("broken.png")).unwrap();
         // The same picture by another name.
         symlink(dir.0.join("A.jpg"), dir.0.join("z.png")).unwrap();
-        let _ = std::process::Command::new("mkfifo")
-            .arg(dir.0.join("fifo.png"))
-            .status();
+        fifo(&dir.0.join("fifo.png"));
         let found = scan(&places(&dir.0), &EXTENSIONS, Limits::default());
         assert_eq!(names(&found), ["A", "b", "deep"]);
         assert_eq!(found.pictures[2].folder, dir.0.join("1/2"));
@@ -407,9 +412,7 @@ mod tests {
         );
         let xml = dir.file("data/gnome-background-properties/a.xml");
         fs::write(xml, list).unwrap();
-        let _ = std::process::Command::new("mkfifo")
-            .arg(dir.0.join("data/gnome-background-properties/fifo.xml"))
-            .status();
+        fifo(&dir.0.join("data/gnome-background-properties/fifo.xml"));
         let places = Places::new(
             &["default".into(), "~/nowhere".into()],
             "default",
