@@ -963,6 +963,7 @@ dependencies = [
  "halfling-lockinfo",
  "halfling-niri",
  "halfling-screen",
+ "halfling-services",
  "libadwaita",
  "relm4",
  "serde_json",
