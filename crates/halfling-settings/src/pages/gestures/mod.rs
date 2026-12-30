@@ -178,7 +178,7 @@ impl Page {
         };
 
         let unpatched = group(
-            "niri's Own Gestures",
+            "niri's own gestures",
             "Choosing what fingers do, and swipes for apps, need halfling's patched niri \
              (programs.halfling.niri.patched). The touchpad settings below work without it.",
         );
