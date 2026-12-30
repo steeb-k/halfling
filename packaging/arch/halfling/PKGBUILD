@@ -13,8 +13,8 @@ url='https://github.com/steeb-k/halfling'
 license=('GPL-3.0-or-later')
 depends=(
   # Linked
-  cairo gcc-libs gdk-pixbuf2 glib2 glibc graphene gtk4 gtk4-layer-shell
-  libadwaita pam pango vte4
+  cairo gdk-pixbuf2 glib2 glibc graphene gtk4 gtk4-layer-shell libadwaita
+  libgcc pam pango vte4
   # Loaded or read at run time
   adwaita-icon-theme dconf gsettings-desktop-schemas librsvg ttf-ibm-plex
   webp-pixbuf-loader xkeyboard-config
@@ -35,7 +35,8 @@ optdepends=(
   'util-linux: a line in the journal when the session starts'
 )
 # Rust does not link with the C objects that the distribution's LTO flags make.
-options=('!lto')
+# And no second package with the symbols, which `pacman -U halfling-*` would take in.
+options=('!lto' '!debug')
 install=halfling.install
 backup=(
   etc/pam.d/halfling-lock

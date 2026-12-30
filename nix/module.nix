@@ -488,9 +488,11 @@ in
       # The services halfling is a client of. Each can be turned off; the part
       # of halfling that needs it then says it is unavailable.
       services.pipewire = {
-        enable = lib.mkDefault (!config.services.pulseaudio.enable);
+        # As nixpkgs has it for any desktop. With services.pulseaudio.enable,
+        # which halfling works with too, nixpkgs asks for the second to be off.
+        enable = lib.mkDefault true;
         # halfling reads and sets the volume through PulseAudio's protocol.
-        pulse.enable = lib.mkIf config.services.pipewire.enable (lib.mkDefault true);
+        pulse.enable = lib.mkDefault true;
       };
       security.rtkit.enable = lib.mkDefault true;
       networking.networkmanager.enable = lib.mkDefault true;

@@ -12,6 +12,10 @@ cd packaging/arch/halfling
 makepkg -si
 ```
 
+halfling is written and tested for niri 26.04. On Arch's niri 26.12 it builds, its
+tests pass and niri accepts the config it writes; a session on 26.12 has not been
+tried.
+
 ## Files
 
 `@bindir@`, `@datadir@`, `@libexecdir@`, `@niri@` and `@agreety@` in the files of
@@ -71,10 +75,10 @@ session: halfling is one.
 `halfling-lockd` holds a logind delay inhibitor. Before the machine sleeps, and
 on `loginctl lock-session`, it starts `halfling-lock` (or `[session]
 lock_command`) in a unit of its own, and lets sleep go when the compositor has
-confirmed the lock, or after 4.5 s at most (with logind's default
-`InhibitDelayMaxSec` of 5 s). It also starts a new locker when one dies with the
-session locked. It cannot unlock. `[idle] lock_before_sleep = false` turns the
-first of these off.
+confirmed the lock. After 4.5 s (with logind's default `InhibitDelayMaxSec` of
+5 s) it lets go without one and writes an error to the journal. It also starts a
+new locker when one dies with the session locked. It cannot unlock. `[idle]
+lock_before_sleep = false` turns the first of these off.
 
 `halfling.service` wants it, so it runs wherever the shell was started. To run it
 without the shell: `systemctl --user enable halfling-lockd`.
@@ -143,11 +147,15 @@ sudo systemctl restart greetd
 First the login screen, if you set it up (above). Then:
 
 ```sh
-sudo pacman -Rns halfling
+sudo pacman -R halfling
 sudo rm -rf /var/lib/halfling-greeter /var/cache/halfling-wallpaper /etc/tmpfiles.d/halfling-greeter.conf
 ```
 
-`pacman` keeps a changed PAM file as `/etc/pam.d/halfling-*.pacsave`. In each
+Not `-Rs` or `-Rns`: these also remove every dependency that nothing else asks for,
+and that can be your niri. `pacman -Qdt` lists what nothing needs any more; take out
+by hand what came with halfling.
+
+`pacman` keeps a PAM file you changed as `/etc/pam.d/halfling-*.pacsave`. In each
 account that used halfling:
 
 ```sh

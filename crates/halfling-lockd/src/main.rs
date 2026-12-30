@@ -311,7 +311,9 @@ fn run() -> Result<(), String> {
     let fd = server.listener.as_raw_fd();
     let requests = sender.clone();
     let _socket = glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
-        while let Ok((stream, _)) = server.listener.accept() {
+        // One at a time: a client that says nothing takes a while, and word of a
+        // sleep must get in between.
+        if let Ok((stream, _)) = server.listener.accept() {
             let lock = || {
                 let _ = requests.unbounded_send(Msg::Event(Event::Asked));
             };

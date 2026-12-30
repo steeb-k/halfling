@@ -19,7 +19,7 @@ arch=('x86_64')
 url='https://github.com/niri-wm/niri'
 license=('GPL-3.0-or-later')
 depends=(
-  cairo gcc-libs glib2 glibc hicolor-icon-theme libinput libpipewire libxkbcommon
+  cairo glib2 glibc hicolor-icon-theme libgcc libinput libpipewire libxkbcommon
   mesa pango pixman seatd systemd-libs xdg-desktop-portal-gtk
 )
 makedepends=(clang git hwdata meson pkgconf python rust)
@@ -30,7 +30,7 @@ optdepends=(
 )
 provides=("niri=$pkgver" 'wayland-compositor')
 conflicts=('niri')
-options=('!lto')
+options=('!lto' '!debug')
 source=(
   "niri::git+$url.git#tag=v$pkgver"
   "halfling::git+https://github.com/steeb-k/halfling.git#commit=$_commit"
@@ -49,6 +49,12 @@ prepare() {
   cargo fetch --locked --target "$(rustc --print host-tuple)"
 }
 
+# Without the second line the linker takes the system's shared library.
+_use_display_info() {
+  export PKG_CONFIG_PATH="$srcdir/display-info/lib/pkgconfig"
+  export SYSTEM_DEPS_LIBDISPLAY_INFO_LINK=static
+}
+
 build() {
   meson setup --wipe display-info-build "libdisplay-info-$_display_info" \
     --prefix="$srcdir/display-info" --libdir=lib \
@@ -60,10 +66,16 @@ build() {
   meson install -C display-info-build
 
   cd niri
-  export PKG_CONFIG_PATH="$srcdir/display-info/lib/pkgconfig"
+  _use_display_info
   export CARGO_TARGET_DIR=target
   export NIRI_BUILD_COMMIT=halfling
   cargo build --frozen --release --features default
+  # Against the distribution's library, which is another version than the headers
+  # niri was built with, it would start and then misread displays.
+  if readelf -d target/release/niri | grep -q 'NEEDED.*libdisplay-info'; then
+    echo "niri was linked against the system's libdisplay-info" >&2
+    return 1
+  fi
   local shell
   for shell in bash fish zsh; do
     target/release/niri completions "$shell" >"$shell-completions"
@@ -72,7 +84,7 @@ build() {
 
 check() {
   cd niri
-  export PKG_CONFIG_PATH="$srcdir/display-info/lib/pkgconfig"
+  _use_display_info
   export CARGO_TARGET_DIR=target
   XDG_RUNTIME_DIR="$(mktemp -d)" RAYON_NUM_THREADS=1 \
     cargo test --frozen --release --all --exclude niri-visual-tests -- --skip=::egl
