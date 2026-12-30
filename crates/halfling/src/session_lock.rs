@@ -228,6 +228,16 @@ impl SessionLock {
 
     /// Tells the lock screen that the displays are on again.
     pub fn tell_locker_woke(&self) {
+        self.signal_locker(libc::SIGUSR2);
+    }
+
+    /// Asks the lock screen to show the volume, which it does by itself when it
+    /// changes. A locker that does not know this signal ignores it.
+    pub fn show_volume(&self) {
+        self.signal_locker(libc::SIGWINCH);
+    }
+
+    fn signal_locker(&self, signal: libc::c_int) {
         let Some(files) = &self.files else { return };
         if self.status() == Status::Locked
             && let Some(marker) = files.read()
@@ -237,7 +247,7 @@ impl SessionLock {
                 .is_ok_and(|name| name.contains("halfling-lock"))
         {
             // SAFETY: a signal to the process that holds the lock file.
-            unsafe { libc::kill(marker.pid, libc::SIGUSR2) };
+            unsafe { libc::kill(marker.pid, signal) };
         }
     }
 }

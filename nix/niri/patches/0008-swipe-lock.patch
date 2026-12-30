@@ -1,7 +1,8 @@
 With `gestures { swipes }` in the config, no swipe does anything while the
 session is locked, from the lock request until the unlock: columns, workspaces
 and the overview stay put (also against two-finger scrolling in an overview
-left open), and no application gets a swipe or a key. A swipe in
+left open, a touchscreen drag there, and dragging with Mod and the middle
+button), and no application gets a swipe or a key. A swipe in
 progress when the lock starts is brought to rest, a forwarded one ended as
 canceled. The one exception is `locked`: a three-finger swipe up or down runs a
 command, after `distance` and again every `repeat-distance`, as a bind with
@@ -130,10 +131,22 @@ index 3532078..998dba7 100644
      }
  
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 0efe272..26ad97f 100644
+index 0efe272..1265d6c 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -3112,7 +3112,8 @@ impl State {
+@@ -2871,7 +2871,10 @@ impl State {
+                 }
+             }
+ 
+-            if button == Some(MouseButton::Middle) && !pointer.is_grabbed() {
++            if button == Some(MouseButton::Middle)
++                && !pointer.is_grabbed()
++                && !self.swipes_blocked()
++            {
+                 let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
+                 if mod_down {
+                     let output_ws = if is_overview_open {
+@@ -3112,7 +3115,8 @@ impl State {
          let horizontal_amount_v120 = event.amount_v120(Axis::Horizontal);
          let vertical_amount_v120 = event.amount_v120(Axis::Vertical);
  
@@ -143,7 +156,7 @@ index 0efe272..26ad97f 100644
  
          // We should only handle scrolling in the overview if the pointer is not over a (top or
          // overlay) layer surface.
-@@ -3778,6 +3779,12 @@ impl State {
+@@ -3778,6 +3782,12 @@ impl State {
      }
  
      fn on_gesture_swipe_begin<I: InputBackend>(&mut self, event: I::GestureSwipeBeginEvent) {
@@ -156,7 +169,7 @@ index 0efe272..26ad97f 100644
          if self.niri.window_mru_ui.is_open() {
              // Don't start swipe gestures while in the MRU.
              return;
-@@ -3844,6 +3851,11 @@ impl State {
+@@ -3844,6 +3854,11 @@ impl State {
  
          let is_overview_open = self.niri.layout.is_overview_open();
  
@@ -168,7 +181,7 @@ index 0efe272..26ad97f 100644
          if self.split_swipe_update((delta_x, delta_y), event.delta(), event.time_msec()) {
              // We handled this event.
              return;
-@@ -3950,6 +3962,13 @@ impl State {
+@@ -3950,6 +3965,13 @@ impl State {
              return;
          }
  
@@ -182,8 +195,16 @@ index 0efe272..26ad97f 100644
          let mut handled = false;
          let res = self.niri.layout.workspace_switch_gesture_end(Some(true));
          if let Some(output) = res {
+@@ -4163,6 +4185,7 @@ impl State {
+             let mod_down = mods.contains(mod_key.to_modifiers());
+ 
+             if self.niri.layout.is_overview_open()
++                && !self.swipes_blocked()
+                 && !mod_down
+                 && under.layer.is_none()
+                 && under.output.is_some()
 diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
-index f47ce57..96346b8 100644
+index f47ce57..98a1a0e 100644
 --- a/src/input/swipe_split.rs
 +++ b/src/input/swipe_split.rs
 @@ -6,9 +6,12 @@
@@ -289,7 +310,7 @@ index f47ce57..96346b8 100644
          }
      }
  
-+    /// Whether swipes are kept from doing what they usually do.
++    /// Whether swipes, and touches and drags like them, are kept from doing what they usually do.
 +    pub fn swipes_blocked(&self) -> bool {
 +        let locked = !matches!(self.niri.lock_state, LockState::Unlocked);
 +        let config = self.niri.config.borrow();

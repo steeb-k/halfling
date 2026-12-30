@@ -553,11 +553,18 @@ impl Shell {
                 }
             }
             Request::Status => Response::Status(Box::new(self.services.status())),
-            Request::Volume { action } => answer(self.volume(action).map(|()| {
-                let state = self.services.audio.state();
-                self.popup(&osd::volume(&state, self.config.audio.max));
-                Response::Ok
-            })),
+            Request::Volume { action } => {
+                let before = self.services.audio.state();
+                answer(self.volume(action).map(|()| {
+                    let state = self.services.audio.state();
+                    // At a limit: the lock screen would not hear of it.
+                    if !audio::volume_changed(&before, &state) {
+                        self.session_lock.show_volume();
+                    }
+                    self.popup(&osd::volume(&state, self.config.audio.max));
+                    Response::Ok
+                }))
+            }
             Request::MicMute => {
                 let muted = self.services.audio.state().input_muted;
                 answer(

@@ -314,19 +314,39 @@ struct Watches {
     proxies: Vec<gio::DBusProxy>,
 }
 
-/// Shows the volume whenever it changes, whatever changed it. Without a sound
-/// server it shows nothing and holds nothing up.
+/// Shows the volume whenever it changes, whatever changed it, and when the shell
+/// asks for it because a key or swipe could not change it any further. Without a
+/// sound server it shows nothing and holds nothing up.
 fn watch_volume(ui: &Rc<Ui>, config: &Config) -> (Audio, Subscription) {
     let audio = Audio::watch();
     let max = config.audio.max;
     let timeout = Duration::from_millis(config.osd.timeout_ms.into());
+    let show = {
+        let ui = Rc::downgrade(ui);
+        Rc::new(move |state: &audio::State| {
+            if let Some(ui) = ui.upgrade() {
+                ui.show_volume(audio::popup(state, max), timeout);
+            }
+        })
+    };
+    // Harmless to whoever does not handle it, so it needs no agreement.
+    glib_unix::unix_signal_add_local(libc::SIGWINCH, {
+        let audio = audio.clone();
+        let show = show.clone();
+        move || {
+            let state = audio.state();
+            if state.available {
+                show(&state);
+            }
+            glib::ControlFlow::Continue
+        }
+    });
     let before = RefCell::new(audio.state());
-    let ui = Rc::downgrade(ui);
     let subscription = audio.subscribe(move |state| {
         let changed = audio::volume_changed(&before.borrow(), state);
         before.replace(state.clone());
-        if changed && let Some(ui) = ui.upgrade() {
-            ui.show_volume(audio::popup(state, max), timeout);
+        if changed {
+            show(state);
         }
     });
     (audio, subscription)
