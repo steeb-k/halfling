@@ -158,10 +158,11 @@ impl Slider {
         self.imp().frozen.borrow().is_some()
     }
 
-    /// Drops the picture, as when what it shows has been changed.
+    /// Drops the picture, as when what it shows has been changed. A new one
+    /// is to wait until the change has been laid out and drawn.
     pub fn thaw(&self) {
         self.imp().frozen.replace(None);
-        self.queue_draw();
+        self.await_draw();
     }
 
     /// Takes the picture of the child as it is now. False if it cannot be

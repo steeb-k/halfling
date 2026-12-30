@@ -394,8 +394,10 @@ impl App {
         }
     }
 
+    /// Takes the picture, unless something has changed that is not yet laid
+    /// out; then the terminal itself is moved for a frame.
     fn freeze(&self) {
-        if !self.slider.is_frozen() {
+        if !self.slider.is_frozen() && self.slider.drawn() {
             let started = Instant::now();
             if self.slider.freeze() {
                 self.frames.borrow_mut().freeze = started.elapsed();
@@ -976,7 +978,8 @@ impl App {
             format!("Paste {lines} lines? They may run as commands.")
         };
         let of = Rc::downgrade(tab);
-        self.ask(&question, "Paste", None, move |_| {
+        self.ask(&question, "Paste", None, move |app| {
+            app.dismiss();
             if let Some(tab) = of.upgrade() {
                 tab.terminal.paste_text(&text);
             }
@@ -1040,9 +1043,9 @@ impl App {
         let then = RefCell::new(Some(then));
         button.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
-            // Answered: nothing to undo.
+            // Answered: nothing to undo. What follows clears the strip, or
+            // lets it leave with the dropdown.
             app.shown_strip.replace(Strip::Ask(None));
-            app.dismiss();
             if let Some(then) = then.take() {
                 then(&app);
             }
@@ -1142,7 +1145,10 @@ impl App {
             let Some(app) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            app.dismiss();
+            // Another question, or a name for a tab, is dropped.
+            if matches!(*app.shown_strip.borrow(), Strip::Ask(_) | Strip::Rename) {
+                app.dismiss();
+            }
             match app.tab_of(page) {
                 Some(tab) if tab.busy() => {
                     view.set_selected_page(page);
@@ -1204,7 +1210,11 @@ impl App {
             self.freeze();
         }
         self.tab_view.close_page_finish(page, true);
-        self.focus_terminal();
+        // With the last tab, the strip goes down with the dropdown.
+        if self.tab_view.n_pages() > 0 {
+            self.dismiss();
+            self.focus_terminal();
+        }
     }
 
     fn connect_actions(&self) {
