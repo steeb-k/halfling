@@ -102,6 +102,9 @@ struct Screen {
     suspend: gtk::Button,
     question: gtk::Box,
     confirmation: Confirmation,
+    volume: gtk::Box,
+    volume_icon: gtk::Image,
+    volume_level: gtk::ProgressBar,
     power: Cell<PowerMenu<Sleep>>,
 }
 
@@ -157,6 +160,8 @@ pub struct Ui {
     view: RefCell<View>,
     around: RefCell<Surroundings>,
     last_input: Cell<Instant>,
+    /// Puts the volume away again.
+    volume_timer: RefCell<Option<glib::SourceId>>,
 }
 
 /// The picture AccountsService or the home directory has of the user.
@@ -181,6 +186,7 @@ impl Ui {
             view: RefCell::default(),
             around: RefCell::default(),
             last_input: Cell::new(Instant::now()),
+            volume_timer: RefCell::default(),
         })
     }
 
@@ -288,6 +294,25 @@ impl Ui {
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
         overlay.add_overlay(&question);
+
+        // Clear of the corner under it, and never in the way of a click.
+        let volume_icon = gtk::Image::new();
+        volume_icon.set_pixel_size(24);
+        volume_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let volume_level = gtk::ProgressBar::new();
+        volume_level.set_valign(gtk::Align::Center);
+        volume_level.set_hexpand(true);
+        let volume = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        volume.add_css_class("halfling-lock-volume");
+        volume.set_width_request(220);
+        volume.set_halign(gtk::Align::Center);
+        volume.set_valign(gtk::Align::End);
+        volume.set_margin_bottom(64);
+        volume.set_can_target(false);
+        volume.set_visible(false);
+        volume.append(&volume_icon);
+        volume.append(&volume_level);
+        overlay.add_overlay(&volume);
         // Small, and read without a decoder: the lock does not wait for it.
         match self.wallpaper(connector) {
             Some(canvas) => {
@@ -315,6 +340,9 @@ impl Ui {
             suspend,
             question,
             confirmation,
+            volume,
+            volume_icon,
+            volume_level,
             power: Cell::default(),
         });
         self.connect(&screen);
@@ -522,6 +550,36 @@ impl Ui {
         for screen in self.screens.borrow().iter() {
             screen.prompt.set_opacity(0.0);
         }
+    }
+
+    /// Shows the volume on every display for `timeout`.
+    pub fn show_volume(
+        self: &Rc<Self>,
+        (icon, fraction, label): (&str, f64, String),
+        timeout: Duration,
+    ) {
+        for screen in self.screens.borrow().iter() {
+            screen.volume_icon.set_icon_name(Some(icon));
+            screen.volume_level.set_fraction(fraction);
+            screen
+                .volume_level
+                .update_property(&[gtk::accessible::Property::Label(&label)]);
+            screen.volume.set_visible(true);
+        }
+        if let Some(source) = self.volume_timer.take() {
+            source.remove();
+        }
+        let ui = Rc::downgrade(self);
+        let source = glib::timeout_add_local_once(timeout, move || {
+            if let Some(ui) = ui.upgrade() {
+                // It has run: not to be removed.
+                ui.volume_timer.take();
+                for screen in ui.screens.borrow().iter() {
+                    screen.volume.set_visible(false);
+                }
+            }
+        });
+        self.volume_timer.replace(Some(source));
     }
 
     pub fn clear_entry(&self) {

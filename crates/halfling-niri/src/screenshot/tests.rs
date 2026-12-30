@@ -38,6 +38,7 @@ const ALL: Features = Features {
     notification_option: true,
     result: true,
     swipes: false,
+    swipe_lock: false,
     swipe_progress: false,
 };
 

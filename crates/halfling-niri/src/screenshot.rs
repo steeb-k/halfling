@@ -31,6 +31,8 @@ pub struct Features {
     pub swipes: bool,
     /// The progress of a swipe can be followed.
     pub swipe_progress: bool,
+    /// Swipes can be ignored while locked (patch `0008`).
+    pub swipe_lock: bool,
 }
 
 impl Features {
@@ -41,6 +43,7 @@ impl Features {
             notification_option: has("screenshot-notification-option"),
             result: has("screenshot-result"),
             swipes: has("swipe-gestures"),
+            swipe_lock: has("swipe-lock"),
             swipe_progress: has("swipe-progress"),
         }
     }

@@ -57,6 +57,11 @@ impl Audio {
         Self::open(false)
     }
 
+    /// For a program that only follows the volume, without the other services.
+    pub fn watch() -> Self {
+        Self::new()
+    }
+
     /// With the list of devices, for a program that lets one be chosen.
     pub fn with_devices() -> Self {
         Self::open(true)
@@ -212,6 +217,44 @@ impl Audio {
     }
 }
 
+/// The themed icon for an output at this volume.
+pub fn icon(volume: f64, muted: bool) -> &'static str {
+    match (volume * 100.0).round().max(0.0) as u32 {
+        _ if muted => "audio-volume-muted-symbolic",
+        0 => "audio-volume-muted-symbolic",
+        1..=33 => "audio-volume-low-symbolic",
+        34..=66 => "audio-volume-medium-symbolic",
+        67..=100 => "audio-volume-high-symbolic",
+        _ => "audio-volume-overamplified-symbolic",
+    }
+}
+
+/// What a volume popup shows: the icon, how full the bar is (0 to 1) and words
+/// for screen readers. `max` is `audio.max`: with room above 100% the bar
+/// covers that too.
+pub fn popup(state: &State, max: u32) -> (&'static str, f64, String) {
+    let full = (f64::from(max) / 100.0).max(1.0);
+    let (fraction, label) = if state.muted {
+        (0.0, "Volume muted".into())
+    } else {
+        let percent = (state.volume * 100.0).round();
+        (
+            (state.volume / full).clamp(0.0, 1.0),
+            format!("Volume {percent}%"),
+        )
+    };
+    (icon(state.volume, state.muted), fraction, label)
+}
+
+/// Whether going from `before` to `now` is a change of the volume to show: not
+/// the first state, and not another output taking over.
+pub fn volume_changed(before: &State, now: &State) -> bool {
+    before.available
+        && now.available
+        && before.output_name == now.output_name
+        && ((before.volume - now.volume).abs() > 0.001 || before.muted != now.muted)
+}
+
 /// The server's names for the two things that can be recorded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sources {
@@ -298,6 +341,31 @@ mod tests {
             volumes: volumes.to_vec(),
             muted,
         }
+    }
+
+    #[test]
+    fn only_a_change_of_the_volume_is_shown() {
+        let before = State {
+            available: true,
+            volume: 0.5,
+            output_name: Some("Speakers".into()),
+            ..State::default()
+        };
+        let mut now = before.clone();
+        assert!(!volume_changed(&before, &now));
+        now.input_muted = true;
+        assert!(!volume_changed(&before, &now));
+        now.volume = 0.55;
+        assert!(volume_changed(&before, &now));
+        assert!(!volume_changed(&State::default(), &now));
+        now.output_name = Some("Headphones".into());
+        assert!(!volume_changed(&before, &now));
+        now = before.clone();
+        now.muted = true;
+        assert!(volume_changed(&before, &now));
+        assert_eq!(popup(&now, 150).1, 0.0);
+        assert_eq!(popup(&before, 150).1, 0.5 / 1.5);
+        assert_eq!(popup(&before, 100).2, "Volume 50%");
     }
 
     #[test]

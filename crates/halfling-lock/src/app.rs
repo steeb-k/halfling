@@ -15,12 +15,14 @@ use futures_util::StreamExt;
 use gtk::{gio, glib};
 
 use halfling_auth::secret::Secret;
-use halfling_config::Paths;
+use halfling_config::{Config, Paths};
 use halfling_lockinfo::factors::{Availability, Cause};
 use halfling_lockinfo::marker::{Files, Marker, niri_instance};
 use halfling_lockinfo::user::{self, User};
 use halfling_lockinfo::{factors, logind, pam_service};
 use halfling_screen::backdrop;
+use halfling_services::Subscription;
+use halfling_services::audio::{self, Audio};
 
 use crate::helper::Helper;
 use crate::machine::{Action, Event, Factor, Limits, Machine, Probe};
@@ -312,6 +314,24 @@ struct Watches {
     proxies: Vec<gio::DBusProxy>,
 }
 
+/// Shows the volume whenever it changes, whatever changed it. Without a sound
+/// server it shows nothing and holds nothing up.
+fn watch_volume(ui: &Rc<Ui>, config: &Config) -> (Audio, Subscription) {
+    let audio = Audio::watch();
+    let max = config.audio.max;
+    let timeout = Duration::from_millis(config.osd.timeout_ms.into());
+    let before = RefCell::new(audio.state());
+    let ui = Rc::downgrade(ui);
+    let subscription = audio.subscribe(move |state| {
+        let changed = audio::volume_changed(&before.borrow(), state);
+        before.replace(state.clone());
+        if changed && let Some(ui) = ui.upgrade() {
+            ui.show_volume(audio::popup(state, max), timeout);
+        }
+    });
+    (audio, subscription)
+}
+
 /// logind, the daemons and UPower.
 fn watch_system(locker: &Rc<Locker>, watches: &Rc<RefCell<Watches>>, around: &Rc<Around>) {
     let locker = locker.clone();
@@ -569,6 +589,9 @@ pub fn run() -> ExitCode {
         let sender = sender.clone();
         move |input| sender.send(Msg::Input(input))
     });
+    // The popup of the shell is under the lock: the volume keys and swipes
+    // are answered here. Kept until the locker ends.
+    let _volume = config.osd.enabled.then(|| watch_volume(&ui, &config));
     let limits = Limits {
         fingerprint: config.lock.fingerprint_max_attempts,
         face: config.lock.face_max_attempts,

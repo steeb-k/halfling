@@ -804,6 +804,14 @@ fn gestures_are_written_only_for_a_niri_that_knows_them() {
     dir.run("", patched, &accept);
     let text = dir.read("halfling/gestures.kdl");
     assert!(text.contains("window-fingers 3"), "{text}");
+    assert!(!text.contains("locked"), "{text}");
+    let locks = Request {
+        swipe_lock: true,
+        ..patched
+    };
+    dir.run("", locks, &accept);
+    let text = dir.read("halfling/gestures.kdl");
+    assert!(text.contains("locked {"), "{text}");
 
     // An entry niri refuses is left out, and named.
     let refuse = |file: &Path| {

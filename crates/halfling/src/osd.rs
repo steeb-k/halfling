@@ -10,7 +10,6 @@ use gtk::glib;
 use gtk::prelude::*;
 use halfling_services::{audio, brightness};
 
-use crate::bar::status::volume_icon;
 use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
 
 const NAMESPACE: &str = "halfling-osd";
@@ -27,22 +26,13 @@ pub struct Content {
     pub label: String,
 }
 
-/// `max` is `audio.max`: with room above 100% the bar covers that too.
+/// `max` is `audio.max`.
 pub fn volume(state: &audio::State, max: u32) -> Content {
-    let percent = (state.volume * 100.0).round();
-    let full = (f64::from(max) / 100.0).max(1.0);
+    let (icon, fraction, label) = audio::popup(state, max);
     Content {
-        icon: volume_icon(state.volume, state.muted),
-        fraction: if state.muted {
-            0.0
-        } else {
-            (state.volume / full).clamp(0.0, 1.0)
-        },
-        label: if state.muted {
-            "Volume muted".into()
-        } else {
-            format!("Volume {percent}%")
-        },
+        icon,
+        fraction,
+        label,
     }
 }
 

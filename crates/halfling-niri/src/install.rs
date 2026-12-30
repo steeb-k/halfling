@@ -169,6 +169,9 @@ pub struct Request {
     /// The niri that reads the files has the gesture patches
     /// ([`crate::gestures::supported`]). [`crate::apply`] finds out itself.
     pub swipes: bool,
+    /// And the patch for swipes on a locked session
+    /// ([`crate::gestures::lock_supported`]).
+    pub swipe_lock: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -424,7 +427,8 @@ impl Generator<'_> {
     ) -> Result<Report, String> {
         let mut files = render::render(niri, screenshot_path, backdrop).map_err(|error| error.0)?;
         if let Some(gestures) = gestures {
-            files.insert(crate::gestures::FILE, crate::gestures::file(gestures));
+            let text = crate::gestures::file(gestures, self.request.swipe_lock);
+            files.insert(crate::gestures::FILE, text);
         }
         let io = |error: io::Error| format!("{}: {error}", self.dir.display());
 

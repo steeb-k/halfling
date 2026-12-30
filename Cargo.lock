@@ -886,6 +886,7 @@ dependencies = [
  "halfling-lockinfo",
  "halfling-niri",
  "halfling-screen",
+ "halfling-services",
  "libadwaita",
  "libc",
  "log",

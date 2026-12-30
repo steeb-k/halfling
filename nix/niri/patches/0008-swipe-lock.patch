@@ -1,0 +1,540 @@
+With `gestures { swipes }` in the config, no swipe does anything while the
+session is locked, from the lock request until the unlock: columns, workspaces
+and the overview stay put (also against two-finger scrolling in an overview
+left open), and no application gets a swipe or a key. A swipe in
+progress when the lock starts is brought to rest, a forwarded one ended as
+canceled. The one exception is `locked`: a three-finger swipe up or down runs a
+command, after `distance` and again every `repeat-distance`, as a bind with
+allow-when-locked would. Up and down are the way the fingers move. `ignore-all`
+drops every swipe, locked or not. Without the section nothing changes.
+
+Why: a swipe behind the lock screen moved the session around; volume by
+touchpad is wanted there.
+
+Used by: crates/halfling-niri/src/gestures.rs and the login screen's config.
+
+Present at run time: "swipe-lock" among the features.
+
+diff --git a/niri-config/src/gestures.rs b/niri-config/src/gestures.rs
+index ff95671..ebf30cc 100644
+--- a/niri-config/src/gestures.rs
++++ b/niri-config/src/gestures.rs
+@@ -133,6 +133,11 @@ pub struct Swipes {
+     pub swap_directions: bool,
+     /// What a sideways swipe does in each application; the first match wins.
+     pub apps: Vec<AppSwipe>,
++    /// What a three-finger vertical swipe does while the session is locked. Every other swipe
++    /// does nothing then, with or without this.
++    pub locked: Option<LockedSwipe>,
++    /// Swipes do nothing at all, locked or not, `locked` included. For a login screen.
++    pub ignore_all: bool,
+ }
+ 
+ impl Default for Swipes {
+@@ -141,6 +146,8 @@ impl Default for Swipes {
+             window_fingers: 3,
+             swap_directions: false,
+             apps: Vec::new(),
++            locked: None,
++            ignore_all: false,
+         }
+     }
+ }
+@@ -153,6 +160,10 @@ pub struct SwipesPart {
+     pub swap_directions: bool,
+     #[knuffel(children(name = "app"))]
+     pub apps: Vec<AppSwipe>,
++    #[knuffel(child)]
++    pub locked: Option<LockedSwipe>,
++    #[knuffel(child)]
++    pub ignore_all: bool,
+ }
+ 
+ impl MergeWith<SwipesPart> for Swipes {
+@@ -161,6 +172,10 @@ impl MergeWith<SwipesPart> for Swipes {
+             self.window_fingers = fingers.0.round() as u32;
+         }
+         self.swap_directions |= part.swap_directions;
++        self.ignore_all |= part.ignore_all;
++        if part.locked.is_some() {
++            self.locked.clone_from(&part.locked);
++        }
+         // A later section (such as one in an included file) is looked at first.
+         self.apps.splice(0..0, part.apps.iter().cloned());
+     }
+@@ -185,6 +200,22 @@ pub struct AppSwipe {
+     pub repeat_distance: Option<FloatOrInt<1, 10000>>,
+ }
+ 
++/// Commands for a three-finger vertical swipe on a locked session, run like those of a bind with
++/// `allow-when-locked`. Up and down are the way the fingers move, whatever natural scrolling says.
++#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
++pub struct LockedSwipe {
++    #[knuffel(child, unwrap(arguments))]
++    pub up: Option<Vec<String>>,
++    #[knuffel(child, unwrap(arguments))]
++    pub down: Option<Vec<String>>,
++    /// Travel before the first run.
++    #[knuffel(child, unwrap(argument))]
++    pub distance: Option<FloatOrInt<1, 10000>>,
++    /// Travel between further runs; without it, one per swipe.
++    #[knuffel(child, unwrap(argument))]
++    pub repeat_distance: Option<FloatOrInt<1, 10000>>,
++}
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum SwipeAction {
+     /// The application gets the swipe itself.
+@@ -254,6 +285,31 @@ mod tests {
+         assert_eq!(swipes.apps[1].right, Some(super::SwipeAction::Nothing));
+     }
+ 
++    #[test]
++    fn locked_swipes_take_commands_only_and_the_later_section_wins() {
++        let mut first = swipes(
++            r#"gestures { swipes { locked { up "a" "b"; down "c"; repeat-distance 80; }; }; }"#,
++        )
++        .unwrap();
++        let locked = first.locked.clone().unwrap();
++        assert_eq!(locked.up, Some(vec!["a".to_owned(), "b".to_owned()]));
++        assert_eq!(locked.distance, None);
++        assert!(!first.ignore_all);
++
++        first.merge_with(&super::SwipesPart::default());
++        assert_eq!(first.locked, Some(locked));
++        first.merge_with(&super::SwipesPart {
++            locked: Some(Default::default()),
++            ignore_all: true,
++            ..Default::default()
++        });
++        assert_eq!(first.locked, Some(Default::default()));
++        assert!(first.ignore_all);
++
++        let action = r#"gestures { swipes { locked { quit; }; }; }"#;
++        assert!(Config::parse_mem(action).is_err());
++    }
++
+     #[test]
+     fn only_key_chords_can_be_sent() {
+         for bad in [
+diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
+index 3532078..998dba7 100644
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -462,6 +462,7 @@ impl SessionLockHandler for State {
+     }
+ 
+     fn lock(&mut self, confirmation: SessionLocker) {
++        self.settle_swipes_for_lock();
+         self.niri.lock(confirmation);
+     }
+ 
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 0efe272..26ad97f 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -3112,7 +3112,8 @@ impl State {
+         let horizontal_amount_v120 = event.amount_v120(Axis::Horizontal);
+         let vertical_amount_v120 = event.amount_v120(Axis::Vertical);
+ 
+-        let is_overview_open = self.niri.layout.is_overview_open();
++        // Nor does scrolling move through an overview that was open when the session locked.
++        let is_overview_open = self.niri.layout.is_overview_open() && !self.swipes_blocked();
+ 
+         // We should only handle scrolling in the overview if the pointer is not over a (top or
+         // overlay) layer surface.
+@@ -3778,6 +3779,12 @@ impl State {
+     }
+ 
+     fn on_gesture_swipe_begin<I: InputBackend>(&mut self, event: I::GestureSwipeBeginEvent) {
++        if self.swipes_blocked() {
++            self.split_swipe_cancel();
++            self.blocked_swipe_begin(event.fingers());
++            return;
++        }
++
+         if self.niri.window_mru_ui.is_open() {
+             // Don't start swipe gestures while in the MRU.
+             return;
+@@ -3844,6 +3851,11 @@ impl State {
+ 
+         let is_overview_open = self.niri.layout.is_overview_open();
+ 
++        if self.blocked_swipe_update((delta_x, uninverted_delta_y)) {
++            // We handled this event.
++            return;
++        }
++
+         if self.split_swipe_update((delta_x, delta_y), event.delta(), event.time_msec()) {
+             // We handled this event.
+             return;
+@@ -3950,6 +3962,13 @@ impl State {
+             return;
+         }
+ 
++        if self.swipes_blocked() {
++            // Nothing is in progress unless the config changed mid-swipe.
++            self.settle_swipes();
++            self.niri.split_swipe = None;
++            return;
++        }
++
+         let mut handled = false;
+         let res = self.niri.layout.workspace_switch_gesture_end(Some(true));
+         if let Some(output) = res {
+diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
+index f47ce57..96346b8 100644
+--- a/src/input/swipe_split.rs
++++ b/src/input/swipe_split.rs
+@@ -6,9 +6,12 @@
+ //! Keys go straight to the focused client's keyboard, all of them within one call, so no key or
+ //! modifier stays down whatever happens next. niri's own keyboard state does not change and its
+ //! binds are never looked at.
++//!
++//! With the section present, no swipe does anything on a locked session, except that three
++//! fingers up or down run the commands of `locked`.
+ 
+-use niri_config::gestures::{AppSwipe, SwipeAction};
+-use niri_config::{Key, Modifiers, Trigger};
++use niri_config::gestures::{AppSwipe, LockedSwipe, SwipeAction};
++use niri_config::{Action, Key, Modifiers, Trigger};
+ use niri_ipc::GestureEvent;
+ use smithay::backend::input::KeyState;
+ use smithay::input::keyboard::{xkb, KeyboardTarget as _, Keycode, Keysym};
+@@ -20,12 +23,15 @@ use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+ use smithay::wayland::input_method::InputMethodSeat as _;
+ 
+ use crate::niri::{KeyboardFocus, LockState, State};
+-use crate::utils::with_toplevel_role;
++use crate::utils::{get_monotonic_time, with_toplevel_role};
+ use crate::window::mapped::MappedId;
+ 
+ /// Travel before the axis is decided, as for the window control swipe.
+ const THRESHOLD: f64 = 16.;
+ 
++/// Fingers for the swipe that works on a locked session, in either layout.
++const LOCKED_FINGERS: u32 = 3;
++
+ /// Travel before the first trigger of an entry without its own.
+ const DISTANCE: f64 = 100.;
+ 
+@@ -106,6 +112,57 @@ pub struct AppSwipeState {
+     pub steps: Steps,
+ }
+ 
++/// A three-finger swipe on a locked session.
++#[derive(Debug, Clone, PartialEq)]
++pub struct LockedSwipeState {
++    /// A copy, so that a config reload does not change a swipe in progress.
++    commands: LockedSwipe,
++    /// Travel while the axis is not decided.
++    travel: (f64, f64),
++    vertical: bool,
++    /// Downward travel; `SwipeSide::Left` is up.
++    pub steps: Steps,
++}
++
++impl LockedSwipeState {
++    pub fn new(commands: LockedSwipe) -> Self {
++        let first = commands.distance.map_or(DISTANCE, |d| d.0);
++        let steps = Steps::new(first, commands.repeat_distance.map(|d| d.0));
++        Self {
++            commands,
++            travel: (0., 0.),
++            vertical: false,
++            steps,
++        }
++    }
++
++    /// Moves on by the fingers' own movement, down being positive, and returns the commands that
++    /// are due. `None` once the swipe has turned out to be sideways.
++    pub fn advance(&mut self, (x, y): (f64, f64)) -> Option<Vec<Vec<String>>> {
++        let y = if self.vertical {
++            y
++        } else {
++            self.travel.0 += x;
++            self.travel.1 += y;
++            let (x, y) = self.travel;
++            if x * x + y * y < THRESHOLD * THRESHOLD {
++                return Some(Vec::new());
++            }
++            if x.abs() > y.abs() {
++                return None;
++            }
++            self.vertical = true;
++            y
++        };
++        let passed = self.steps.advance(y);
++        let commands = passed.into_iter().filter_map(|side| match side {
++            SwipeSide::Left => self.commands.up.clone(),
++            SwipeSide::Right => self.commands.down.clone(),
++        });
++        Some(commands.collect())
++    }
++}
++
+ #[derive(Debug, Clone, PartialEq)]
+ pub enum SplitSwipe {
+     /// Nothing decided. `travel` has natural scrolling applied, `raw` is what a client would get.
+@@ -122,6 +179,8 @@ pub enum SplitSwipe {
+     App(Box<AppSwipeState>),
+     /// Swallowed until the fingers lift.
+     Inert,
++    /// Three fingers on a locked session.
++    Locked(Box<LockedSwipeState>),
+ }
+ 
+ impl State {
+@@ -133,6 +192,80 @@ impl State {
+         }
+     }
+ 
++    /// Whether swipes are kept from doing what they usually do.
++    pub fn swipes_blocked(&self) -> bool {
++        let locked = !matches!(self.niri.lock_state, LockState::Unlocked);
++        let config = self.niri.config.borrow();
++        let swipes = config.gestures.swipes.as_ref();
++        swipes.is_some_and(|swipes| swipes.ignore_all || locked)
++    }
++
++    /// Takes a swipe that begins while they are blocked.
++    pub fn blocked_swipe_begin(&mut self, fingers: u32) {
++        self.niri.gesture_swipe_3f_cumulative = None;
++        let locked = !matches!(self.niri.lock_state, LockState::Unlocked);
++        let commands = match &self.niri.config.borrow().gestures.swipes {
++            Some(swipes) if locked && !swipes.ignore_all && fingers == LOCKED_FINGERS => {
++                swipes.locked.clone()
++            }
++            _ => None,
++        };
++        self.niri.split_swipe = Some(match commands {
++            Some(commands) => SplitSwipe::Locked(Box::new(LockedSwipeState::new(commands))),
++            None => SplitSwipe::Inert,
++        });
++    }
++
++    /// Returns whether the event is used up. `delta` is the fingers' own movement, without
++    /// natural scrolling.
++    pub fn blocked_swipe_update(&mut self, delta: (f64, f64)) -> bool {
++        let locked = !matches!(self.niri.lock_state, LockState::Unlocked);
++        let Some(SplitSwipe::Locked(state)) = &mut self.niri.split_swipe else {
++            return self.swipes_blocked();
++        };
++        // It does not run anything once unlocked, and stays swallowed.
++        match locked.then(|| state.advance(delta)).flatten() {
++            Some(commands) => {
++                for command in commands {
++                    // As a bind with allow-when-locked does.
++                    self.do_action(Action::Spawn(command), true);
++                }
++            }
++            None => self.niri.split_swipe = Some(SplitSwipe::Inert),
++        }
++        true
++    }
++
++    /// Brings whatever a swipe is doing to rest and swallows the rest of it. Sends no key.
++    pub fn settle_swipes(&mut self) {
++        self.niri.gesture_swipe_3f_cumulative = None;
++        match self.niri.split_swipe {
++            Some(SplitSwipe::Forwarded) => {
++                let time = get_monotonic_time().as_millis() as u32;
++                self.split_swipe_end(time, true);
++            }
++            _ => self.split_swipe_cancel(),
++        }
++        if let Some(output) = self.niri.layout.workspace_switch_gesture_end(Some(true)) {
++            self.niri.queue_redraw(&output);
++        }
++        if let Some(output) = self.niri.layout.view_offset_gesture_end(Some(true)) {
++            self.niri.queue_redraw(&output);
++        }
++        if self.niri.layout.overview_gesture_end() {
++            self.niri.queue_redraw_all();
++        }
++        self.niri.split_swipe = Some(SplitSwipe::Inert);
++    }
++
++    /// Before the session starts to lock.
++    pub fn settle_swipes_for_lock(&mut self) {
++        let unlocked = matches!(self.niri.lock_state, LockState::Unlocked);
++        if unlocked && self.niri.config.borrow().gestures.swipes.is_some() {
++            self.settle_swipes();
++        }
++    }
++
+     pub fn split_swipe_begin(&mut self, fingers: u32) {
+         if self.niri.config.borrow().gestures.swipes.is_some() {
+             self.niri.split_swipe = Some(SplitSwipe::Undecided {
+@@ -429,7 +562,7 @@ impl State {
+                 self.app_swipe_ended(&state, !cancelled);
+                 true
+             }
+-            Some(SplitSwipe::Undecided { .. } | SplitSwipe::Inert) => true,
++            Some(SplitSwipe::Undecided { .. } | SplitSwipe::Inert | SplitSwipe::Locked(_)) => true,
+             Some(SplitSwipe::Forwarded) => {
+                 let pointer = self.niri.seat.get_pointer().unwrap();
+                 if self.update_pointer_contents() {
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index 4c6710a..525e319 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -49,6 +49,7 @@ const FEATURES: &[&str] = &[
+     "screenshot-result",
+     "swipe-gestures",
+     "swipe-progress",
++    "swipe-lock",
+ ];
+ 
+ pub struct IpcServer {
+diff --git a/src/tests/swipes.rs b/src/tests/swipes.rs
+index 7f6c2de..bc5fca4 100644
+--- a/src/tests/swipes.rs
++++ b/src/tests/swipes.rs
+@@ -11,6 +11,7 @@ use super::client::{ClientId, LayerConfigureProps};
+ use super::*;
+ use crate::input::swipe_split::SplitSwipe;
+ use crate::ipc::server::IpcServer;
++use crate::niri::LockState;
+ 
+ /// niri with the given config and one focused window with the pointer over it.
+ fn set_up(config: &str, app_id: &str) -> (Fixture, ClientId, WlSurface) {
+@@ -330,3 +331,138 @@ fn a_listener_is_told_how_far_a_swipe_has_come() {
+         ]
+     );
+ }
++
++const LOCKED: &str = r#"gestures { swipes {
++    locked { up "up"; down "down"; distance 50; repeat-distance 100; }
++}; }"#;
++
++fn lock(f: &mut Fixture, id: ClientId) {
++    f.client(id).lock();
++    f.double_roundtrip(id);
++    assert!(!matches!(f.niri().lock_state, LockState::Unlocked));
++}
++
++/// What a swipe runs for these movements of the fingers, down being positive.
++fn run(f: &mut Fixture, fingers: u32, moves: &[(f64, f64)]) -> Vec<String> {
++    f.niri_state().blocked_swipe_begin(fingers);
++    let mut ran = Vec::new();
++    for &delta in moves {
++        // The same state machine the input handler drives, without the spawning.
++        let Some(SplitSwipe::Locked(state)) = &mut f.niri().split_swipe else {
++            break;
++        };
++        match state.advance(delta) {
++            Some(commands) => ran.extend(commands.into_iter().flatten()),
++            None => f.niri().split_swipe = Some(SplitSwipe::Inert),
++        }
++    }
++    assert!(f.niri_state().split_swipe_end(0, false));
++    ran
++}
++
++#[test]
++fn swipes_are_blocked_only_when_locked_and_configured() {
++    let (mut f, id, _) = set_up("", "a");
++    assert!(!f.niri_state().swipes_blocked());
++    lock(&mut f, id);
++    // As upstream.
++    assert!(!f.niri_state().swipes_blocked());
++    assert!(!f.niri_state().blocked_swipe_update((0., -500.)));
++
++    let (mut f, id, _) = set_up("gestures { swipes; }", "a");
++    assert!(!f.niri_state().swipes_blocked());
++    assert!(!f.niri_state().blocked_swipe_update((0., -500.)));
++    lock(&mut f, id);
++    assert!(f.niri_state().swipes_blocked());
++    for fingers in [3, 4, 5] {
++        f.niri_state().blocked_swipe_begin(fingers);
++        assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
++        assert!(f.niri_state().blocked_swipe_update((0., -500.)));
++        assert!(f.niri_state().split_swipe_end(0, false));
++    }
++    f.niri().unlock();
++    assert!(!f.niri_state().swipes_blocked());
++}
++
++#[test]
++fn ignore_all_blocks_an_unlocked_session_and_a_locked_one() {
++    let config = r#"gestures { swipes { ignore-all; locked { up "up"; }; }; }"#;
++    let (mut f, id, _) = set_up(config, "a");
++    for locked in [false, true] {
++        if locked {
++            lock(&mut f, id);
++        }
++        assert!(f.niri_state().swipes_blocked());
++        f.niri_state().blocked_swipe_begin(3);
++        assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
++    }
++}
++
++#[test]
++fn three_fingers_count_up_and_down_on_a_locked_session() {
++    let (mut f, id, _) = set_up(LOCKED, "a");
++    lock(&mut f, id);
++    // Not yet 50, then past it, then 100 more twice.
++    assert!(run(&mut f, 3, &[(0., -20.), (0., -29.)]).is_empty());
++    assert_eq!(run(&mut f, 3, &[(0., -20.), (0., -30.)]), ["up"]);
++    assert_eq!(run(&mut f, 3, &[(1., -250.)]), ["up", "up", "up"]);
++    // Down again within one swipe.
++    assert_eq!(
++        run(&mut f, 3, &[(0., -160.), (0., 210.)]),
++        ["up", "up", "down", "down"]
++    );
++    assert_eq!(run(&mut f, 3, &[(0., 160.)]), ["down", "down"]);
++    // Sideways, also if it turns upward later.
++    assert!(run(&mut f, 3, &[(-30., -5.), (0., -500.)]).is_empty());
++    assert!(run(&mut f, 4, &[(0., -500.)]).is_empty());
++}
++
++#[test]
++fn unlocking_stops_a_locked_swipe() {
++    let (mut f, id, _) = set_up(LOCKED, "a");
++    lock(&mut f, id);
++    f.niri_state().blocked_swipe_begin(3);
++    f.niri().unlock();
++    assert!(f.niri_state().blocked_swipe_update((0., -500.)));
++    assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
++    // Swallowed by the way of any other swipe.
++    assert!(!f.niri_state().blocked_swipe_update((0., -500.)));
++    assert!(update(&mut f, 0., -500.));
++    assert!(f.niri_state().split_swipe_end(0, false));
++    assert!(!f.niri().layout.is_overview_open());
++}
++
++#[test]
++fn locking_ends_a_forwarded_swipe_as_canceled() {
++    let (mut f, id, _) = set_up("gestures { swipes; }", "a");
++    f.niri_state().split_swipe_begin(4);
++    assert!(update(&mut f, 100., 0.));
++    lock(&mut f, id);
++    assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
++    assert!(f.niri_state().blocked_swipe_update((100., 0.)));
++    assert!(f.niri_state().split_swipe_end(0, false));
++    f.roundtrip(id);
++    assert_eq!(
++        f.client(id).state.input,
++        ["swipe begin 4", "swipe update 100 0", "swipe end 1"]
++    );
++}
++
++#[test]
++fn locking_brings_the_overview_and_the_view_to_rest() {
++    let (mut f, id, _) = set_up("gestures { swipes; }", "a");
++    f.niri_state().split_swipe_begin(4);
++    assert!(!update(&mut f, 0., -30.));
++    lock(&mut f, id);
++    assert!(!f.niri().layout.overview_gesture_end());
++
++    f.niri().unlock();
++    let output = f.niri_output(1);
++    let layout = &mut f.niri().layout;
++    layout.workspace_switch_gesture_begin(&output, true);
++    f.niri_state().settle_swipes();
++    assert_eq!(
++        f.niri().layout.workspace_switch_gesture_end(Some(true)),
++        None
++    );
++}

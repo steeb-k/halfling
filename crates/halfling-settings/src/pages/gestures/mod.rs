@@ -127,7 +127,15 @@ fn boxed() -> gtk::ListBox {
 
 /// The keys with a control on this page.
 pub fn keys() -> Vec<Vec<&'static str>> {
-    let own = ["enabled", "layout", "distance", "swap_directions", "apps"];
+    let own = [
+        "enabled",
+        "layout",
+        "distance",
+        "swap_directions",
+        "lock_volume",
+        "lock_repeat_distance",
+        "apps",
+    ];
     let mut keys: Vec<Vec<&'static str>> = own.map(|key| vec!["gestures", key]).into();
     keys.extend(touchpad::keys().map(|key| vec!["niri", "input", "touchpad", key]));
     keys
@@ -140,6 +148,8 @@ pub struct Page {
     /// Whether niri has the patches; `None` until it has been asked, and when
     /// it cannot be.
     patched: Cell<Option<bool>>,
+    /// Whether it can also ignore swipes on a locked session.
+    locks: Cell<bool>,
     unpatched: adw::PreferencesGroup,
     layout: adw::PreferencesGroup,
     layouts: [gtk::ToggleButton; 2],
@@ -148,16 +158,21 @@ pub struct Page {
     enabled: adw::SwitchRow,
     swap: adw::SwitchRow,
     distance: adw::SpinRow,
+    lock: adw::PreferencesGroup,
+    lock_volume: adw::SwitchRow,
+    lock_distance: adw::SpinRow,
     apps: adw::PreferencesGroup,
     buttons: gtk::Box,
     own: gtk::ListBox,
     test: Rc<TestArea>,
     touchpad: Rc<touchpad::Group>,
     /// What the lists were made from.
-    shown: RefCell<Option<(Option<bool>, Gestures)>>,
+    shown: RefCell<Option<(Option<bool>, bool, Gestures)>>,
     syncing: Cell<bool>,
     /// The swipe length, until it has stopped changing.
     waiting: Settle,
+    /// The same for the lock screen's.
+    lock_waiting: Settle,
     /// A change is being written; the list waits for it.
     busy: Cell<bool>,
 }
@@ -222,6 +237,23 @@ impl Page {
         options.add(&swap);
         options.add(&distance);
 
+        let lock = group(
+            "Lock screen",
+            "Every other swipe does nothing while the screen is locked.",
+        );
+        let lock_volume = adw::SwitchRow::new();
+        lock_volume.set_title("Swipe for volume");
+        lock_volume.set_subtitle("Three fingers up or down, in either layout");
+        let lock_distance = spin_row(
+            (*DISTANCE_RANGE.start()).into(),
+            (*DISTANCE_RANGE.end()).into(),
+        );
+        lock_distance.adjustment().set_step_increment(10.0);
+        lock_distance.set_title("Repeat every");
+        lock_distance.set_subtitle("Travel for each further step");
+        lock.add(&lock_volume);
+        lock.add(&lock_distance);
+
         let apps = group(
             "Apps",
             "The first entry that matches the focused window decides.",
@@ -265,6 +297,7 @@ impl Page {
             store: store.clone(),
             written,
             patched: Cell::default(),
+            locks: Cell::default(),
             unpatched,
             layout,
             layouts,
@@ -273,6 +306,9 @@ impl Page {
             enabled,
             swap,
             distance,
+            lock,
+            lock_volume,
+            lock_distance,
             apps,
             buttons,
             own,
@@ -281,6 +317,7 @@ impl Page {
             shown: RefCell::default(),
             syncing: Cell::default(),
             waiting: Settle::default(),
+            lock_waiting: Settle::default(),
             busy: Cell::default(),
         });
         page.fill();
@@ -299,7 +336,11 @@ impl Page {
                 }
             });
         }
-        for (row, key) in [(&self.enabled, "enabled"), (&self.swap, "swap_directions")] {
+        for (row, key) in [
+            (&self.enabled, "enabled"),
+            (&self.swap, "swap_directions"),
+            (&self.lock_volume, "lock_volume"),
+        ] {
             let weak = Rc::downgrade(self);
             row.connect_active_notify(move |row| {
                 if let Some(page) = weak.upgrade() {
@@ -318,6 +359,20 @@ impl Page {
             page.waiting.put(move || {
                 if let Some(page) = weak.upgrade() {
                     page.set("distance", Scalar::Int(value));
+                }
+            });
+        });
+        let weak = Rc::downgrade(self);
+        self.lock_distance.connect_value_notify(move |row| {
+            let Some(page) = weak.upgrade() else { return };
+            if page.syncing.get() {
+                return;
+            }
+            let value = row.value().round() as i64;
+            let weak = weak.clone();
+            page.lock_waiting.put(move || {
+                if let Some(page) = weak.upgrade() {
+                    page.set("lock_repeat_distance", Scalar::Int(value));
                 }
             });
         });
@@ -370,13 +425,14 @@ impl Page {
             || {
                 Niri::from_env()
                     .features()
-                    .map(|f| (f.swipes, f.swipe_progress))
+                    .map(|f| (f.swipes, f.swipe_progress, f.swipe_lock))
                     .ok()
             },
             move |features| {
                 let Some(page) = weak.upgrade() else { return };
-                page.patched.set(features.map(|(swipes, _)| swipes));
-                if features.is_some_and(|(_, progress)| progress) {
+                page.patched.set(features.map(|(swipes, _, _)| swipes));
+                page.locks.set(features.is_some_and(|(_, _, lock)| lock));
+                if features.is_some_and(|(_, progress, _)| progress) {
                     page.test.watch();
                 }
                 page.fill();
@@ -392,7 +448,8 @@ impl Page {
         }
         let patched = self.patched.get();
         let gestures = self.gestures();
-        let now = (patched, gestures.clone());
+        let locks = self.locks.get();
+        let now = (patched, locks, gestures.clone());
         if self.shown.borrow().as_ref() == Some(&now) {
             return;
         }
@@ -405,12 +462,20 @@ impl Page {
             group.set_visible(patched);
         }
 
+        self.lock.set_visible(locks);
+        // The section is what holds the lock screen's swipes back.
+        self.lock.set_sensitive(gestures.enabled);
+        self.lock_distance.set_sensitive(gestures.lock_volume);
+
         self.syncing.set(true);
         let at = usize::from(gestures.layout == GestureLayout::FourWindow);
         self.layouts[at].set_active(true);
         self.enabled.set_active(gestures.enabled);
         self.swap.set_active(gestures.swap_directions);
         self.distance.set_value(gestures.distance.into());
+        self.lock_volume.set_active(gestures.lock_volume);
+        self.lock_distance
+            .set_value(gestures.lock_repeat_distance.into());
         self.syncing.set(false);
         self.layout.set_sensitive(gestures.enabled);
         self.test.set_fingers(gestures.layout.app_fingers());

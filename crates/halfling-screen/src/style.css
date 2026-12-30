@@ -31,3 +31,12 @@
 .halfling-dim.dark-style {
     background-color: rgb(0 0 0 / 70%);
 }
+
+/* The volume, over the foot of the lock screen. */
+.halfling-lock-volume {
+    padding: 12px 20px;
+    border-radius: 9999px;
+    background-color: var(--popover-bg-color);
+    color: var(--popover-fg-color);
+    box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
+}

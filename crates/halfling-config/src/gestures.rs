@@ -27,6 +27,12 @@ pub struct Gestures {
     /// Travel before the first trigger, for entries without their own.
     #[serde(deserialize_with = "distance")]
     pub distance: u32,
+    /// Three fingers up or down change the volume on the lock screen. Every
+    /// other swipe does nothing there, with or without this.
+    pub lock_volume: bool,
+    /// Travel between one volume step and the next there.
+    #[serde(deserialize_with = "distance")]
+    pub lock_repeat_distance: u32,
     /// In order: the first that matches the focused window decides.
     pub apps: Vec<GestureApp>,
 }
@@ -38,6 +44,8 @@ impl Default for Gestures {
             layout: GestureLayout::ThreeWindow,
             swap_directions: false,
             distance: DISTANCE,
+            lock_volume: true,
+            lock_repeat_distance: DISTANCE,
             apps: presets(),
         }
     }
@@ -427,6 +435,10 @@ mod tests {
         assert_eq!(gestures.layout.window_fingers(), 4);
         assert_eq!(gestures.layout.app_fingers(), 3);
         assert!(gestures.swap_directions && gestures.enabled);
+        assert_eq!(
+            (gestures.lock_volume, gestures.lock_repeat_distance),
+            (true, 100)
+        );
         assert_eq!(gestures.apps.len(), 1);
         assert_eq!(gestures.apps[0].left, SwipeAction::Keys("Ctrl+tab".into()));
         assert_eq!(gestures.apps[0].right, SwipeAction::Nothing);

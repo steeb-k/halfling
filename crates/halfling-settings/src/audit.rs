@@ -128,6 +128,8 @@ fn sample() -> Config {
             enabled: true,
             layout: d.gestures.layout,
             swap_directions: false,
+            lock_volume: false,
+            lock_repeat_distance: 50,
             distance: d.gestures.distance,
             apps: d.gestures.apps,
         },

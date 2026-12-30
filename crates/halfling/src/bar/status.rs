@@ -30,16 +30,7 @@ fn percent(level: f64) -> u32 {
     (level * 100.0).round().max(0.0) as u32
 }
 
-pub fn volume_icon(volume: f64, muted: bool) -> &'static str {
-    match percent(volume) {
-        _ if muted => "audio-volume-muted-symbolic",
-        0 => "audio-volume-muted-symbolic",
-        1..=33 => "audio-volume-low-symbolic",
-        34..=66 => "audio-volume-medium-symbolic",
-        67..=100 => "audio-volume-high-symbolic",
-        _ => "audio-volume-overamplified-symbolic",
-    }
-}
+pub use halfling_services::audio::icon as volume_icon;
 
 fn volume(state: &audio::State) -> Option<Indicator> {
     if !state.available {

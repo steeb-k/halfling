@@ -12,6 +12,7 @@ A small patch series on top of the niri release that this flake's nixpkgs pins
 | `0005-swipe-axis-split` | `gestures { swipes }`: four-finger swipes split by axis (overview, or the client); `window-fingers` |
 | `0006-swipe-app-keys` | Per-app entries there: a sideways swipe types a key chord, is forwarded or does nothing |
 | `0007-swipe-progress` | The `GestureEventStream` IPC request: how far such a swipe has come |
+| `0008-swipe-lock` | No swipes while locked, except three fingers up or down running a command; `ignore-all` |
 
 Each file starts with what it adds, why, what uses it and how to detect it.
 
@@ -34,4 +35,4 @@ cargo build --release
    `nix build .#niri-halfling`, which runs niri's tests.
 4. Run halfling's checks, and try the four screenshot items live: no copy, no
    notification, cancel, result. Then swipes: overview, keys into an app, a
-   forwarded swipe.
+   forwarded swipe, and swipes on the lock screen.

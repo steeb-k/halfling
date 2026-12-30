@@ -26,6 +26,13 @@ plain_config() {
         printf '\nspawn-sh-at-startup "%s ; niri msg action quit --skip-confirmation"\n' \
             "if command -v systemd-cat > /dev/null; then systemd-cat -t halfling-greeter $greeter; else $greeter; fi"
     } > "$config"
+    # No swipe does anything at the login screen, where niri can be told so.
+    # Inside the section that is there: one file may not have two.
+    local swipes=$runtime/halfling-swipes.kdl
+    printf 'gestures {\n    swipes {\n        ignore-all\n    }\n}\n' > "$swipes"
+    if "$niri" validate -c "$swipes" > /dev/null 2>&1; then
+        sed -i 's/^gestures {$/gestures {\n    swipes {\n        ignore-all\n    }/' "$config"
+    fi
 }
 
 # niri's and the login screen's messages go to the journal, where there is one.

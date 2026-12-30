@@ -11,6 +11,7 @@ halfling-config.workspace = true
 halfling-lockinfo.workspace = true
 halfling-niri.workspace = true
 halfling-screen.workspace = true
+halfling-services.workspace = true
 adw.workspace = true
 env_logger.workspace = true
 gio.workspace = true

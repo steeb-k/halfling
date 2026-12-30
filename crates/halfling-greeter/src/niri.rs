@@ -7,16 +7,26 @@ use halfling_config::{Config, Origin, Origins};
 /// niri's side of the login screen, without the program it runs.
 pub const BASE: &str = include_str!("greeter.kdl");
 
+/// For the `gestures` section of a niri that can be told: every swipe does
+/// nothing.
+const SWIPES: &str = "    swipes {\n        ignore-all\n    }\n";
+
 /// The whole config. `program` is the login screen itself; niri quits when it
-/// ends, so that greetd can go on.
-pub fn config(system: &Config, origins: &Origins, program: &str) -> String {
+/// ends, so that greetd can go on. `ignore_swipes` for a niri that can be told
+/// to: nothing is to be had by swiping at the login screen.
+pub fn config(system: &Config, origins: &Origins, program: &str, ignore_swipes: bool) -> String {
     let mut niri = system.niri.clone();
     // Without a layout of the system file's own, niri takes the system's
     // (localectl), which halfling's compiled "us" would hide.
     if origins.of(&["niri", "input", "keyboard", "layout"]) == Origin::Default {
         niri.input.keyboard.layout = String::new();
     }
-    let mut text = BASE.to_owned();
+    let mut text = if ignore_swipes {
+        // Inside the section that is there: one file may not have two.
+        BASE.replacen("\ngestures {\n", &format!("\ngestures {{\n{SWIPES}"), 1)
+    } else {
+        BASE.to_owned()
+    };
     niri.binds.clear();
     if let Ok(files) = halfling_niri::render(&niri, None, false) {
         for name in ["halfling/input.kdl", "halfling/outputs.kdl"] {
@@ -74,7 +84,13 @@ mod tests {
 
     #[test]
     fn niri_accepts_it_with_the_compiled_defaults() {
-        let text = config(&Config::default(), &Origins::default(), "/x/bin/it's");
+        let text = config(
+            &Config::default(),
+            &Origins::default(),
+            "/x/bin/it's",
+            false,
+        );
+        assert!(!text.contains("swipes"), "{text}");
         assert!(!text.contains("layout \"us\""), "{text}");
         assert!(text.contains("numlock"));
         assert!(text.contains(r"then systemd-cat -t halfling-greeter '/x/bin/it'\\''s'; else"));
@@ -83,12 +99,24 @@ mod tests {
     }
 
     #[test]
+    fn swipes_are_ignored_where_niri_can() {
+        let text = config(&Config::default(), &Origins::default(), "/x", true);
+        assert!(text.contains("ignore-all"), "{text}");
+        // niri refuses a second section in one file.
+        assert_eq!(text.matches("\ngestures {").count(), 1, "{text}");
+        // Only the patched niri takes it (the flake's check has that one).
+        if halfling_niri::gestures::lock_understood(&halfling_niri::validate_with_niri) {
+            validate(&text);
+        }
+    }
+
+    #[test]
     fn the_system_files_displays_are_used() {
         let loaded = halfling_config::load_layers([(
             "system".into(),
             Ok("[niri.outputs.\"Virtual-1\"]\nscale = 2.0\n".to_owned()),
         )]);
-        let text = config(&loaded.config, &Origins::default(), "/x");
+        let text = config(&loaded.config, &Origins::default(), "/x", false);
         assert!(text.contains("output \"Virtual-1\""), "{text}");
         validate(&text);
     }
