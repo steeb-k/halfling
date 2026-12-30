@@ -48,7 +48,7 @@ impl Default for Niri {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Input {
     pub keyboard: Keyboard,
@@ -80,25 +80,152 @@ impl Default for Keyboard {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// niri's `input.touchpad`. Every setting can be left to niri (`"default"`, or
+/// absent for the numbers); halfling's own defaults are what a laptop user
+/// expects. A `touchpad` section in `user.kdl` replaces all of this.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Touchpad {
-    pub tap: bool,
-    pub natural_scroll: bool,
+    /// Tap to click.
+    pub tap: Toggle,
+    pub natural_scroll: Toggle,
     pub click_method: ClickMethod,
     /// Disable while typing.
-    pub dwt: bool,
+    pub dwt: Toggle,
+    /// Disable while using the pointing stick.
+    pub dwtp: Toggle,
+    /// Tap and drag.
+    pub drag: Toggle,
+    pub drag_lock: Toggle,
+    /// -1 (slowest) to 1.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "speed")]
+    pub accel_speed: Option<f64>,
+    pub accel_profile: AccelProfile,
+    pub scroll_method: ScrollMethod,
+    /// Multiplies the distance scrolled.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "factor")]
+    pub scroll_factor: Option<f64>,
+    pub tap_button_map: TapButtonMap,
+    pub left_handed: Toggle,
+    pub disabled_on_external_mouse: Toggle,
+    /// Both buttons at once are the middle one.
+    pub middle_emulation: Toggle,
 }
 
 impl Default for Touchpad {
     fn default() -> Self {
         Self {
-            tap: true,
-            natural_scroll: true,
+            tap: Toggle::On,
+            natural_scroll: Toggle::On,
             click_method: ClickMethod::Default,
-            dwt: true,
+            dwt: Toggle::On,
+            dwtp: Toggle::Default,
+            drag: Toggle::Default,
+            drag_lock: Toggle::Default,
+            accel_speed: None,
+            accel_profile: AccelProfile::Default,
+            scroll_method: ScrollMethod::Default,
+            scroll_factor: None,
+            tap_button_map: TapButtonMap::Default,
+            left_handed: Toggle::Default,
+            disabled_on_external_mouse: Toggle::Default,
+            middle_emulation: Toggle::Default,
         }
     }
+}
+
+/// On, off, or not said: niri decides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Toggle {
+    #[default]
+    Default,
+    On,
+    Off,
+}
+
+impl<'de> Deserialize<'de> for Toggle {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match toml::Value::deserialize(deserializer)? {
+            toml::Value::Boolean(true) => Ok(Self::On),
+            toml::Value::Boolean(false) => Ok(Self::Off),
+            toml::Value::String(s) if s == "default" => Ok(Self::Default),
+            other => Err(D::Error::custom(format!(
+                "invalid value {other}: use true, false or \"default\""
+            ))),
+        }
+    }
+}
+
+impl Serialize for Toggle {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Default => serializer.serialize_str("default"),
+            Self::On => serializer.serialize_bool(true),
+            Self::Off => serializer.serialize_bool(false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccelProfile {
+    #[default]
+    Default,
+    Adaptive,
+    Flat,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScrollMethod {
+    #[default]
+    Default,
+    TwoFinger,
+    Edge,
+    NoScroll,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TapButtonMap {
+    #[default]
+    Default,
+    /// Two fingers right, three middle.
+    LeftRightMiddle,
+    LeftMiddleRight,
+}
+
+fn number_in<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    what: &str,
+    range: std::ops::RangeInclusive<f64>,
+) -> Result<Option<f64>, D::Error> {
+    let value = match toml::Value::deserialize(deserializer)? {
+        toml::Value::Float(value) => value,
+        toml::Value::Integer(value) => value as f64,
+        other => {
+            return Err(D::Error::custom(format!(
+                "{what} must be a number, not {other}"
+            )));
+        }
+    };
+    if range.contains(&value) {
+        Ok(Some(value))
+    } else {
+        Err(D::Error::custom(format!(
+            "{what} {value} is out of range ({} to {})",
+            range.start(),
+            range.end()
+        )))
+    }
+}
+
+fn speed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    number_in(deserializer, "accel_speed", -1.0..=1.0)
+}
+
+fn factor<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    number_in(deserializer, "scroll_factor", 0.05..=10.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

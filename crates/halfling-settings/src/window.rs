@@ -14,8 +14,8 @@ use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::bind::Group;
 use crate::pages::{
-    about, appearance, bar, capture, clipboard, displays, idle, launcher, notifications, rules,
-    wallpaper,
+    about, appearance, bar, capture, clipboard, displays, gestures, idle, launcher, notifications,
+    rules, wallpaper,
 };
 use crate::store::Store;
 use crate::{APP_ID, shell};
@@ -58,6 +58,7 @@ fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Clipboard => ("Clipboard", "edit-paste-symbolic"),
         SettingsPage::Capture => ("Screen Capture", "camera-photo-symbolic"),
         SettingsPage::Rules => ("Window Rules", "focus-windows-symbolic"),
+        SettingsPage::Gestures => ("Gestures", "input-touchpad-symbolic"),
         SettingsPage::Idle => ("Idle and Lock", "system-lock-screen-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
     }
@@ -79,6 +80,7 @@ pub struct Window {
     capture: capture::Page,
     wallpaper: wallpaper::Page,
     rules: Rc<rules::Page>,
+    gestures: Rc<gestures::Page>,
     page: SettingsPage,
     font: gtk::CssProvider,
     /// The window has been up: showing it again must ask niri to focus it.
@@ -131,6 +133,7 @@ impl SimpleComponent for Window {
         let capture = capture::build(&store, written.clone());
         groups.extend(capture.groups());
         let rules = rules::Page::new(&store, written.clone());
+        let gestures = gestures::Page::new(&store, written.clone());
         let (idle, idle_groups, factors) = idle::build(&store, written);
         groups.extend(idle_groups);
         let displays = displays::Displays::new(&store);
@@ -154,6 +157,7 @@ impl SimpleComponent for Window {
                 SettingsPage::Clipboard => clipboard.clone().upcast(),
                 SettingsPage::Capture => capture.widget.clone().upcast(),
                 SettingsPage::Rules => rules.widget.clone().upcast(),
+                SettingsPage::Gestures => gestures.widget.clone().upcast(),
                 SettingsPage::Idle => idle.clone().upcast(),
                 SettingsPage::About => about.widget.clone().upcast(),
             };
@@ -265,6 +269,7 @@ impl SimpleComponent for Window {
             capture,
             wallpaper,
             rules,
+            gestures,
             page: SettingsPage::default(),
             font,
             shown: Cell::default(),
@@ -350,6 +355,7 @@ impl Window {
             SettingsPage::Wallpaper => self.wallpaper.refresh(),
             // Follows `user.kdl` too, and the editor the open windows.
             SettingsPage::Rules => self.rules.refresh(),
+            SettingsPage::Gestures => self.gestures.refresh(),
             SettingsPage::Appearance
             | SettingsPage::Bar
             | SettingsPage::Notifications
@@ -365,6 +371,7 @@ impl Window {
         }
         self.capture.refresh();
         self.wallpaper.refresh();
+        self.gestures.fill();
         let loaded = self.store.loaded();
         match loaded.errors.first() {
             Some(error) => self

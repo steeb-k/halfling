@@ -3,6 +3,7 @@
 //! No GTK.
 
 mod displays;
+pub mod gestures;
 mod install;
 mod render;
 pub mod rules;
@@ -42,6 +43,11 @@ const ROUNDS: usize = 5;
 /// Whoever writes last may have read the config first, and would leave an
 /// older state behind for good. So the config is read again afterwards.
 pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> Report {
+    // Unpatched niri rejects the section, and with it the whole config.
+    let request = Request {
+        swipes: request.swipes || gestures::supported(),
+        ..request
+    };
     let report = match &paths.niri {
         Some(dir) => generate_latest(
             loaded,

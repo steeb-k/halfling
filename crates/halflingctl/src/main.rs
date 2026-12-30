@@ -2,6 +2,7 @@
 //! without one.
 
 mod displays;
+mod gestures;
 mod niri;
 mod rules;
 
@@ -97,6 +98,9 @@ enum Command {
     /// Window rules: list and edit them, or choose a window for one.
     #[command(subcommand)]
     Rules(rules::RulesCommand),
+    /// Touchpad swipes: what a sideways swipe does in each app.
+    #[command(subcommand)]
+    Gestures(gestures::GesturesCommand),
     /// Lock the screen, with `session.lock_command`.
     Lock,
     /// Keep the machine from locking, blanking or suspending when idle.
@@ -503,6 +507,7 @@ enum SettingsName {
     Clipboard,
     Capture,
     Rules,
+    Gestures,
     Idle,
     About,
 }
@@ -519,6 +524,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Clipboard => Self::Clipboard,
             SettingsName::Capture => Self::Capture,
             SettingsName::Rules => Self::Rules,
+            SettingsName::Gestures => Self::Gestures,
             SettingsName::Idle => Self::Idle,
             SettingsName::About => Self::About,
         }
@@ -560,6 +566,7 @@ fn main() -> ExitCode {
         Command::Settings { page } => return settings(page.map(Into::into)),
         Command::Displays => return displays::run(cli.json),
         Command::Rules(command) => return rules::run(command, cli.json),
+        Command::Gestures(command) => return gestures::run(command, cli.json),
         Command::Ping => Request::Ping,
         Command::Version => Request::Version,
         Command::Reload => Request::Reload,

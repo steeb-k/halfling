@@ -61,6 +61,8 @@
         };
         # What the script that restarts a hung greetd does and leaves alone.
         greeter-recover = import ./nix/greeter-recover-test.nix { inherit pkgs; };
+        # The tests again, with the patched niri validating what only it takes.
+        halfling-patched-niri = halfling.override { niri = niri-halfling; };
       };
 
       # `nix develop`: Rust plus every C library the shell will link.

@@ -14,9 +14,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use halfling_config::Loaded;
 use halfling_config::capture::Dirs;
 use halfling_config::niri::Niri;
+use halfling_config::{Gestures, Loaded};
 use serde::{Deserialize, Serialize};
 
 use crate::render::{self, ENTRY, Files, MARKER, USER, USER_TEMPLATE};
@@ -166,6 +166,9 @@ pub struct Request {
     pub dry_run: bool,
     /// Generate even if `niri.manage` is false (`--out`).
     pub ignore_manage: bool,
+    /// The niri that reads the files has the gesture patches
+    /// ([`crate::gestures::supported`]). [`crate::apply`] finds out itself.
+    pub swipes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,12 +271,13 @@ pub fn generate(
     let screenshot_path = screenshot_path.as_deref();
     let wallpaper = &loaded.config.wallpaper;
     let backdrop = wallpaper.enabled && wallpaper.in_overview_backdrop;
-    let failed = match generator.run(niri, screenshot_path, backdrop) {
+    let gestures = request.swipes.then_some(&loaded.config.gestures);
+    let failed = match generator.run(niri, gestures, screenshot_path, backdrop) {
         Ok(done) => return done,
         Err(error) => error,
     };
     // A window rule niri will not take costs that rule, not the rest.
-    if let Some(done) = without_rejected_rules(&generator, niri, screenshot_path, backdrop) {
+    if let Some(done) = without_rejected(&generator, niri, gestures, screenshot_path, backdrop) {
         return done;
     }
     // niri writes a config of its own when it starts without one, which would
@@ -282,7 +286,7 @@ pub fn generate(
         && entry_owner(dir) == Entry::Missing
         && *niri != Niri::default()
         && matches!(
-            generator.run(&Niri::default(), screenshot_path, backdrop),
+            generator.run(&Niri::default(), None, screenshot_path, backdrop),
             Ok(Report {
                 outcome: Outcome::Installed { .. } | Outcome::UserError { .. },
                 ..
@@ -294,18 +298,23 @@ pub fn generate(
     })
 }
 
-fn without_rejected_rules(
+/// Again without the window rules and swipe entries niri refuses.
+fn without_rejected(
     generator: &Generator,
     niri: &Niri,
+    gestures: Option<&Gestures>,
     screenshot_path: Option<&str>,
     backdrop: bool,
 ) -> Option<Report> {
     let bad = rules::rejected(&niri.window_rules, generator.validate);
-    if bad.is_empty() {
+    let bad_apps = gestures.map_or_else(Vec::new, |gestures| {
+        crate::gestures::rejected(gestures, generator.validate)
+    });
+    if bad.is_empty() && bad_apps.is_empty() {
         return None;
     }
     let mut rest = niri.clone();
-    let rejected = bad
+    let mut rejected: Vec<_> = bad
         .into_iter()
         .map(|(at, error)| {
             rest.window_rules[at].enabled = false;
@@ -315,7 +324,18 @@ fn without_rejected_rules(
             }
         })
         .collect();
-    let report = generator.run(&rest, screenshot_path, backdrop).ok()?;
+    let mut apps = gestures.cloned();
+    for (at, error) in bad_apps {
+        let app = &mut apps.as_mut()?.apps[at];
+        app.enabled = false;
+        rejected.push(RejectedRule {
+            name: format!("swipes: {}", app.title()),
+            error,
+        });
+    }
+    let report = generator
+        .run(&rest, apps.as_ref(), screenshot_path, backdrop)
+        .ok()?;
     let (changed, user_error) = match report.outcome {
         Outcome::Installed { changed, .. } => (changed, None),
         Outcome::UserError { changed, error } => (changed, Some(error)),
@@ -398,10 +418,14 @@ impl Generator<'_> {
     fn run(
         &self,
         niri: &Niri,
+        gestures: Option<&Gestures>,
         screenshot_path: Option<&str>,
         backdrop: bool,
     ) -> Result<Report, String> {
         let mut files = render::render(niri, screenshot_path, backdrop).map_err(|error| error.0)?;
+        if let Some(gestures) = gestures {
+            files.insert(crate::gestures::FILE, crate::gestures::file(gestures));
+        }
         let io = |error: io::Error| format!("{}: {error}", self.dir.display());
 
         // Beside the targets, so that installing is a rename.

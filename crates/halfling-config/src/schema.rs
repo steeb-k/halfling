@@ -8,6 +8,7 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::gestures::Gestures;
 use crate::niri::Niri;
 use crate::strftime;
 use crate::wallpaper::Wallpaper;
@@ -32,6 +33,7 @@ pub struct Config {
     pub clipboard: Clipboard,
     pub capture: Capture,
     pub wallpaper: Wallpaper,
+    pub gestures: Gestures,
     pub niri: Niri,
 }
 

@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::gestures::GestureApp;
 use crate::wallpaper::string_array;
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Key, Table, TableLike, Value};
@@ -784,6 +785,123 @@ fn write_rules(document: &mut DocumentMut, rules: &[WindowRule], system_has: boo
             }
         }
     }
+}
+
+fn app_table(app: &GestureApp) -> Table {
+    // The schema is made of what TOML can say.
+    let mut values = toml::Table::try_from(app).unwrap_or_default();
+    let mut table = Table::new();
+    for key in ["name", "enabled", "app_id", "left", "right", "trigger"] {
+        if let Some(value) = values.remove(key) {
+            table.insert(key, Item::Value(rule_value(&value)));
+        }
+    }
+    for (key, value) in &values {
+        table.insert(key, Item::Value(rule_value(value)));
+    }
+    table
+}
+
+fn read_app(table: &Table) -> Option<GestureApp> {
+    let mut document = DocumentMut::new();
+    for (key, item) in table {
+        document.insert(key, item.clone());
+    }
+    toml::from_str(&document.to_string()).ok()
+}
+
+fn write_apps(document: &mut DocumentMut, apps: &[GestureApp]) {
+    let mut old: Vec<(Option<GestureApp>, Table)> = document
+        .get("gestures")
+        .and_then(|gestures| gestures.get("apps"))
+        .and_then(Item::as_array_of_tables)
+        .map(|tables| {
+            tables
+                .iter()
+                .map(|table| (read_app(table), table.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut tables = ArrayOfTables::new();
+    for app in apps {
+        // One that stays as it was keeps its comments.
+        let same = old
+            .iter()
+            .position(|(known, _)| known.as_ref() == Some(app));
+        tables.push(match same {
+            Some(at) => old.remove(at).1,
+            None => app_table(app),
+        });
+    }
+    let start = tables.iter().filter_map(Table::position).min();
+    for table in tables.iter_mut() {
+        place(table, start);
+    }
+
+    let gestures = document.entry("gestures").or_insert_with(|| {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        Item::Table(table)
+    });
+    match gestures {
+        Item::Table(gestures) if !tables.is_empty() => {
+            gestures.insert("apps", Item::ArrayOfTables(tables));
+        }
+        // `gestures = { … }`, or no entry at all, which has to be said: the
+        // built-in list is not empty.
+        gestures => {
+            if let Some(gestures) = gestures.as_table_like_mut() {
+                let list = tables
+                    .into_iter()
+                    .map(|table| Value::InlineTable(table.into_inline_table()));
+                gestures.insert("apps", Item::Value(Value::Array(list.collect())));
+            }
+        }
+    }
+}
+
+/// Replaces `[[gestures.apps]]` in the user file. `old` is the list the change
+/// was made from: if the files say something else by now, nothing is written.
+pub fn change_gesture_apps(
+    paths: &Paths,
+    old: &[GestureApp],
+    new: &[GestureApp],
+) -> Result<Change, EditError> {
+    let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
+    let _alone = exclusive(file);
+    let before = read_existing(file)?;
+    let text = before.clone().unwrap_or_default();
+    let mut document = parse(file, &text)?;
+    let checked = check(paths, file, &text);
+    if let Some(error) = checked.errors.iter().find(|error| error.file == file) {
+        return Err(EditError::Invalid(format!(
+            "{error}; this has to be fixed first"
+        )));
+    }
+    if checked.config.gestures.apps != old {
+        return Err(EditError::Invalid(
+            "the list was changed in the file meanwhile".into(),
+        ));
+    }
+    if old == new {
+        return Ok(Change::Unchanged);
+    }
+    write_apps(&mut document, new);
+    let after = document.to_string();
+    accept(paths, file, &after, &checked).map_err(EditError::Invalid)?;
+    if check(paths, file, &after).config.gestures.apps != new {
+        return Err(EditError::Invalid(
+            "the list could not be written without changing it".into(),
+        ));
+    }
+    if read_existing(file)? != before {
+        return Err(EditError::Invalid(format!(
+            "{} was changed by something else just now",
+            file.display()
+        )));
+    }
+    write(file, &text, &after)
 }
 
 /// The file that writing to `path` should replace: where its symlinks lead, so

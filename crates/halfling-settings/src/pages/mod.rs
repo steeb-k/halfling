@@ -6,6 +6,7 @@ pub mod bar;
 pub mod capture;
 pub mod clipboard;
 pub mod displays;
+pub mod gestures;
 pub mod idle;
 pub mod launcher;
 pub mod notifications;

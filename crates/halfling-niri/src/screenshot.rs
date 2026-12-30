@@ -27,6 +27,10 @@ pub struct Features {
     pub notification_option: bool,
     /// A screenshot action can be answered with what came of it.
     pub result: bool,
+    /// The gesture settings ([`crate::gestures`]).
+    pub swipes: bool,
+    /// The progress of a swipe can be followed.
+    pub swipe_progress: bool,
 }
 
 impl Features {
@@ -36,6 +40,8 @@ impl Features {
             copy_option: has("screenshot-copy-option"),
             notification_option: has("screenshot-notification-option"),
             result: has("screenshot-result"),
+            swipes: has("swipe-gestures"),
+            swipe_progress: has("swipe-progress"),
         }
     }
 }

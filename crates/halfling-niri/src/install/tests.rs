@@ -129,7 +129,7 @@ const GAPS: &str = "[niri.layout]\ngaps = 16";
 fn first_run_creates_the_tree() {
     let dir = Dir::new("first");
     let report = dir.generate("");
-    assert_eq!(changed(&report).len(), 9, "{report:?}");
+    assert_eq!(changed(&report).len(), 10, "{report:?}");
     assert!(dir.read(ENTRY).starts_with(MARKER));
     assert_eq!(dir.read(USER), USER_TEMPLATE);
     assert!(dir.read("halfling/binds.kdl").contains("Mod+T "));
@@ -556,7 +556,7 @@ fn a_rejected_layer_keeps_the_existing_files() {
     // But with nothing there yet, what did load is used.
     let dir = Dir::new("kept-first");
     let report = dir.generate("[niri.layout]\ngaps = \"wide\"");
-    assert_eq!(changed(&report).len(), 9);
+    assert_eq!(changed(&report).len(), 10);
 }
 
 #[test]
@@ -566,7 +566,7 @@ fn dry_run_writes_nothing() {
         dry_run: true,
         ..Request::default()
     };
-    assert_eq!(changed(&dir.run("", dry, &accept)).len(), 9);
+    assert_eq!(changed(&dir.run("", dry, &accept)).len(), 10);
     assert!(!dir.niri().exists());
 
     dir.write(ENTRY, "// mine\n");
@@ -790,4 +790,49 @@ fn an_edit_made_while_generating_is_not_lost() {
         all += &fs::read_to_string(entry.unwrap().path()).unwrap();
     }
     assert!(all.contains("gaps 22") && !all.contains("gaps 11"), "{all}");
+}
+
+#[test]
+fn gestures_are_written_only_for_a_niri_that_knows_them() {
+    let dir = Dir::new("gestures");
+    dir.generate("");
+    assert_eq!(dir.read("halfling/gestures.kdl"), crate::render::HEADER);
+    let patched = Request {
+        swipes: true,
+        ..Request::default()
+    };
+    dir.run("", patched, &accept);
+    let text = dir.read("halfling/gestures.kdl");
+    assert!(text.contains("window-fingers 3"), "{text}");
+
+    // An entry niri refuses is left out, and named.
+    let refuse = |file: &Path| {
+        let text = std::fs::read_to_string(file.with_file_name("halfling/gestures.kdl"))
+            .or_else(|_| std::fs::read_to_string(file))
+            .unwrap_or_default();
+        if text.contains("Ctrl+Nope") {
+            Validation::Invalid("no such key".into())
+        } else {
+            Validation::Valid
+        }
+    };
+    let report = dir.run(
+        "[[gestures.apps]]\nname = \"Bad\"\nleft = \"Ctrl+Nope\"\n[[gestures.apps]]\nname = \"Good\"\nleft = \"none\"",
+        patched,
+        &refuse,
+    );
+    let Outcome::RulesRejected { rejected, .. } = &report.outcome else {
+        panic!("{report:?}");
+    };
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert_eq!(rejected[0].name, "swipes: Bad");
+    let text = dir.read("halfling/gestures.kdl");
+    assert!(
+        text.contains("Good") && !text.contains("Ctrl+Nope"),
+        "{text}"
+    );
+
+    // Back on a niri without the patches, the section goes.
+    dir.generate("");
+    assert_eq!(dir.read("halfling/gestures.kdl"), crate::render::HEADER);
 }

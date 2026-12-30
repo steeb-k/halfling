@@ -223,7 +223,13 @@ pub struct Shell {
 }
 
 /// What niri's files depend on.
-type NiriInput = (NiriConfig, CaptureConfig, bool, Option<Vec<u8>>);
+type NiriInput = (
+    NiriConfig,
+    CaptureConfig,
+    bool,
+    Option<Vec<u8>>,
+    halfling_config::Gestures,
+);
 
 impl SimpleComponent for Shell {
     type Init = ();
@@ -393,7 +399,14 @@ impl SimpleComponent for Shell {
             }
             Msg::Capture(message) => self.capture_asked(message),
             Msg::Record(message) => self.record_asked(*message),
-            Msg::NiriFeatures(features) => self.niri_features = features,
+            Msg::NiriFeatures(features) => {
+                let swipes_changed = features.swipes != self.niri_features.swipes;
+                self.niri_features = features;
+                // A niri of another build reads the files now.
+                if swipes_changed {
+                    let _ = self.reload(true);
+                }
+            }
             Msg::Captured(path) => self.captured(path.as_deref()),
             Msg::Rules(message) => self.rules_answered(message),
             Msg::RuleList(message) => self.rule_list_asked(message),
@@ -1158,6 +1171,7 @@ impl Shell {
             loaded.config.capture.clone(),
             loaded.config.wallpaper.enabled && loaded.config.wallpaper.in_overview_backdrop,
             user,
+            loaded.config.gestures.clone(),
         );
         if let Some(running) = &self.niri_running {
             let forced = force || self.niri_queued.as_ref().is_some_and(|(_, forced)| *forced);

@@ -5,6 +5,7 @@
 
 pub mod capture;
 pub mod edit;
+pub mod gestures;
 mod load;
 pub mod niri;
 mod origin;
@@ -14,6 +15,7 @@ mod schema;
 pub mod strftime;
 pub mod wallpaper;
 
+pub use gestures::Gestures;
 pub use load::{ConfigError, Loaded, Warning, load, load_layers};
 pub use origin::{Origin, Origins};
 pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};

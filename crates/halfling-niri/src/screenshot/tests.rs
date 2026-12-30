@@ -37,6 +37,8 @@ const ALL: Features = Features {
     copy_option: true,
     notification_option: true,
     result: true,
+    swipes: false,
+    swipe_progress: false,
 };
 
 fn region() -> Screenshot {

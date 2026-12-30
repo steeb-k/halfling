@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use halfling_config::niri::{
-    Arg, Bind, CenterFocusedColumn, ClickMethod, DefaultWidth, Niri, PresetWidth, Vrr,
+    AccelProfile, Arg, Bind, CenterFocusedColumn, ClickMethod, DefaultWidth, Niri, PresetWidth,
+    ScrollMethod, TapButtonMap, Toggle, Touchpad, Vrr,
 };
 
-use crate::rules;
+use crate::{gestures, rules};
 
 /// The first line of every `config.kdl` halfling writes. A `config.kdl`
 /// without it belongs to someone else and is never overwritten.
@@ -54,6 +55,8 @@ pub fn render(
         ("halfling/input.kdl", input(niri)),
         ("halfling/layout.kdl", layout(niri)),
         (rules::FILE, rules::file(&niri.window_rules)),
+        // Filled by the generator, for a niri that knows the section.
+        (gestures::FILE, HEADER.to_owned()),
         ("halfling/binds.kdl", binds(niri)?),
         ("halfling/misc.kdl", misc(niri, screenshot_path)),
         ("halfling/outputs.kdl", outputs(niri)),
@@ -73,6 +76,7 @@ pub(crate) fn entry(user: Option<&str>) -> String {
         "input",
         "layout",
         "window-rules",
+        "gestures",
         "binds",
         "misc",
         "wallpaper",
@@ -158,23 +162,65 @@ fn input(niri: &Niri) -> String {
     flag(&mut body, keyboard.numlock, "numlock");
     let keyboard = block("keyboard", &body);
 
-    let touchpad = &niri.input.touchpad;
-    let mut body = Vec::new();
-    flag(&mut body, touchpad.tap, "tap");
-    flag(&mut body, touchpad.natural_scroll, "natural-scroll");
-    flag(&mut body, touchpad.dwt, "dwt");
-    match touchpad.click_method {
-        ClickMethod::Default => {}
-        ClickMethod::ButtonAreas => body.push("click-method \"button-areas\"".into()),
-        ClickMethod::Clickfinger => body.push("click-method \"clickfinger\"".into()),
-    }
-    let touchpad = block("touchpad", &body);
+    let touchpad = block("touchpad", &touchpad(&niri.input.touchpad));
 
     let mut body = Vec::new();
     flag(&mut body, niri.input.mouse.natural_scroll, "natural-scroll");
     let mouse = block("mouse", &body);
 
     format!("{HEADER}{}", block("input", &[keyboard, touchpad, mouse]))
+}
+
+/// What is left unsaid stays niri's own.
+fn touchpad(touchpad: &Touchpad) -> Vec<String> {
+    let mut body = Vec::new();
+    let on = |value: Toggle| value == Toggle::On;
+    // Flags of niri's: absent is off.
+    flag(&mut body, on(touchpad.tap), "tap");
+    flag(&mut body, on(touchpad.natural_scroll), "natural-scroll");
+    flag(&mut body, on(touchpad.dwt), "dwt");
+    flag(&mut body, on(touchpad.dwtp), "dwtp");
+    match touchpad.drag {
+        Toggle::Default => {}
+        Toggle::On => body.push("drag true".into()),
+        Toggle::Off => body.push("drag false".into()),
+    }
+    flag(&mut body, on(touchpad.drag_lock), "drag-lock");
+    match touchpad.click_method {
+        ClickMethod::Default => {}
+        ClickMethod::ButtonAreas => body.push("click-method \"button-areas\"".into()),
+        ClickMethod::Clickfinger => body.push("click-method \"clickfinger\"".into()),
+    }
+    if let Some(speed) = touchpad.accel_speed {
+        body.push(format!("accel-speed {speed:?}"));
+    }
+    match touchpad.accel_profile {
+        AccelProfile::Default => {}
+        AccelProfile::Adaptive => body.push("accel-profile \"adaptive\"".into()),
+        AccelProfile::Flat => body.push("accel-profile \"flat\"".into()),
+    }
+    match touchpad.scroll_method {
+        ScrollMethod::Default => {}
+        ScrollMethod::TwoFinger => body.push("scroll-method \"two-finger\"".into()),
+        ScrollMethod::Edge => body.push("scroll-method \"edge\"".into()),
+        ScrollMethod::NoScroll => body.push("scroll-method \"no-scroll\"".into()),
+    }
+    if let Some(factor) = touchpad.scroll_factor {
+        body.push(format!("scroll-factor {factor:?}"));
+    }
+    match touchpad.tap_button_map {
+        TapButtonMap::Default => {}
+        TapButtonMap::LeftRightMiddle => body.push("tap-button-map \"left-right-middle\"".into()),
+        TapButtonMap::LeftMiddleRight => body.push("tap-button-map \"left-middle-right\"".into()),
+    }
+    flag(&mut body, on(touchpad.left_handed), "left-handed");
+    flag(
+        &mut body,
+        on(touchpad.disabled_on_external_mouse),
+        "disabled-on-external-mouse",
+    );
+    flag(&mut body, on(touchpad.middle_emulation), "middle-emulation");
+    body
 }
 
 fn width(width: PresetWidth) -> String {
@@ -536,6 +582,18 @@ pub(crate) mod tests {
         niri.input.keyboard.options = "caps:menu".into();
         niri.input.touchpad.click_method = ClickMethod::ButtonAreas;
         niri.input.mouse.natural_scroll = true;
+        let touchpad = &mut niri.input.touchpad;
+        touchpad.dwtp = Toggle::On;
+        touchpad.drag = Toggle::Off;
+        touchpad.drag_lock = Toggle::On;
+        touchpad.accel_speed = Some(-1.0);
+        touchpad.accel_profile = AccelProfile::Flat;
+        touchpad.scroll_method = ScrollMethod::Edge;
+        touchpad.scroll_factor = Some(0.5);
+        touchpad.tap_button_map = TapButtonMap::LeftMiddleRight;
+        touchpad.left_handed = Toggle::On;
+        touchpad.disabled_on_external_mouse = Toggle::On;
+        touchpad.middle_emulation = Toggle::On;
         niri.layout.center_focused_column = CenterFocusedColumn::OnOverflow;
         niri.layout.default_column_width = DefaultWidth::Auto;
         niri.layout.preset_column_widths =

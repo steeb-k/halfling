@@ -187,12 +187,13 @@ pub enum SettingsPage {
     Clipboard,
     Capture,
     Rules,
+    Gestures,
     Idle,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Displays,
         Self::Appearance,
         Self::Wallpaper,
@@ -202,6 +203,7 @@ impl SettingsPage {
         Self::Clipboard,
         Self::Capture,
         Self::Rules,
+        Self::Gestures,
         Self::Idle,
         Self::About,
     ];
@@ -218,6 +220,7 @@ impl SettingsPage {
             Self::Clipboard => "clipboard",
             Self::Capture => "capture",
             Self::Rules => "rules",
+            Self::Gestures => "gestures",
             Self::Idle => "idle",
             Self::About => "about",
         }
