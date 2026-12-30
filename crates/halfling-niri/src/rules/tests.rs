@@ -326,7 +326,7 @@ fn a_varied_user_file_is_read() {
         "user.kdl",
         "// mine\nwindow-rule {\n    match app-id=r#\"^a\\.b$\"# is-floating=true\n    \
          match title=\"x\"\n    exclude title=\"y\"\n    // why\n    opacity 0.5\n    \
-         focus-ring {\n        width 2\n    }\n}\nbinds { Mod+Y { quit; }; }\n\
+         focus-ring {\n        width 2\n    }\n}\nbinds { Mod+Alt+Y { quit; }; }\n\
          include \"more.kdl\"\ninclude \"absent.kdl\"\nwindow-rule { open-floating true; }\n\
          window-rule\n",
     );

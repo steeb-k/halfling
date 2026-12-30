@@ -248,7 +248,7 @@ fn a_bind_without_an_action_installs_nothing() {
     let dir = Dir::new("noaction");
     dir.generate("");
     let before = dir.snapshot();
-    let report = dir.generate("[niri.binds.\"Mod+Y\"]\ntitle = \"x\"");
+    let report = dir.generate("[niri.binds.\"Mod+Alt+Y\"]\ntitle = \"x\"");
     assert!(
         matches!(report.outcome, Outcome::Failed { .. }),
         "{report:?}"
@@ -690,7 +690,7 @@ mod niri {
         );
         let mut loaded = load("[niri.outputs.eDP-1]\nscale = 2");
         loaded.config.niri.binds.insert(
-            "Mod+Y".into(),
+            "Mod+Alt+Y".into(),
             Bind {
                 action: "quit".into(),
                 ..Bind::default()

@@ -482,10 +482,10 @@ mod tests {
 
     #[test]
     fn the_default_binds_survive_a_file_that_names_one() {
-        let loaded = layers(&["[niri.binds.\"Mod+Y\"]\naction = \"spawn\"\nargs = [\"foot\"]"]);
+        let loaded = layers(&["[niri.binds.\"Mod+Alt+Y\"]\naction = \"spawn\"\nargs = [\"foot\"]"]);
         let binds = &loaded.config.niri.binds;
         assert_eq!(binds.len(), Config::default().niri.binds.len() + 1);
-        assert_eq!(binds["Mod+Y"].args, [Arg::Text("foot".into())]);
+        assert_eq!(binds["Mod+Alt+Y"].args, [Arg::Text("foot".into())]);
     }
 
     #[test]

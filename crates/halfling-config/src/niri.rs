@@ -737,11 +737,31 @@ fn default_binds() -> BTreeMap<String, Bind> {
     );
 
     add(
-        "Mod+Ctrl+W",
+        "Mod+Y",
         "spawn",
         &spawn("halflingctl wallpaper browse"),
         |bind| {
             bind.title = Some("Wallpapers".into());
+            bind.repeat = false;
+        },
+    );
+    // Raises the window if there is one already.
+    add(
+        "Mod+Comma",
+        "spawn",
+        &spawn("halflingctl settings"),
+        |bind| {
+            bind.title = Some("Settings".into());
+            bind.repeat = false;
+        },
+    );
+    // As well as Print, which not every keyboard has.
+    add(
+        "Mod+Shift+X",
+        "spawn",
+        &spawn("halflingctl capture"),
+        |bind| {
+            bind.title = Some("Screen Capture".into());
             bind.repeat = false;
         },
     );
@@ -875,22 +895,42 @@ fn default_binds() -> BTreeMap<String, Bind> {
 }
 
 #[cfg(test)]
-mod window_rule_binds {
+mod bind_tests {
     use super::*;
 
     #[test]
-    fn w_opens_the_rule_creator_and_the_wallpapers() {
+    fn halflings_own_keys_run_what_they_say() {
         let binds = Niri::default().binds;
-        let runs = |key: &str| format!("{:?}", binds[key]);
-        assert!(
-            runs("Mod+Shift+W").contains(r#"Text("rules"), Text("new")"#),
-            "{}",
-            runs("Mod+Shift+W")
-        );
-        assert!(
-            runs("Mod+Ctrl+W").contains(r#"Text("wallpaper"), Text("browse")"#),
-            "{}",
-            runs("Mod+Ctrl+W")
-        );
+        for (key, command, title) in [
+            ("Mod+Shift+W", "halflingctl rules new", "New Window Rule"),
+            ("Mod+Y", "halflingctl wallpaper browse", "Wallpapers"),
+            ("Mod+Comma", "halflingctl settings", "Settings"),
+            ("Mod+Shift+X", "halflingctl capture", "Screen Capture"),
+        ] {
+            let words: Vec<_> = command
+                .split(' ')
+                .map(|word| Arg::Text(word.into()))
+                .collect();
+            assert_eq!(binds[key].args, words, "{key}");
+            assert_eq!(binds[key].title.as_deref(), Some(title), "{key}");
+            assert!(!binds[key].repeat, "{key}");
+        }
+        assert!(!binds.contains_key("Mod+Ctrl+W"));
+    }
+
+    /// Keys without Mod belong to the programs (Ctrl+Shift+R reloads a page);
+    /// Mod+grave is kept for later.
+    #[test]
+    fn only_special_keys_are_bound_without_mod() {
+        for key in Niri::default().binds.keys() {
+            let last = key.rsplit('+').next().unwrap_or(key);
+            assert!(
+                key.split('+').any(|part| part == "Mod")
+                    || last == "Print"
+                    || last.starts_with("XF86"),
+                "{key}"
+            );
+            assert!(!last.eq_ignore_ascii_case("grave"), "{key}");
+        }
     }
 }

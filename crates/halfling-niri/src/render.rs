@@ -520,8 +520,13 @@ pub(crate) mod tests {
         niri.binds.get_mut("Mod+T").unwrap().disabled = true;
         assert!(!render(&niri, None, false).unwrap()["halfling/binds.kdl"].contains("Mod+T "));
 
-        niri.binds.insert("Mod+Y".into(), Bind::default());
-        assert!(render(&niri, None, false).unwrap_err().0.contains("Mod+Y"));
+        niri.binds.insert("Mod+Alt+Y".into(), Bind::default());
+        assert!(
+            render(&niri, None, false)
+                .unwrap_err()
+                .0
+                .contains("Mod+Alt+Y")
+        );
     }
 
     /// Everything the schema can express, to be checked by niri.
