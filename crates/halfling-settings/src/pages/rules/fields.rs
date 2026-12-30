@@ -262,9 +262,11 @@ pub const SECTIONS: &[Section] = &[
             field(
                 "block_out_from",
                 "Hide From Captures",
+                // halfling's own recordings are screen captures to niri; only
+                // what goes through the portal counts as a screencast.
                 Kind::Choice(&[
-                    ("screencast", "Screencasts"),
-                    ("screen-capture", "All screen captures"),
+                    ("screencast", "Screen sharing only"),
+                    ("screen-capture", "All captures and recordings"),
                 ]),
             ),
             field("variable_refresh_rate", "Variable Refresh Rate", Kind::Flag),

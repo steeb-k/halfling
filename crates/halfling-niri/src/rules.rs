@@ -294,7 +294,10 @@ pub fn plain(error: &str) -> String {
                 .map(|line| line.replace("╰─▶", "").trim().to_owned())
                 .filter(|line| !line.is_empty());
             let last = block.last().unwrap_or_default();
-            last.trim_start_matches("error: ").to_owned()
+            match last.trim_start_matches("error: ") {
+                "invalid unknown format" => "not a color it knows".to_owned(),
+                last => last.to_owned(),
+            }
         });
     // The source line above the underline.
     let source = lines

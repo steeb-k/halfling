@@ -28,6 +28,8 @@ type Act = Box<dyn Fn(&Rc<Page>)>;
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
     rules: Vec<WindowRule>,
+    /// The config file has an error, so there may be rules that are not here.
+    unreadable: bool,
     radius: u32,
     user: Vec<(String, String)>,
     problems: Vec<String>,
@@ -77,6 +79,7 @@ fn shown(store: &Store) -> Shown {
     };
     Shown {
         rules: loaded.config.niri.window_rules.clone(),
+        unreadable: !loaded.errors.is_empty(),
         radius: loaded.config.niri.window.corner_radius,
         user: user
             .rules
@@ -299,7 +302,14 @@ impl Page {
         self.own.remove_all();
         self.rows.borrow_mut().clear();
         if now.rules.is_empty() {
-            self.own.append(&row("No rules yet", ""));
+            self.own.append(&if now.unreadable {
+                row(
+                    "Not Shown",
+                    "The config file has an error. The rules in it are back when it is fixed.",
+                )
+            } else {
+                row("No rules yet", "")
+            });
         }
         for (at, rule) in now.rules.iter().enumerate() {
             let line = self.rule_row(at, now.rules.len(), rule);
