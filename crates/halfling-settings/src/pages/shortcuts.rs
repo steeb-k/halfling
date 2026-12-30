@@ -501,7 +501,7 @@ impl Page {
         let button = |text: &str, label: String| {
             let button = gtk::Button::with_label(text);
             button.set_valign(gtk::Align::Center);
-            button.update_property(&[gtk::accessible::Property::Label(&label)]);
+            crate::bind::named(&button, &label);
             button
         };
         let row_button = |group: &adw::PreferencesGroup, title: &str| {

@@ -167,9 +167,7 @@ impl SimpleComponent for Window {
         let main = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
         let reset = gtk::Button::with_label("Reset…");
-        reset.update_property(&[gtk::accessible::Property::Label(
-            "Reset this page to defaults",
-        )]);
+        bind::named(&reset, "Reset this page to defaults");
         reset.set_tooltip_text(Some("Reset this page to defaults"));
         header.pack_end(&reset);
         main.add_top_bar(&header);

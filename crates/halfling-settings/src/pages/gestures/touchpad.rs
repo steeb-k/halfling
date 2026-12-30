@@ -174,10 +174,8 @@ impl Group {
                 state.add_css_class("dim-label");
                 let reset = gtk::Button::with_label("niri's default");
                 reset.add_css_class("flat");
-                reset.set_height_request(36);
-                reset.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Use niri's default for {title}"
-                ))]);
+                reset.set_height_request(44);
+                crate::bind::named(&reset, &format!("Use niri's default for {title}"));
                 head.append(&name);
                 head.append(&state);
                 head.append(&reset);

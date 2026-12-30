@@ -170,6 +170,13 @@ pub fn overridden(user: &UserKdl, key: &[&str]) -> Option<String> {
     })
 }
 
+/// What a screen reader calls `widget`.
+pub fn named(widget: &impl IsA<gtk::Accessible>, name: &str) {
+    // A button with a text is named after that unless told otherwise.
+    widget.reset_relation(gtk::AccessibleRelation::LabelledBy);
+    widget.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
 /// The accent colors of GNOME, and black and white.
 pub const SWATCHES: &[(&str, &str)] = &[
     ("#3584e4", "Blue"),
@@ -266,12 +273,16 @@ impl Widget {
     }
 
     fn set_subtitle(&self, subtitle: &str) {
+        // An entry has no room for one.
+        if let Self::Text(row) = self {
+            return row.set_tooltip_text(Some(subtitle));
+        }
         let subtitle = gtk::glib::markup_escape_text(subtitle);
         match self {
             Self::Switch(row) => row.set_subtitle(&subtitle),
             Self::Choice { row, .. } => row.set_subtitle(&subtitle),
             Self::Number(row) | Self::Optional { row, .. } => row.set_subtitle(&subtitle),
-            Self::Text(row) => row.set_tooltip_text(Some(&subtitle)),
+            Self::Text(_) => {}
         }
     }
 
@@ -294,7 +305,12 @@ impl Widget {
                 Some(Scalar::Float(number)) => *number,
                 _ => rest,
             }),
-            (Self::Text(row), Some(Scalar::Text(text))) => row.set_text(text),
+            // Set while it has the focus, it would offer to be applied again.
+            (Self::Text(row), Some(Scalar::Text(text))) if row.text() != *text => {
+                row.set_show_apply_button(false);
+                row.set_text(text);
+                row.set_show_apply_button(true);
+            }
             _ => {}
         }
     }
@@ -317,6 +333,8 @@ pub struct Group {
     rows: RefCell<Vec<Rc<Bound>>>,
     /// Rows are being brought up to date; that is not the user changing them.
     syncing: Cell<bool>,
+    /// The description, while a refusal stands in its place.
+    said: RefCell<Option<Option<gtk::glib::GString>>>,
     /// The other groups show the same files.
     written: Rc<dyn Fn()>,
 }
@@ -330,6 +348,7 @@ impl Group {
             store: store.clone(),
             rows: RefCell::default(),
             syncing: Cell::default(),
+            said: RefCell::default(),
             written,
         })
     }
@@ -383,7 +402,7 @@ impl Group {
                 reset.set_valign(gtk::Align::Center);
                 reset.add_css_class("flat");
                 let label = format!("Use niri's default for {}", setting.title);
-                reset.update_property(&[gtk::accessible::Property::Label(&label)]);
+                named(&reset, &label);
                 Widget::Optional { row, reset }
             }
             Kind::Text { .. } | Kind::Color { .. } => {
@@ -519,10 +538,15 @@ impl Group {
         };
         match self.store.change(&[edit]) {
             Ok(()) => {
-                self.widget.set_description(None);
+                if let Some(said) = self.said.take() {
+                    self.widget.set_description(said.as_deref());
+                }
                 (self.written)();
             }
             Err(message) => {
+                self.said
+                    .borrow_mut()
+                    .get_or_insert_with(|| self.widget.description());
                 self.widget.set_description(Some(&format!(
                     "{} was not changed: {}",
                     bound.setting.title,

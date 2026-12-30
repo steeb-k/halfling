@@ -358,6 +358,13 @@ fn pick(
         }
     });
     search.connect_search_changed(move |_| wanted.changed(gtk::FilterChange::Different));
+    // The entry keeps Escape to itself.
+    let shut = dialog.downgrade();
+    search.connect_stop_search(move |_| {
+        if let Some(dialog) = shut.upgrade() {
+            dialog.close();
+        }
+    });
     let scrolled = gtk::ScrolledWindow::new();
     scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scrolled.set_vexpand(true);

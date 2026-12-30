@@ -126,7 +126,11 @@ impl Modules {
             .collect();
         let edit = Edit::set(PARTS[at].0.iter().copied(), Scalar::List(names));
         match self.store.change(&[edit]) {
-            Ok(()) => (self.written)(),
+            Ok(()) => {
+                let said = PARTS[at].2;
+                self.groups[at].set_description((!said.is_empty()).then_some(said));
+                (self.written)();
+            }
             Err(error) => {
                 self.groups[at].set_description(Some(&gtk::glib::markup_escape_text(&error)))
             }

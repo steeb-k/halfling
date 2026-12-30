@@ -102,6 +102,8 @@ fn subtitle_of(row: &adw::PreferencesRow) -> String {
         row.subtitle().map(Into::into).unwrap_or_default()
     } else if let Some(row) = row.downcast_ref::<adw::ExpanderRow>() {
         row.subtitle().into()
+    } else if row.is::<adw::EntryRow>() {
+        row.tooltip_text().map(Into::into).unwrap_or_default()
     } else {
         String::new()
     }

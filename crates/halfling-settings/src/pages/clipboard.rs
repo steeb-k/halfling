@@ -110,7 +110,7 @@ fn clear_group() -> adw::PreferencesGroup {
     let button = gtk::Button::with_label("Clear…");
     button.set_valign(gtk::Align::Center);
     button.add_css_class("destructive-action");
-    button.update_property(&[gtk::accessible::Property::Label("Clear history")]);
+    crate::bind::named(&button, "Clear history");
     row.add_suffix(&button);
     row.set_activatable_widget(Some(&button));
     group.add(&row);

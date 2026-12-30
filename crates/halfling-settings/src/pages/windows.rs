@@ -5,13 +5,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gtk::glib;
 use halfling_config::Config;
 use halfling_config::edit::{Edit, Scalar};
 use halfling_config::niri::{CenterFocusedColumn, ColumnDisplay, DefaultWidth, PresetWidth};
 
 use super::View;
 use crate::bind::{Group, Kind, Options, Setting, overridden};
-use crate::settle::Settle;
+use crate::settle::{self, Settle};
 use crate::store::Store;
 
 macro_rules! setting {
@@ -355,7 +356,7 @@ pub const WINDOWS: &[Setting] = &[
 
 pub const BACKGROUND: &[Setting] = &[setting!(
     "Workspace background color",
-    "Seen without a wallpaper. With one, halfling makes it see-through and uses this color behind workspaces in the overview",
+    "Seen without a wallpaper. With one, halfling makes workspaces see-through so that the picture shows",
     Kind::Color {
         get: |c| c.niri.layout.background_color.clone()
     },
@@ -475,7 +476,8 @@ fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
     body.set_margin_top(8);
     body.set_margin_bottom(8);
     body.set_margin_start(12);
-    body.set_margin_end(12);
+    // With a button at the end this just fits the narrowest window.
+    body.set_margin_end(2);
     let name = gtk::Label::new(Some(title));
     name.set_xalign(0.0);
     name.set_wrap(true);
@@ -485,7 +487,7 @@ fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
     note.add_css_class("caption");
     note.add_css_class("dim-label");
     note.set_visible(false);
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     body.append(&name);
     body.append(&note);
     body.append(&controls);
@@ -497,7 +499,7 @@ fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
     let kind = gtk::DropDown::from_strings(&kinds);
     kind.set_valign(gtk::Align::Center);
     let label = format!("{title}: measured in");
-    kind.update_property(&[gtk::accessible::Property::Label(&label)]);
+    crate::bind::named(&kind, &label);
     let spin = gtk::SpinButton::with_range(1.0, 100.0, 1.0);
     crate::bind::let_scroll_past(&spin);
     spin.set_valign(gtk::Align::Center);
@@ -588,7 +590,7 @@ impl Widths {
             }
             Err(error) => {
                 self.default
-                    .set_description(Some(&gtk::glib::markup_escape_text(&error)));
+                    .set_description(Some(&glib::markup_escape_text(&error)));
                 self.shown.replace(None);
             }
         }
@@ -635,7 +637,14 @@ impl Widths {
                 spin_kind.set_value(50.0);
             }
             page.syncing.set(false);
-            now(&page, read_width(kind, &spin_kind, auto));
+            // The row is made again by this, and its list is still using itself.
+            let (weak, now) = (weak.clone(), now.clone());
+            let value = read_width(kind, &spin_kind, auto);
+            glib::idle_add_local_once(move || {
+                if let Some(page) = weak.upgrade() {
+                    now(&page, value);
+                }
+            });
         });
         let weak = Rc::downgrade(self);
         spin.connect_value_changed(move |spin| {
@@ -721,6 +730,9 @@ impl Widths {
                 let weak = Rc::downgrade(self);
                 remove.connect_clicked(move |_| {
                     if let Some(page) = weak.upgrade() {
+                        // An amount still on its way counts from the list as
+                        // it is, not as it will be.
+                        settle::flush();
                         let mut all = list.of(&page.store.loaded().config);
                         if index < all.len() {
                             all.remove(index);

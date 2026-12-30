@@ -128,6 +128,13 @@ const CHOICES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+fn no_rules(rules: &Rules) -> Option<&'static str> {
+    rules
+        .layouts
+        .is_empty()
+        .then_some("The list of layouts was not found, so layouts cannot be added here.")
+}
+
 fn track(config: &Config) -> String {
     match config.niri.input.keyboard.track_layout {
         TrackLayout::Default => "default",
@@ -169,7 +176,7 @@ impl Page {
         let written = self.store.change(edits);
         match &written {
             Ok(()) => {
-                self.layouts.set_description(None);
+                self.layouts.set_description(no_rules(&self.rules));
                 (self.written)();
             }
             Err(error) => {
@@ -433,11 +440,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
 
     let layouts = adw::PreferencesGroup::new();
     layouts.set_title("Layouts");
-    if rules.layouts.is_empty() {
-        layouts.set_description(Some(
-            "The list of layouts was not found, so layouts cannot be added here.",
-        ));
-    }
+    layouts.set_description(no_rules(&rules));
     let system = adw::SwitchRow::new();
     system.set_title("Use the computer's layout");
     layouts.add(&system);
@@ -499,12 +502,17 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
             if page.syncing.get() {
                 return;
             }
+            let weak = weak.clone();
             let choice = (row.selected() as usize)
                 .checked_sub(1)
                 .and_then(|at| page.rules.options_of(group).nth(at))
                 .map(|entry| entry.name.clone());
-            let options = xkb::with_choice(&page.config().2, group, choice.as_deref());
-            let _ = page.write(&[Edit::set(OPTIONS.iter().copied(), Scalar::Text(options))]);
+            // The list may be made again by this, and is still using itself.
+            glib::idle_add_local_once(move || {
+                let Some(page) = weak.upgrade() else { return };
+                let options = xkb::with_choice(&page.config().2, group, choice.as_deref());
+                let _ = page.write(&[Edit::set(OPTIONS.iter().copied(), Scalar::Text(options))]);
+            });
         });
     }
     let weak = Rc::downgrade(&keyboard);

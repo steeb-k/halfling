@@ -12,6 +12,8 @@ use halfling_config::rules::{
 use halfling_niri::OpenWindow;
 use toml::Value;
 
+use crate::bind::named;
+
 use super::fields::{Field, Kind, SECTIONS, Suggest};
 
 /// How the editor was opened.
@@ -62,12 +64,6 @@ fn combo(title: &str, labels: &[&str], selected: usize) -> adw::ComboRow {
     row.set_model(Some(&gtk::StringList::new(labels)));
     row.set_selected(selected as u32);
     row
-}
-
-fn named(widget: &impl IsA<gtk::Accessible>, name: &str) {
-    // A button with a text is named after that unless told otherwise.
-    widget.reset_relation(gtk::AccessibleRelation::LabelledBy);
-    widget.update_property(&[gtk::accessible::Property::Label(name)]);
 }
 
 /// A number with its own unset state: a Set button, or a spin button and a
