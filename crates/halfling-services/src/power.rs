@@ -238,7 +238,9 @@ fn parse(objects: &Objects, can: &BTreeMap<String, bool>) -> Snapshot {
                 .collect(),
         },
         logind: Logind {
-            available: objects.interface(LOGIND_PATH, MANAGER).is_some(),
+            // Not before it has said what the computer can do.
+            available: objects.interface(LOGIND_PATH, MANAGER).is_some()
+                && CAN.iter().all(|question| can.contains_key(*question)),
             can_suspend: able(CAN[0]),
             can_hibernate: able(CAN[1]),
             can_hybrid_sleep: able(CAN[2]),

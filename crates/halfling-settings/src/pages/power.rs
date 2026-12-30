@@ -326,6 +326,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         }
     });
 
+    let lids: RefCell<Vec<adw::PreferencesRow>> = RefCell::default();
     let shown = {
         let (page, actions, store, written, widget) = (
             page.clone(),
@@ -336,6 +337,10 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         );
         move |snapshot: &Snapshot| {
             page.show(snapshot);
+            // UPower may tell of the lid before or after logind answers.
+            for row in lids.borrow().iter() {
+                row.set_visible(snapshot.lid_closed.is_some());
+            }
             let logind = &snapshot.logind;
             if actions.borrow().is_some() || !logind.available {
                 return;
@@ -350,9 +355,10 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
             ));
             let config = store.loaded().config.clone();
             for setting in SETTINGS {
-                let lid = setting.key[1].starts_with("lid");
-                if !lid || snapshot.lid_closed.is_some() {
-                    group.add(offered(*setting, logind, &config));
+                let row = group.add(offered(*setting, logind, &config));
+                if setting.key[1].starts_with("lid") {
+                    row.set_visible(snapshot.lid_closed.is_some());
+                    lids.borrow_mut().push(row);
                 }
             }
             widget.add(&group.widget);

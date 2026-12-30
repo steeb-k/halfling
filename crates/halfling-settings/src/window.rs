@@ -398,8 +398,16 @@ impl SimpleComponent for Window {
             Msg::Search => {
                 if self.search.is_searching() {
                     // Every page's rows are searched, so every page is built.
+                    let built = self.views.iter().flatten().count();
                     for page in SettingsPage::ALL {
                         self.view(page);
+                    }
+                    // Rows that wait for a service's answer are not there yet.
+                    if built < SettingsPage::ALL.len() {
+                        let input = sender.input_sender().clone();
+                        glib::timeout_add_local_once(Duration::from_millis(600), move || {
+                            input.emit(Msg::Search);
+                        });
                     }
                 }
                 let views = self
