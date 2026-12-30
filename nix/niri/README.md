@@ -26,6 +26,7 @@ cargo build --release
 
 1. Unpack the new release and apply the patches in order with `--fuzz=0`.
 2. Fix any rejects, and write the patch files again, keeping their opening text.
+   halfling recognizes the message "the screenshot UI is already open" (`0004`).
 3. `cargo test -p niri-config -p niri-ipc` in the patched tree, then
    `nix build .#niri-halfling`, which runs niri's tests.
 4. Run halfling's checks, and try the four screenshot items live: no copy, no
