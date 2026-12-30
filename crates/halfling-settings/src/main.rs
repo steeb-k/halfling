@@ -88,6 +88,10 @@ fn no_core_dumps() {
 fn main() -> glib::ExitCode {
     no_core_dumps();
     let arguments: Vec<_> = std::env::args_os().collect();
+    if arguments.iter().skip(1).any(|a| a == "--version") {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
     if arguments.iter().skip(1).any(|a| a == "--help" || a == "-h") {
         println!("{}", usage());
         return glib::ExitCode::SUCCESS;

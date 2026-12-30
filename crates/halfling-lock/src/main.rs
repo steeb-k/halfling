@@ -32,9 +32,13 @@ fn main() -> ExitCode {
             }));
             app::run()
         }
+        ["--version"] => {
+            println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         _ => {
             eprintln!("halfling-lock locks the screen and takes no arguments");
-            if arguments.iter().any(|a| a == "--help" || a == "--version") {
+            if arguments.iter().any(|a| a == "--help") {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

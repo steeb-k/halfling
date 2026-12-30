@@ -1,22 +1,20 @@
-//! The shell's side of the lock screen: whether the session is locked, a locker
-//! for one that lost its own, and what idleness and sleep ask for.
+//! The shell's side of the lock screen: whether the session is locked, and what
+//! idleness asks for.
 //!
-//! The locker itself is never a child of the shell.
+//! Locking before sleep and on logind's request is `halfling-lockd`'s work, as
+//! is starting a locker again for a session that lost its own; the shell does
+//! the last only where no daemon runs. The locker is never a child of either.
 
-use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 use halfling_config::Idle;
+use halfling_lockinfo::daemon::Endpoint;
 use halfling_lockinfo::logind;
 use halfling_lockinfo::marker::{Files, niri_instance};
 use halfling_lockinfo::supervise::{Restarts, Status};
 
 use crate::app::{Msg, RecordMsg};
 use crate::idle::{self, Policy, wayland};
-
-/// How long sleep is held back for the lock to appear. logind's own patience is
-/// 5 s by default.
-pub const BEFORE_SLEEP: Duration = Duration::from_secs(4);
 
 pub struct SessionLock {
     files: Option<Files>,
@@ -30,10 +28,6 @@ pub struct SessionLock {
     applied: Option<Idle>,
     bus: Option<gio::DBusConnection>,
     subscriptions: Vec<gio::SignalSubscription>,
-    /// Holds sleep back until it is closed.
-    inhibitor: Option<OwnedFd>,
-    /// Since when sleep has been waiting for the lock.
-    pub sleeping: Option<Instant>,
 }
 
 impl SessionLock {
@@ -64,7 +58,7 @@ impl SessionLock {
                 Ok(connection) => {
                     let _ = bus.send(Msg::SystemBus(connection));
                 }
-                Err(error) => log::warn!("no system bus, so no locking before sleep: {error}"),
+                Err(error) => log::warn!("no system bus: {error}"),
             },
         );
 
@@ -79,8 +73,6 @@ impl SessionLock {
             applied: None,
             bus: None,
             subscriptions: Vec::new(),
-            inhibitor: None,
-            sleeping: None,
         }
     }
 
@@ -109,41 +101,6 @@ impl SessionLock {
                 let _ = sleep.send(Msg::Sleep(sleeping));
             }));
         self.bus = Some(bus);
-        self.hold_sleep(input);
-    }
-
-    /// Takes or drops the delay inhibitor, as `lock_before_sleep` says.
-    pub fn hold_sleep(&mut self, input: &relm4::Sender<Msg>) {
-        if !self
-            .applied
-            .as_ref()
-            .is_some_and(|idle| idle.lock_before_sleep)
-        {
-            self.inhibitor = None;
-            return;
-        }
-        let Some(bus) = &self.bus else { return };
-        if self.inhibitor.is_some() {
-            return;
-        }
-        let input = input.clone();
-        logind::delay_sleep(bus, "halfling", "Locking the screen first", move |fd| {
-            if let Some(fd) = fd {
-                let _ = input.send(Msg::SleepInhibitor(fd));
-            }
-        });
-    }
-
-    pub fn inhibited(&mut self, fd: OwnedFd) {
-        // Asked for before the setting was turned off: nobody would let go of
-        // it. Otherwise a second one replaces the first, which is closed.
-        self.inhibitor = self.lock_before_sleep().then_some(fd);
-    }
-
-    /// Lets the machine sleep.
-    pub fn release_sleep(&mut self) {
-        self.sleeping = None;
-        self.inhibitor = None;
     }
 
     pub fn lock_before_sleep(&self) -> bool {
@@ -221,20 +178,12 @@ impl SessionLock {
         }
     }
 
-    /// The lock screen is up, as the compositor has confirmed.
-    pub fn shown(&self) -> bool {
-        self.status() == Status::Locked
-            && self
-                .files
-                .as_ref()
-                .and_then(Files::read)
-                .is_some_and(|marker| marker.shown)
-    }
-
     /// The periodic look. True if a locker is to be started.
     pub fn check(&mut self) -> (bool, bool) {
         let status = self.status();
-        let start = self.restarts.check(status, Instant::now());
+        // The daemon starts it again where there is one.
+        let start = self.restarts.check(status, Instant::now())
+            && !Endpoint::from_env().is_some_and(|daemon| daemon.running());
         let locked = status != Status::Unlocked;
         let changed = locked != self.locked;
         self.locked = locked;

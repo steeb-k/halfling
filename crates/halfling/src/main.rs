@@ -51,6 +51,10 @@ fn no_core_dumps() {
 }
 
 fn main() {
+    if std::env::args().nth(1).is_some_and(|a| a == "--version") {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return;
+    }
     no_core_dumps();
     return_large_memory();
     let env = env_logger::Env::new().filter_or(LOG_ENV, "info");

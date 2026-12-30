@@ -101,6 +101,10 @@ rustPlatform.buildRustPackage {
     substituteInPlace $out/lib/systemd/user/halfling.service \
       --replace-fail @bindir@ $out/bin
 
+    install -Dm644 data/halfling-lockd.service $out/lib/systemd/user/halfling-lockd.service
+    substituteInPlace $out/lib/systemd/user/halfling-lockd.service \
+      --replace-fail @bindir@ $out/bin
+
     install -Dm644 data/halfling-terminal.service \
       $out/lib/systemd/user/halfling-terminal.service
     substituteInPlace $out/lib/systemd/user/halfling-terminal.service \

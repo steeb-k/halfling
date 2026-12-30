@@ -8,6 +8,7 @@ members = [
     "crates/halfling-greeter-auth",
     "crates/halfling-ipc",
     "crates/halfling-lock",
+    "crates/halfling-lockd",
     "crates/halfling-lockinfo",
     "crates/halfling-niri",
     "crates/halfling-screen",

@@ -2,6 +2,8 @@
 Description=halfling desktop shell
 PartOf=graphical-session.target
 After=graphical-session.target
+# Locking before sleep is the daemon's work, and goes on when the shell does not.
+Wants=halfling-lockd.service
 
 [Service]
 ExecStart=@bindir@/halfling

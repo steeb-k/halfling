@@ -150,6 +150,56 @@ pub fn is_locked(uid: u32) -> bool {
     look().unwrap_or(false)
 }
 
+/// [`is_locked`] without blocking: `done` is told what logind says, or false
+/// if it says nothing within 2 s.
+pub fn locked_hint(bus: &gio::DBusConnection, uid: u32, done: impl FnOnce(bool) + 'static) {
+    fn get(
+        bus: &gio::DBusConnection,
+        path: &str,
+        interface: &str,
+        name: &str,
+        done: impl FnOnce(Option<glib::Variant>) + 'static,
+    ) {
+        bus.call(
+            Some(NAME),
+            path,
+            PROPERTIES,
+            "Get",
+            Some(&(interface, name).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+            move |reply| {
+                done(
+                    reply
+                        .ok()
+                        .and_then(|reply| reply.try_child_value(0)?.as_variant()),
+                );
+            },
+        );
+    }
+    let connection = bus.clone();
+    get(
+        bus,
+        &format!("{PATH}/user/_{uid}"),
+        USER,
+        "Display",
+        move |display| {
+            // `(so)`: the session's name and object.
+            let path = display
+                .and_then(|session| session.try_child_value(1))
+                .and_then(|path| path.str().map(str::to_owned));
+            let Some(path) = path else {
+                return done(false);
+            };
+            get(&connection, &path, SESSION, "LockedHint", move |hint| {
+                done(hint.and_then(|hint| hint.get::<bool>()) == Some(true));
+            });
+        },
+    );
+}
+
 /// Asks logind to wait with the next sleep until the descriptor is closed (or
 /// its own patience, 5 s by default, ends).
 pub fn delay_sleep(

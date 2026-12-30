@@ -14,6 +14,10 @@ fn main() -> ExitCode {
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--niri-config", to] => app::write_niri_config(to.as_ref()),
         ["--cancel-session"] => app::cancel_session(),
+        ["--version"] => {
+            println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         [] => {
             process::keep_memory_private();
             // A login screen that half works is worse than none: a dead one is

@@ -34,6 +34,10 @@ fn ready() {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().nth(1).is_some_and(|a| a == "--version") {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     env_logger::Builder::from_env(env_logger::Env::new().filter_or("HALFLING_LOG", "info"))
         .format_timestamp(None)
         .init();

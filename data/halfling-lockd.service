@@ -1,0 +1,19 @@
+# Locks the session before the machine sleeps and when logind asks, whatever the
+# shell is doing. halfling.service wants it, so it starts with the shell.
+[Unit]
+Description=halfling lock daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+# Where there is no niri there is nothing it could lock.
+ConditionEnvironment=NIRI_SOCKET
+# It is always started again.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=@bindir@/halfling-lockd
+Restart=always
+RestartSec=1
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

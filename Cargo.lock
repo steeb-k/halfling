@@ -895,6 +895,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "halfling-lockd"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "futures-channel",
+ "futures-util",
+ "gio",
+ "glib",
+ "glib-unix",
+ "halfling-config",
+ "halfling-lockinfo",
+ "libc",
+ "log",
+]
+
+[[package]]
 name = "halfling-lockinfo"
 version = "0.1.0"
 dependencies = [

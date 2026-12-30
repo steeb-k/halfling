@@ -15,7 +15,6 @@ pub use rules::RulesMsg;
 pub use wallpaper::WallpaperMsg;
 
 use std::cell::RefCell;
-use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -56,7 +55,7 @@ use crate::quick_settings::{PanelMsg, QuickSettings, StatusClick};
 use crate::rule_picker::{ListMsg, RulePicker};
 use crate::server::Server;
 use crate::session::{self, RealSystem, SessionAction};
-use crate::session_lock::{BEFORE_SLEEP, SessionLock};
+use crate::session_lock::SessionLock;
 use crate::style::Styles;
 use crate::tray;
 use halfling_config::watch;
@@ -65,8 +64,6 @@ use halfling_config::watch;
 const SETTINGS: &str = "halfling-settings";
 
 pub const LOCKED: &str = "the session is locked";
-/// How often a lock that sleep waits for is looked for.
-const SLEEP_LOOK: Duration = Duration::from_millis(50);
 
 /// How long after starting a volume key waits for PipeWire rather than fail.
 const STARTUP_GRACE: Duration = Duration::from_secs(3);
@@ -146,14 +143,10 @@ pub enum Msg {
     LockCheck,
     /// The system bus is there.
     SystemBus(gio::DBusConnection),
-    /// logind asks for the session to be locked.
+    /// logind asks for the session to be locked; `halfling-lockd` does that.
     LogindLock,
     /// The machine is about to sleep, or has woken.
     Sleep(bool),
-    /// logind will now wait for us before sleeping.
-    SleepInhibitor(OwnedFd),
-    /// Is the lock screen up yet, so that the machine may sleep?
-    LookBeforeSleep,
     /// The input has stopped or come back.
     Idle(idle::wayland::Notice),
     System(system::SystemMsg),
@@ -523,10 +516,9 @@ impl SimpleComponent for Shell {
                 self.sync_inhibitor();
             }
             Msg::System(message) => self.system_asked(message),
-            Msg::LogindLock => self.lock(),
+            // The daemon locks; the shell only gets out of the way.
+            Msg::LogindLock => self.clear_for_lock(),
             Msg::Sleep(sleeping) => self.sleep(sleeping),
-            Msg::SleepInhibitor(fd) => self.session_lock.inhibited(fd),
-            Msg::LookBeforeSleep => self.look_before_sleep(),
             Msg::Idle(notice) => {
                 let todo = self.session_lock.notice(notice);
                 self.idle_asked(todo);
@@ -718,6 +710,21 @@ impl Shell {
 
     fn session(&mut self, action: SessionAction) {
         // Out of the way first; it may be what is on screen after unlocking.
+        self.close_panels();
+        // Before the lock is up: nothing of it, or behind it, is recorded.
+        if action == SessionAction::Lock {
+            self.record_stop(Reason::Locked);
+        }
+        session::perform(&self.system, action, &self.config.session.lock_command);
+    }
+
+    /// Before a lock that something else is putting up.
+    fn clear_for_lock(&mut self) {
+        self.close_panels();
+        self.record_stop(Reason::Locked);
+    }
+
+    fn close_panels(&mut self) {
         self.panel.hide();
         self.center.hide();
         self.launcher.hide();
@@ -725,11 +732,6 @@ impl Shell {
         self.finish_pick(None);
         self.capture.toolbar.hide();
         self.close_wallpapers();
-        // Before the lock is up: nothing of it, or behind it, is recorded.
-        if action == SessionAction::Lock {
-            self.record_stop(Reason::Locked);
-        }
-        session::perform(&self.system, action, &self.config.session.lock_command);
     }
 
     fn lock(&mut self) {
@@ -742,7 +744,7 @@ impl Shell {
         let (start, changed) = self.session_lock.check();
         if start {
             log::warn!("the session is locked and the lock screen is gone; starting it again");
-            session::start_locker_again(&self.config.session.lock_command);
+            halfling_lockinfo::locker::start(&self.config.session.lock_command);
         }
         if changed {
             if self.session_lock.locked {
@@ -768,7 +770,6 @@ impl Shell {
     fn configure_idle(&mut self) {
         let todo = self.session_lock.configure(&self.config.idle);
         self.idle_asked(todo);
-        self.session_lock.hold_sleep(&self.input);
     }
 
     fn set_keep_awake(&mut self, on: bool) {
@@ -791,41 +792,15 @@ impl Shell {
         }
     }
 
-    /// With `lock_before_sleep`, sleep waits until the lock screen is up.
+    /// The daemon holds sleep back and locks. The shell gets out of the way,
+    /// and starts its waits over after the wake.
     fn sleep(&mut self, sleeping: bool) {
         if !sleeping {
-            self.session_lock.release_sleep();
             let todo = self.session_lock.restart_waits();
             self.idle_asked(todo);
-            self.session_lock.hold_sleep(&self.input);
-            return;
+        } else if self.session_lock.lock_before_sleep() {
+            self.clear_for_lock();
         }
-        if !self.session_lock.lock_before_sleep() {
-            return;
-        }
-        if !self.session_lock.is_locked() {
-            self.lock();
-        }
-        self.session_lock.sleeping = Some(Instant::now());
-        self.look_before_sleep();
-    }
-
-    fn look_before_sleep(&mut self) {
-        let Some(since) = self.session_lock.sleeping else {
-            return;
-        };
-        let shown = self.session_lock.shown();
-        if shown || since.elapsed() >= BEFORE_SLEEP {
-            if !shown {
-                log::warn!("sleeping without having seen the lock screen come up");
-            }
-            self.session_lock.release_sleep();
-            return;
-        }
-        let input = self.input.clone();
-        glib::timeout_add_local_once(SLEEP_LOOK, move || {
-            let _ = input.send(Msg::LookBeforeSleep);
-        });
     }
 
     /// Carries out what a control in the panel asked for.

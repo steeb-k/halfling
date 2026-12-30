@@ -4,13 +4,14 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::thread;
 
 use gtk::gio;
 use gtk::gio::prelude::*;
 use gtk::glib::variant::ToVariant;
 use halfling_config::{Accent, ColorScheme};
+use halfling_lockinfo::daemon::Endpoint;
+use halfling_lockinfo::locker;
 use halfling_niri::Niri;
 
 /// The settings schema and key other programs follow.
@@ -36,7 +37,7 @@ impl SessionAction {
 
 /// The parts of the outside world these actions touch.
 pub trait System {
-    /// Runs the lock command in a shell.
+    /// Has the screen locked, with the lock command.
     fn lock(&self, command: &str);
     /// Calls a method of logind's manager that takes `interactive`.
     fn logind(&self, method: &'static str);
@@ -62,61 +63,6 @@ pub fn perform(system: &dyn System, action: SessionAction, lock_command: &str) {
         SessionAction::Restart => system.logind("Reboot"),
         SessionAction::PowerOff => system.logind("PowerOff"),
         SessionAction::LogOut => system.quit_niri(),
-    }
-}
-
-/// What the lock command needs of the shell's environment when systemd starts
-/// it, whose own may be older.
-const LOCK_ENVIRONMENT: [&str; 6] = [
-    "PATH",
-    "WAYLAND_DISPLAY",
-    "NIRI_SOCKET",
-    "XDG_CONFIG_HOME",
-    "XDG_SESSION_ID",
-    "HALFLING_LOG",
-];
-
-/// The arguments for `systemd-run` that start `command` as a unit of its own,
-/// with those of [`LOCK_ENVIRONMENT`] that are set.
-fn detached_arguments(command: &str, set: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut arguments: Vec<String> = [
-        "--user",
-        "--collect",
-        "--quiet",
-        // What the command leaves running is not stopped with it.
-        "--property=KillMode=process",
-    ]
-    .map(String::from)
-    .to_vec();
-    arguments.extend(
-        LOCK_ENVIRONMENT
-            .into_iter()
-            .filter(|name| set(name))
-            .map(|name| format!("--setenv={name}")),
-    );
-    arguments.extend(["--", "sh", "-c", command].map(String::from));
-    arguments
-}
-
-/// Starts the lock command again for a session that is already locked. Not
-/// through niri, which silently ignores a request to start anything while the
-/// session is locked; and not as a plain child, which would end with halfling's
-/// service.
-pub fn start_locker_again(command: &str) {
-    let arguments = detached_arguments(command, |name| std::env::var_os(name).is_some());
-    match Command::new("systemd-run")
-        .args(arguments)
-        .stdin(Stdio::null())
-        .spawn()
-    {
-        Ok(mut child) => {
-            thread::spawn(move || match child.wait() {
-                Ok(status) if status.success() => {}
-                Ok(status) => log::error!("systemd-run ended with {status}"),
-                Err(error) => log::error!("systemd-run: {error}"),
-            });
-        }
-        Err(error) => log::error!("cannot start the lock screen again: {error}"),
     }
 }
 
@@ -215,27 +161,16 @@ impl RealSystem {
 
 impl System for RealSystem {
     fn lock(&self, command: &str) {
-        // niri starts it in a scope of its own. As a child of halfling it would
-        // be killed with halfling's service, leaving the session locked for
-        // good.
-        if self.niri.spawn_sh(command) {
-            return;
-        }
-        let spawned = Command::new("sh")
-            .args(["-c", command])
-            .stdin(Stdio::null())
-            .spawn();
-        match spawned {
-            Ok(mut child) => {
-                // Collects it when it is done.
-                thread::spawn(move || match child.wait() {
-                    Ok(status) if status.success() => {}
-                    Ok(status) => log::warn!("the lock command ended with {status}"),
-                    Err(error) => log::warn!("the lock command: {error}"),
-                });
+        let command = command.to_owned();
+        // The lock daemon does it. Without one, or with one that does not
+        // answer, halfling starts the lock screen itself: a second locker is
+        // turned away by the first one's file lock.
+        thread::spawn(move || {
+            if !Endpoint::from_env().is_some_and(|daemon| daemon.ask_lock()) {
+                log::warn!("halfling-lockd does not answer; starting the lock screen here");
+                locker::start(&command);
             }
-            Err(error) => log::error!("cannot run the lock command: {error}"),
-        }
+        });
     }
 
     fn logind(&self, method: &'static str) {
@@ -335,25 +270,6 @@ impl System for RealSystem {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_dead_locker_is_started_in_a_unit_of_its_own() {
-        let arguments = super::detached_arguments("halfling-lock", |name| name == "NIRI_SOCKET");
-        assert_eq!(
-            arguments,
-            [
-                "--user",
-                "--collect",
-                "--quiet",
-                "--property=KillMode=process",
-                "--setenv=NIRI_SOCKET",
-                "--",
-                "sh",
-                "-c",
-                "halfling-lock"
-            ]
-        );
-    }
-
     use std::cell::RefCell;
 
     use super::*;

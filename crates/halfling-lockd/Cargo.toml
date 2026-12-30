@@ -1,0 +1,18 @@
+[package]
+name = "halfling-lockd"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+halfling-config.workspace = true
+halfling-lockinfo.workspace = true
+env_logger.workspace = true
+futures-channel.workspace = true
+futures-util.workspace = true
+gio.workspace = true
+glib.workspace = true
+glib-unix.workspace = true
+libc.workspace = true
+log.workspace = true

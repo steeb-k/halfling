@@ -157,7 +157,7 @@ impl Files {
     }
 }
 
-fn flock(file: &File, operation: i32) -> bool {
+pub(crate) fn flock(file: &File, operation: i32) -> bool {
     // SAFETY: the descriptor is open for as long as `file` lives.
     unsafe { libc::flock(file.as_raw_fd(), operation) == 0 }
 }
