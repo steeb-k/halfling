@@ -702,8 +702,9 @@ struct Compiled<'a> {
 }
 
 impl Compiled<'_> {
-    /// As niri's `window_matches`. Conditions that cannot be known here are
-    /// taken to hold, except `at_startup`, which is taken to be over.
+    /// As niri's `window_matches`. What cannot be known here is taken to be as
+    /// it nearly always is: niri's start is over and nothing is being
+    /// screencast. `is_active_in_column` is taken to hold.
     fn holds(&self, window: &Candidate) -> bool {
         let text = |regex: &Option<regex::Regex>, value: &Option<String>| {
             regex
@@ -718,6 +719,7 @@ impl Compiled<'_> {
             && flag(self.of.is_active, window.is_active)
             && flag(self.of.is_urgent, window.is_urgent)
             && flag(self.of.at_startup, false)
+            && flag(self.of.is_window_cast_target, false)
     }
 }
 
@@ -752,12 +754,14 @@ impl WindowRule {
             .collect();
         let used = |test: fn(&Match) -> bool| self.matches.iter().chain(&self.excludes).any(test);
         let mut notes = Vec::new();
-        if used(|m| m.is_active_in_column.is_some() || m.is_window_cast_target.is_some()) {
+        if used(|m| m.is_active_in_column.is_some()) {
             notes.push(
-                "niri does not report which window is active in its column or being screencast; \
-                 those conditions are not counted here"
+                "niri does not report which window is active in its column, so that is not counted"
                     .into(),
             );
+        }
+        if used(|m| m.is_window_cast_target.is_some()) {
+            notes.push("counted as with no window being screencast".into());
         }
         if used(|m| m.at_startup.is_some()) {
             notes.push("counted as after niri's first 60 seconds".into());
@@ -891,6 +895,7 @@ mod tests {
         assert_eq!(found("match = [{ is_focused = true }]"), [3]);
         assert_eq!(found("match = [{ is_active = true }]"), [3]);
         assert!(found("match = [{ at_startup = true }]").is_empty());
+        assert!(found("match = [{ is_window_cast_target = true }]").is_empty());
         let matched = rule("match = [{ is_active_in_column = true }]")
             .matching(&windows)
             .unwrap();

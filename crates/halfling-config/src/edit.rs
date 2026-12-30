@@ -7,14 +7,15 @@
 //! Several keys are written at once with [`prepare`], whose result can also put
 //! the file back as it was ([`restore`]).
 //!
-//! Nothing here locks the file: of two writers at the same moment, the last
-//! one wins.
+//! Two edits made here at the same moment take turns. An editor that saves the
+//! file in that moment may still lose, or undo, the change.
 
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::wallpaper::string_array;
 use serde::{Deserialize, Serialize};
@@ -133,6 +134,7 @@ impl Prepared {
             after,
             ..
         } = &self.saved;
+        let _alone = exclusive(file);
         if read_existing(file)? != *before {
             return Err(EditError::Invalid(format!(
                 "{} was changed by something else just now",
@@ -149,6 +151,7 @@ impl Prepared {
 /// only valid together work.
 pub fn prepare(paths: &Paths, edits: &[Edit]) -> Result<Prepared, EditError> {
     let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
+    let _alone = exclusive(file);
     let before = read_existing(file)?;
     let old = before.clone().unwrap_or_default();
     let original = parse(file, &old)?;
@@ -203,6 +206,7 @@ pub fn apply(paths: &Paths, edits: &[Edit]) -> Result<Change, EditError> {
 /// stay.
 pub fn restore(saved: &Saved) -> Result<Change, EditError> {
     let file = &saved.file;
+    let _alone = exclusive(file);
     let current = read_existing(file)?;
     if current == saved.before {
         return Ok(Change::Unchanged);
@@ -292,13 +296,14 @@ pub fn remove_wallpaper_folder(paths: &Paths, entry: &str) -> Result<Change, Edi
 }
 
 /// Sets `key` (a dotted TOML key, such as `appearance.color_scheme` or
-/// `niri.binds."Mod+Y".action`) in the user file, creating the file if need be.
+/// `niri.binds."Mod+Alt+Y".action`) in the user file, creating the file if need be.
 ///
 /// `value` is read as a TOML value where that gives an acceptable file
 /// (`40`, `true`, `["clock"]`), and otherwise as a plain string (`dark`).
 pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Change, EditError> {
     let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
     let path = key_path(key)?;
+    let _alone = exclusive(file);
     let old = read(file)?;
     let document = parse(file, &old)?;
     let before = check(paths, file, &old);
@@ -334,6 +339,7 @@ pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Change, EditError> {
 pub fn unset(paths: &Paths, key: &str) -> Result<Change, EditError> {
     let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
     let path = key_path(key)?;
+    let _alone = exclusive(file);
     let old = read(file)?;
     let mut document = parse(file, &old)?;
     let before = check(paths, file, &old);
@@ -354,7 +360,7 @@ fn key_path(key: &str) -> Result<Vec<Key>, EditError> {
     Key::parse(key).map_err(|_| {
         EditError::Key(format!(
             "`{key}` is not a key path; quote parts with other characters, as in \
-             niri.binds.\"Mod+Y\".action"
+             niri.binds.\"Mod+Alt+Y\".action"
         ))
     })
 }
@@ -370,6 +376,27 @@ fn read_existing(file: &Path) -> Result<Option<String>, EditError> {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(EditError::Io(file.to_owned(), error)),
+    }
+}
+
+/// How long to wait for another program's edit, which takes a few milliseconds.
+const LOCK_PATIENCE: Duration = Duration::from_secs(3);
+
+/// Keeps other edits of the user file out while the result lives, so that of
+/// two at once neither is lost. The directory is locked: the file itself is
+/// replaced. `None` where that is not possible, which is no reason to refuse.
+fn exclusive(file: &Path) -> Option<fs::File> {
+    let target = resolve(file);
+    let directory = fs::File::open(target.parent()?).ok()?;
+    let deadline = Instant::now() + LOCK_PATIENCE;
+    loop {
+        match directory.try_lock() {
+            Ok(()) => return Some(directory),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -604,6 +631,7 @@ impl RuleChange {
 /// a list replaces a list. Rules that stay as they were keep their comments.
 pub fn change_window_rules(paths: &Paths, change: &RuleChange) -> Result<Change, EditError> {
     let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
+    let _alone = exclusive(file);
     let before = read_existing(file)?;
     let old = before.clone().unwrap_or_default();
     let mut document = parse(file, &old)?;
@@ -1056,6 +1084,25 @@ font = \"IBM Plex Sans\"
     }
 
     #[test]
+    fn edits_at_the_same_moment_are_all_kept() {
+        let scratch = Scratch::new("together");
+        scratch.write(COMMENTED);
+        std::thread::scope(|scope| {
+            for n in 0..12 {
+                let paths = &scratch.paths;
+                scope.spawn(move || {
+                    let rule = RuleChange::Add(named(&format!("rule {n}")));
+                    change_window_rules(paths, &rule).unwrap();
+                    set(paths, &format!("niri.binds.\"Mod+F{n}\".action"), "quit").unwrap();
+                });
+            }
+        });
+        assert_eq!(rules(&scratch).len(), 12);
+        let binds = scratch.loaded().config.niri.binds;
+        assert!((0..12).all(|n| binds.contains_key(&format!("Mod+F{n}"))));
+    }
+
+    #[test]
     fn values_are_read_as_toml_or_as_text() {
         let scratch = Scratch::new("values");
         for (key, value) in [
@@ -1066,7 +1113,7 @@ font = \"IBM Plex Sans\"
             ("appearance.font", "true"),
             ("session.lock_command", "\"swaylock -f\""),
             ("niri.outputs.\"DP-1\".transform", "90"),
-            ("niri.binds.\"Mod+Y\".action", "close-window"),
+            ("niri.binds.\"Mod+Alt+Y\".action", "close-window"),
         ] {
             set(&scratch.paths, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
         }
@@ -1077,7 +1124,7 @@ font = \"IBM Plex Sans\"
         assert_eq!(config.bar.clock.format, "%H:%M");
         assert_eq!(config.appearance.font, "true");
         assert_eq!(config.session.lock_command, "swaylock -f");
-        assert_eq!(config.niri.binds["Mod+Y"].action, "close-window");
+        assert_eq!(config.niri.binds["Mod+Alt+Y"].action, "close-window");
     }
 
     #[test]
@@ -1129,7 +1176,7 @@ font = \"IBM Plex Sans\"
             // Tables and values do not stand in for each other.
             ("bar", "1"),
             ("bar.size.deeper", "1"),
-            ("niri.binds.Mod+Y.action", "quit"),
+            ("niri.binds.Mod+Alt+Y.action", "quit"),
             ("", "1"),
         ] {
             assert!(set(&scratch.paths, key, value).is_err(), "{key} = {value}");

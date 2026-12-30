@@ -3,9 +3,7 @@
 
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
 
-use gtk::glib;
 use halfling_ipc::rules::RulesAction;
 use halfling_ipc::{Response, SettingsPage};
 use halfling_niri::Desktop;
@@ -14,10 +12,6 @@ use super::capture::{answer, refusal};
 use super::{LOCKED, Msg, Shell};
 use crate::panels::Panel;
 use crate::rule_picker::ListMsg;
-
-/// After a pick that found no window, how long niri has to give the note the
-/// pointer, which says the note was what was clicked.
-const SETTLE: Duration = Duration::from_millis(250);
 
 /// A choice that is being made.
 #[derive(Debug)]
@@ -28,11 +22,10 @@ pub struct Pick {
     open: bool,
 }
 
-/// What comes back from niri, and from waiting.
+/// What comes back from niri.
 #[derive(Debug)]
 pub enum RulesMsg {
     Picked(u64, Result<Option<u64>, String>),
-    Settled(u64),
     Windows(u64, Result<Desktop, String>),
 }
 
@@ -58,9 +51,14 @@ impl Shell {
         }
         match action {
             RulesAction::New => {
-                let response = match self.focused().1 {
+                let focused = self.focused().1;
+                // Settings would open behind them.
+                self.close_others(Panel::RulePicker);
+                self.finish_pick(None);
+                let response = match focused {
                     Some(window) => self.open_rule_for(window),
-                    None => refusal("no window has the focus"),
+                    // The key should not seem dead on an empty workspace.
+                    None => self.open_settings(Some(SettingsPage::Rules), &[]),
                 };
                 answer(Some(reply), response);
             }
@@ -106,24 +104,12 @@ impl Shell {
 
     pub(super) fn rules_answered(&mut self, message: RulesMsg) {
         match message {
-            RulesMsg::Picked(number, _) | RulesMsg::Settled(number) if !self.picking(number) => {}
-            RulesMsg::Picked(_, Ok(Some(window))) => self.finish_pick(Some(window)),
-            RulesMsg::Picked(number, Ok(None)) => {
-                let input = self.input.clone();
-                glib::timeout_add_local_once(SETTLE, move || {
-                    let _ = input.send(Msg::Rules(RulesMsg::Settled(number)));
-                });
-            }
+            RulesMsg::Picked(number, _) if !self.picking(number) => {}
+            // `None` is Escape, or a click that was not on a window.
+            RulesMsg::Picked(_, Ok(window)) => self.finish_pick(window),
             RulesMsg::Picked(number, Err(error)) => {
                 log::warn!("niri cannot pick a window, showing the list: {error}");
                 self.list_windows(number);
-            }
-            RulesMsg::Settled(number) => {
-                if self.rule_picker.note_has_pointer() {
-                    self.list_windows(number);
-                } else {
-                    self.finish_pick(None);
-                }
             }
             RulesMsg::Windows(number, desktop) => {
                 if !self.picking(number) {

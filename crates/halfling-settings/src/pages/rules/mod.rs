@@ -154,10 +154,18 @@ impl Page {
         let choose = gtk::Button::with_label("Choose a Window…");
         choose.add_css_class("suggested-action");
         choose.add_css_class("pill");
-        let add = gtk::Button::with_label("Add an Empty Rule");
+        let list = gtk::Button::with_label("From a List…");
+        list.add_css_class("pill");
+        let add = gtk::Button::with_label("Empty Rule");
         add.add_css_class("pill");
+        let others = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        others.set_homogeneous(true);
+        for button in [&list, &add] {
+            button.set_hexpand(true);
+            others.append(button);
+        }
         buttons.append(&choose);
-        buttons.append(&add);
+        buttons.append(&others);
         body.append(&buttons);
 
         let group = |title: &str, description: &str, list: &gtk::ListBox| {
@@ -168,13 +176,17 @@ impl Page {
             body.append(&group);
             group
         };
-        let builtin_list = boxed();
-        let builtin = group("Built In", "halfling writes these itself.", &builtin_list);
         let own = boxed();
         group(
             "Rules",
             "Applied from the top: where two set the same thing, the lower one wins.",
             &own,
+        );
+        let builtin_list = boxed();
+        let builtin = group(
+            "Built In",
+            "halfling writes this itself, before your rules.",
+            &builtin_list,
         );
         let user_list = boxed();
         let user = group(
@@ -221,12 +233,14 @@ impl Page {
                 page.edit(opened, None);
             }
         });
-        let weak = Rc::downgrade(&page);
-        choose.connect_clicked(move |_| {
-            if let Some(page) = weak.upgrade() {
-                page.choose();
-            }
-        });
+        for (button, list) in [(choose, false), (list, true)] {
+            let weak = Rc::downgrade(&page);
+            button.connect_clicked(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.choose(list);
+                }
+            });
+        }
         page
     }
 
@@ -327,7 +341,7 @@ impl Page {
                 }
                 for (at, error) in refused {
                     if let Some(line) = page.rows.borrow().get(at) {
-                        line.set_subtitle(&format!("Left out, niri refuses it: {error}"));
+                        line.set_subtitle(&format!("Left out: {error}"));
                         line.add_css_class("error");
                     }
                 }
@@ -532,15 +546,23 @@ impl Page {
         self.widget.add_toast(toast);
     }
 
-    /// Opens the editor; `replacing` is the rule that is being edited.
-    fn edit(self: &Rc<Self>, opened: Opened, replacing: Option<(usize, WindowRule)>) {
+    /// Whether a rule is being edited, which it then says. Said in the dialog:
+    /// a toast would be behind it.
+    fn editor_is_open(&self) -> bool {
         let open = self
             .editor
             .borrow()
             .as_ref()
             .and_then(std::rc::Weak::upgrade);
-        if open.is_some() {
-            self.toast("Apply or cancel the open rule first");
+        if let Some(editor) = &open {
+            editor.say("Apply or cancel this rule first");
+        }
+        open.is_some()
+    }
+
+    /// Opens the editor; `replacing` is the rule that is being edited.
+    fn edit(self: &Rc<Self>, opened: Opened, replacing: Option<(usize, WindowRule)>) {
+        if self.editor_is_open() {
             return;
         }
         let weak = Rc::downgrade(self);
@@ -556,6 +578,10 @@ impl Page {
             },
             move |(desktop, outputs): (Result<halfling_niri::Desktop, ()>, Vec<String>)| {
                 let Some(page) = weak.upgrade() else { return };
+                // Another may have been asked for while niri was.
+                if page.editor_is_open() {
+                    return;
+                }
                 let names = Names {
                     outputs,
                     workspaces: desktop
@@ -585,12 +611,11 @@ impl Page {
         replacing: Option<(usize, WindowRule)>,
     ) {
         let others = self.rules();
-        let own = replacing.as_ref().map(|(at, _)| *at);
+        // Its own name is not taken, wherever the rule stands by now.
+        let own = replacing.as_ref().map(|(_, old)| old.name.as_str());
         let taken = !rule.name.is_empty()
-            && others
-                .iter()
-                .enumerate()
-                .any(|(at, other)| Some(at) != own && other.name == rule.name);
+            && own != Some(rule.name.as_str())
+            && others.iter().any(|other| other.name == rule.name);
         if taken {
             editor.refuse("Another rule already has this name");
             return;
@@ -631,19 +656,16 @@ impl Page {
 
     /// Gets out of the way while the shell has a window chosen, and then opens
     /// a new rule for it.
-    fn choose(self: &Rc<Self>) {
+    fn choose(self: &Rc<Self>, list: bool) {
         let Some(window) = self.widget.root().and_downcast::<gtk::Window>() else {
             return;
         };
         window.set_visible(false);
         let weak = Rc::downgrade(self);
         shell::background(
-            || {
+            move || {
                 shell::ask(&Request::Rules {
-                    action: RulesAction::Pick {
-                        list: false,
-                        open: false,
-                    },
+                    action: RulesAction::Pick { list, open: false },
                 })
             },
             move |answer| {

@@ -158,9 +158,14 @@ impl Niri {
     }
 
     /// Has niri's crosshair pick a window. `None` for Escape, a click that is
-    /// not on a window, or a later pick. Blocks until then.
+    /// not on a window, a later pick, or nothing within [`PICK_PATIENCE`].
+    /// Blocks until then.
     pub fn pick_window(&self) -> io::Result<Option<u64>> {
-        match self.ask_within(niri_ipc::Request::PickWindow, PICK_PATIENCE)? {
+        let answer = match self.ask_within(niri_ipc::Request::PickWindow, PICK_PATIENCE) {
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => return Ok(None),
+            answer => answer?,
+        };
+        match answer {
             niri_ipc::Response::PickedWindow(window) => Ok(window.map(|window| window.id)),
             other => Err(crate::unexpected(&other)),
         }

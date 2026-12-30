@@ -1,5 +1,5 @@
 //! Choosing a window for a window rule: by pointing, with niri's crosshair and
-//! a note that also leads to the list, or from a list of the open windows.
+//! a note that says so, or from a list of the open windows.
 //! These are only the surfaces; the shell decides what happens.
 
 use std::cell::{Cell, RefCell};
@@ -31,12 +31,10 @@ fn send(shell: &relm4::Sender<Msg>, message: ListMsg) {
     let _ = shell.send(Msg::RuleList(message));
 }
 
-/// Shown while niri's crosshair is up. niri takes every click then, so it
-/// cannot be a button: a click on it is one on no window with the pointer
-/// here, which [`Note::has_pointer`] tells.
+/// Shown while niri's crosshair is up. niri takes every click then, so there
+/// can be no button on it.
 struct Note {
     window: gtk::Window,
-    pointer: gtk::EventControllerMotion,
 }
 
 impl Note {
@@ -54,26 +52,17 @@ impl Note {
         window.set_hide_on_close(true);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.add_css_class("rule-pick-note");
-        for (line, class) in [
-            ("Click a window", "heading"),
-            ("Click here for a list. Esc cancels.", "caption"),
-        ] {
+        for (line, class) in [("Click a window", "heading"), ("Esc cancels", "caption")] {
             let label = gtk::Label::new(Some(line));
             label.add_css_class(class);
             text.append(&label);
         }
         window.set_child(Some(&text));
         window.update_property(&[Property::Label(
-            "Click a window to make a rule for it. Click this note for a list. Escape cancels.",
+            "Click a window to make a rule for it. Escape cancels.",
         )]);
-        let pointer = gtk::EventControllerMotion::new();
-        window.add_controller(pointer.clone());
         window.set_application(Some(&relm4::main_application()));
-        Self { window, pointer }
-    }
-
-    fn has_pointer(&self) -> bool {
-        self.pointer.contains_pointer()
+        Self { window }
     }
 }
 
@@ -326,11 +315,6 @@ impl RulePicker {
     pub fn show_note(&self) {
         self.list.window.set_visible(false);
         self.note.window.present();
-    }
-
-    /// Whether the pointer is on the note.
-    pub fn note_has_pointer(&self) -> bool {
-        self.note.window.is_visible() && self.note.has_pointer()
     }
 
     pub fn show_list(&self, windows: Result<&[OpenWindow], &str>, apps: &[App]) {

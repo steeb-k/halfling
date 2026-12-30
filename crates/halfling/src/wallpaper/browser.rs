@@ -827,6 +827,7 @@ impl View {
         label.set_hexpand(true);
         label.set_xalign(0.0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        label.set_width_chars(28);
         label.set_max_width_chars(28);
         shown.append(&label);
         let remove = icon_button(
@@ -837,19 +838,21 @@ impl View {
         shown.append(&remove);
         row.append(&shown);
 
-        let asked = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let asked = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let question = gtk::Label::new(Some("Remove from the list? Files are kept."));
-        question.set_wrap(true);
-        question.set_max_width_chars(20);
-        question.set_hexpand(true);
         question.set_xalign(0.0);
         question.add_css_class("caption");
         let keep = gtk::Button::with_label("Keep");
         let confirm = gtk::Button::with_label("Remove");
         confirm.add_css_class("destructive-action");
+        let answers = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        answers.set_homogeneous(true);
+        for answer in [&keep, &confirm] {
+            answer.set_hexpand(true);
+            answers.append(answer);
+        }
         asked.append(&question);
-        asked.append(&keep);
-        asked.append(&confirm);
+        asked.append(&answers);
         asked.set_visible(false);
         row.append(&asked);
 

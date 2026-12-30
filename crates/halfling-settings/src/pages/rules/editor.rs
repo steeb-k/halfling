@@ -65,7 +65,21 @@ fn combo(title: &str, labels: &[&str], selected: usize) -> adw::ComboRow {
 }
 
 fn named(widget: &impl IsA<gtk::Accessible>, name: &str) {
+    // A button with a text is named after that unless told otherwise.
+    widget.reset_relation(gtk::AccessibleRelation::LabelledBy);
     widget.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
+/// Has scrolling over a spin button scroll the page, not change the number.
+fn let_scroll_past(spin: &gtk::SpinButton) {
+    let controllers = spin.observe_controllers();
+    let scrolling: Vec<_> = (0..controllers.n_items())
+        .filter_map(|at| controllers.item(at))
+        .filter_map(|c| c.downcast::<gtk::EventControllerScroll>().ok())
+        .collect();
+    for controller in scrolling {
+        spin.remove_controller(&controller);
+    }
 }
 
 /// A number with its own unset state: a Set button, or a spin button and a
@@ -92,6 +106,7 @@ impl NumberRow {
         add.set_valign(gtk::Align::Center);
         named(&add, &format!("Set {title}"));
         let spin = gtk::SpinButton::with_range(min, max, step);
+        let_scroll_past(&spin);
         spin.set_digits(digits);
         spin.set_valign(gtk::Align::Center);
         spin.set_value(value.unwrap_or(start));
@@ -428,15 +443,10 @@ fn corner_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Vec<
     };
     let choice = combo(title, &["Not Set", "All Corners", "Each Corner"], at);
     choice.set_subtitle(note);
-    let titles = [
-        "Radius or Top Left",
-        "Top Right",
-        "Bottom Right",
-        "Bottom Left",
-    ];
+    let titles = ["Top Left", "Top Right", "Bottom Right", "Bottom Left"];
     let numbers: Vec<_> = titles.into_iter().zip(radii).collect();
-    combined(
-        choice,
+    let widgets = combined(
+        choice.clone(),
         &numbers,
         (0.0, 1000.0),
         |at, v| match at {
@@ -450,7 +460,24 @@ fn corner_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Vec<
             _ => 4,
         },
         set,
-    )
+    );
+    // The first number is the radius of them all, or of one corner.
+    if let Some(first) = widgets
+        .get(1)
+        .and_then(|widget| widget.downcast_ref::<adw::ActionRow>())
+    {
+        let first = first.clone();
+        let name = move |choice: &adw::ComboRow| {
+            first.set_title(if choice.selected() == 1 {
+                "Radius"
+            } else {
+                titles[0]
+            });
+        };
+        name(&choice);
+        choice.connect_selected_notify(name);
+    }
+    widgets
 }
 
 fn offset_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Vec<gtk::Widget> {
@@ -603,6 +630,11 @@ impl Editor {
     /// Says why the rule was not written, and stays open.
     pub fn refuse(&self, message: &str) {
         self.busy(false);
+        self.say(message);
+    }
+
+    /// Says something over the rule.
+    pub fn say(&self, message: &str) {
         self.error.set_title(message);
         self.error.set_visible(true);
         self.error.set_revealed(true);
