@@ -312,7 +312,7 @@ impl Group {
                 Some(value) => format!("{value:.2}"),
                 None => "niri's default".into(),
             });
-            part.reset.set_sensitive(value.is_some() && user.is_none());
+            part.reset.set_visible(value.is_some() && user.is_none());
             part.scale.set_sensitive(user.is_none());
         }
         self.syncing.set(false);

@@ -468,7 +468,9 @@ impl Page {
         app: &GestureApp,
     ) -> adw::ActionRow {
         let title = app.title();
-        let line = row(&title, &shorten(&app.describe(), 200));
+        // The row shows a line break as a space.
+        let what = app.describe().replace('\n', "; ");
+        let line = row(&title, &shorten(&what, 200));
         line.set_activatable(true);
         let weak = Rc::downgrade(self);
         let old = app.clone();
