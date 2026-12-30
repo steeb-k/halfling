@@ -6,9 +6,11 @@ mod clipboard;
 mod displays;
 mod launcher;
 mod record;
+mod rules;
 mod wallpaper;
 
 pub use record::RecordMsg;
+pub use rules::RulesMsg;
 pub use wallpaper::WallpaperMsg;
 
 use std::cell::RefCell;
@@ -50,6 +52,7 @@ use crate::notifications::{NotificationCenter, NotificationMsg, Popups};
 use crate::osd::{self, Osd};
 use crate::panels::{self, Panel};
 use crate::quick_settings::{PanelMsg, QuickSettings, StatusClick};
+use crate::rule_picker::{ListMsg, RulePicker};
 use crate::server::Server;
 use crate::session::{self, RealSystem, SessionAction};
 use crate::session_lock::{BEFORE_SLEEP, SessionLock};
@@ -115,6 +118,10 @@ pub enum Msg {
     Record(Box<RecordMsg>),
     /// Something happened around the wallpaper.
     Wallpaper(Box<WallpaperMsg>),
+    /// What came of choosing a window for a rule.
+    Rules(RulesMsg),
+    /// Something was asked for in the list of windows.
+    RuleList(ListMsg),
     /// niri has taken a screenshot.
     Captured(Option<String>),
     /// The clipboard history changed.
@@ -195,6 +202,10 @@ pub struct Shell {
     center_click: StatusClick,
     launcher: Launcher,
     picker: Picker,
+    rule_picker: RulePicker,
+    rule_pick: Option<rules::Pick>,
+    /// How many there have been.
+    rule_picks: u64,
     capture: capture::Capture,
     record: record::Recorder,
     wallpaper: wallpaper::State,
@@ -290,6 +301,9 @@ impl SimpleComponent for Shell {
             center_click: StatusClick::default(),
             launcher: Launcher::new(&input, usage.clone()),
             picker: Picker::new(&input),
+            rule_picker: RulePicker::new(&input),
+            rule_pick: None,
+            rule_picks: 0,
             capture: capture::Capture::new(&input),
             record: record::Recorder::new(&input),
             wallpaper: wallpaper::State::new(&input),
@@ -373,6 +387,8 @@ impl SimpleComponent for Shell {
             Msg::Capture(message) => self.capture_asked(message),
             Msg::Record(message) => self.record_asked(*message),
             Msg::Captured(path) => self.captured(path.as_deref()),
+            Msg::Rules(message) => self.rules_answered(message),
+            Msg::RuleList(message) => self.rule_list_asked(message),
             Msg::Service(update) => {
                 self.panel.update(&update);
                 for (_, bar) in &self.bars {
@@ -441,6 +457,9 @@ impl SimpleComponent for Shell {
             }
             Msg::Ipc(Request::Capture { action }, _, reply) => {
                 self.capture_requested(action, reply);
+            }
+            Msg::Ipc(Request::Rules { action }, _, reply) => {
+                self.rules_requested(action, reply);
             }
             Msg::Ipc(Request::Wallpaper { action }, _, reply)
                 if matches!(
@@ -594,7 +613,8 @@ impl Shell {
                 self.capture.toolbar.hide();
                 self.record_cancel();
                 self.close_wallpapers();
-                self.open_settings(page)
+                self.finish_pick(None);
+                self.open_settings(page, &[])
             }
             Request::Wallpaper { action } => self.wallpaper_request(action),
             // Answered when the change is on screen, in `update`.
@@ -616,13 +636,17 @@ impl Shell {
             Request::Capture { .. } => Response::Error {
                 message: "a capture cannot be answered here".into(),
             },
+            // Answered when a window has been chosen, in `update`.
+            Request::Rules { .. } => Response::Error {
+                message: "a window cannot be chosen here".into(),
+            },
             // The server sends `Msg::Quit` once the answer is written.
             Request::Quit => Response::Ok,
         }
     }
 
     /// Starts or raises the settings application, at `page` if given.
-    fn open_settings(&self, page: Option<SettingsPage>) -> Response {
+    fn open_settings(&self, page: Option<SettingsPage>, more: &[&str]) -> Response {
         // Installed beside the shell; else whatever `PATH` has.
         let program = std::env::current_exe()
             .ok()
@@ -631,6 +655,7 @@ impl Shell {
             .map_or_else(|| SETTINGS.into(), |path| path.display().to_string());
         let mut command = vec![program];
         command.extend(page.map(|page| page.name().to_owned()));
+        command.extend(more.iter().map(|&word| word.to_owned()));
         // Started by niri: a child of halfling's would be stopped with it.
         if self.niri.spawn(command) {
             Response::Ok
@@ -647,6 +672,7 @@ impl Shell {
         self.center.hide();
         self.launcher.hide();
         self.picker.hide();
+        self.finish_pick(None);
         self.capture.toolbar.hide();
         self.close_wallpapers();
         // Before the lock is up: nothing of it, or behind it, is recorded.
@@ -674,6 +700,7 @@ impl Shell {
                 self.center.hide();
                 self.launcher.hide();
                 self.picker.hide();
+                self.finish_pick(None);
                 self.capture_stop();
                 self.record_stop(Reason::Locked);
                 self.close_wallpapers();
@@ -797,7 +824,7 @@ impl Shell {
             PanelMsg::Settings => {
                 self.panel.hide();
                 if let Response::Error { message } | Response::Unavailable { message } =
-                    self.open_settings(None)
+                    self.open_settings(None, &[])
                 {
                     log::warn!("{message}");
                 }
@@ -854,6 +881,7 @@ impl Shell {
                 Panel::Launcher => self.launcher.hide(),
                 Panel::Clipboard => self.picker.hide(),
                 Panel::Wallpapers => self.close_wallpapers(),
+                Panel::RulePicker => self.finish_pick(None),
                 Panel::Capture => {
                     self.capture.toolbar.hide();
                     if self.record.selecting() {
@@ -870,6 +898,7 @@ impl Shell {
             (self.center.visible(), Panel::Notifications),
             (self.launcher.visible(), Panel::Launcher),
             (self.picker.visible(), Panel::Clipboard),
+            (self.rule_picker.visible(), Panel::RulePicker),
             (self.wallpaper.browser.visible(), Panel::Wallpapers),
             (
                 self.capture.toolbar.visible() || self.record.selecting(),
@@ -1185,9 +1214,24 @@ impl Shell {
             Outcome::Kept { errors } => {
                 log::error!("niri's files are unchanged while a config file is rejected: {errors}");
             }
+            Outcome::RulesRejected {
+                rejected,
+                user_error,
+                ..
+            } => {
+                for rule in rejected {
+                    log::error!("window rule \"{}\" is left out: {}", rule.name, rule.error);
+                }
+                if let Some(error) = user_error {
+                    log::error!("user.kdl has an error, so niri's config leaves it out: {error}");
+                }
+            }
         }
         self.niri_applied = match &outcome {
-            Outcome::Installed { .. } | Outcome::UserError { .. } | Outcome::Disabled => current,
+            Outcome::Installed { .. }
+            | Outcome::UserError { .. }
+            | Outcome::RulesRejected { .. }
+            | Outcome::Disabled => current,
             _ => None,
         };
         self.niri_outcome = Some(outcome);
@@ -1204,6 +1248,9 @@ impl Shell {
                 Some(Outcome::Failed { error, .. }) => {
                     Some(format!("cannot write niri's config: {error}"))
                 }
+                Some(Outcome::RulesRejected { rejected, .. }) => rejected
+                    .first()
+                    .map(|rule| format!("window rule \"{}\": {}", rule.name, rule.error)),
                 _ => None,
             };
             for (reply, response) in self.niri_waiting.drain(..) {

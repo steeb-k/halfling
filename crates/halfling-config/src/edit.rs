@@ -16,9 +16,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::wallpaper::string_array;
 use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, InlineTable, Item, Key, Table, TableLike, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Key, Table, TableLike, Value};
 
+use crate::rules::WindowRule;
 use crate::{Loaded, Paths, load_layers};
 
 /// Why nothing was written.
@@ -278,6 +280,17 @@ fn remove(document: &mut DocumentMut, path: &[Key]) {
     }
 }
 
+/// Takes a folder out of `wallpaper.directories`. Only the list changes:
+/// nothing on disk is touched.
+pub fn remove_wallpaper_folder(paths: &Paths, entry: &str) -> Result<Change, EditError> {
+    let listed = crate::load(paths).config.wallpaper.directories;
+    if !listed.iter().any(|known| known == entry) {
+        return Ok(Change::Unchanged);
+    }
+    let kept: Vec<String> = listed.into_iter().filter(|known| known != entry).collect();
+    set(paths, "wallpaper.directories", &string_array(&kept))
+}
+
 /// Sets `key` (a dotted TOML key, such as `appearance.color_scheme` or
 /// `niri.binds."Mod+Y".action`) in the user file, creating the file if need be.
 ///
@@ -522,6 +535,229 @@ fn remove_inline(table: &mut dyn TableLike, path: &[Key]) -> bool {
         .is_some_and(|child| remove_inline(child, rest))
 }
 
+/// A change to `[[niri.window_rules]]`. A rule is named by where it was and
+/// what it said, so that a file edited meanwhile is not changed by mistake.
+#[derive(Debug, Clone)]
+// Made one at a time, by a person.
+#[allow(clippy::large_enum_variant)]
+pub enum RuleChange {
+    /// At the end, where it wins over the others.
+    Add(WindowRule),
+    Insert {
+        at: usize,
+        rule: WindowRule,
+    },
+    Replace {
+        at: usize,
+        old: WindowRule,
+        new: WindowRule,
+    },
+    Remove {
+        at: usize,
+        old: WindowRule,
+    },
+    /// To the position `to`, counted in the list without the rule.
+    Move {
+        at: usize,
+        old: WindowRule,
+        to: usize,
+    },
+}
+
+fn locate(rules: &[WindowRule], at: usize, old: &WindowRule) -> Result<usize, EditError> {
+    if rules.get(at) == Some(old) {
+        return Ok(at);
+    }
+    rules.iter().position(|rule| rule == old).ok_or_else(|| {
+        EditError::Invalid(format!(
+            "the rule \"{}\" was changed in the file meanwhile",
+            old.title()
+        ))
+    })
+}
+
+impl RuleChange {
+    fn apply(&self, rules: &mut Vec<WindowRule>) -> Result<(), EditError> {
+        match self {
+            Self::Add(rule) => rules.push(rule.clone()),
+            Self::Insert { at, rule } => rules.insert((*at).min(rules.len()), rule.clone()),
+            Self::Replace { at, old, new } => {
+                let at = locate(rules, *at, old)?;
+                rules[at] = new.clone();
+            }
+            Self::Remove { at, old } => {
+                let at = locate(rules, *at, old)?;
+                rules.remove(at);
+            }
+            Self::Move { at, old, to } => {
+                let at = locate(rules, *at, old)?;
+                let rule = rules.remove(at);
+                rules.insert((*to).min(rules.len()), rule);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Changes the list of window rules. The list changed is the one the files hold
+/// now; if it comes from the system file, the user file gets a whole copy, as
+/// a list replaces a list. Rules that stay as they were keep their comments.
+pub fn change_window_rules(paths: &Paths, change: &RuleChange) -> Result<Change, EditError> {
+    let file = paths.user.as_deref().ok_or(EditError::NoUserFile)?;
+    let before = read_existing(file)?;
+    let old = before.clone().unwrap_or_default();
+    let mut document = parse(file, &old)?;
+    let checked = check(paths, file, &old);
+    // Its rules would be missing from the list, and so be lost.
+    if let Some(error) = checked.errors.iter().find(|error| error.file == file) {
+        return Err(EditError::Invalid(format!(
+            "{error}; this has to be fixed first"
+        )));
+    }
+    let mut rules = checked.config.niri.window_rules.clone();
+    change.apply(&mut rules)?;
+
+    let system_has = !check(paths, file, "").config.niri.window_rules.is_empty();
+    write_rules(&mut document, &rules, system_has);
+    let after = document.to_string();
+    accept(paths, file, &after, &checked).map_err(EditError::Invalid)?;
+    if check(paths, file, &after).config.niri.window_rules != rules {
+        return Err(EditError::Invalid(
+            "the rules could not be written without changing them".into(),
+        ));
+    }
+    if read_existing(file)? != before {
+        return Err(EditError::Invalid(format!(
+            "{} was changed by something else just now",
+            file.display()
+        )));
+    }
+    write(file, &old, &after)
+}
+
+fn rule_value(value: &toml::Value) -> Value {
+    match value {
+        toml::Value::String(text) => Value::from(text.as_str()),
+        toml::Value::Integer(number) => Value::from(*number),
+        toml::Value::Float(number) => Value::from(*number),
+        toml::Value::Boolean(on) => Value::from(*on),
+        toml::Value::Datetime(time) => Value::from(time.to_string()),
+        toml::Value::Array(list) => Value::Array(list.iter().map(rule_value).collect()),
+        toml::Value::Table(table) => Value::InlineTable(
+            table
+                .iter()
+                .map(|(key, value)| (key.as_str(), rule_value(value)))
+                .collect(),
+        ),
+    }
+}
+
+/// The name and switch first, then what it matches, then what it does.
+fn rule_table(rule: &WindowRule) -> Table {
+    let mut values = rule.to_table();
+    let mut table = Table::new();
+    for key in ["name", "enabled", "match", "exclude"] {
+        if let Some(value) = values.remove(key) {
+            table.insert(key, Item::Value(rule_value(&value)));
+        }
+    }
+    for (key, value) in &values {
+        table.insert(key, Item::Value(rule_value(value)));
+    }
+    table
+}
+
+/// The rule a table of the user file says, its sub-tables included.
+fn read_table(table: &Table) -> Option<WindowRule> {
+    let mut document = DocumentMut::new();
+    for (key, item) in table {
+        document.insert(key, item.clone());
+    }
+    WindowRule::from_table(document.to_string().parse().ok()?).ok()
+}
+
+/// Puts a table and those inside it together. A `[niri.window_rules.border]`
+/// left where it was would become part of another rule.
+fn place(table: &mut Table, position: Option<isize>) {
+    table.set_position(position);
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(child) => place(child, position),
+            Item::ArrayOfTables(children) => {
+                for child in children.iter_mut() {
+                    place(child, position);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn write_rules(document: &mut DocumentMut, rules: &[WindowRule], system_has: bool) {
+    let mut old: Vec<(Option<WindowRule>, Table)> = document
+        .get("niri")
+        .and_then(|niri| niri.get("window_rules"))
+        .and_then(Item::as_array_of_tables)
+        .map(|tables| {
+            tables
+                .iter()
+                .map(|table| (read_table(table), table.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut tables = ArrayOfTables::new();
+    for rule in rules {
+        let same = old
+            .iter()
+            .position(|(known, _)| known.as_ref() == Some(rule));
+        let table = if let Some(at) = same {
+            old.remove(at).1
+        } else {
+            let mut table = rule_table(rule);
+            // A comment above the rule of this name stays with it.
+            if let Some((_, previous)) = old.iter().find(|(known, _)| {
+                known
+                    .as_ref()
+                    .is_some_and(|known| !rule.name.is_empty() && known.name == rule.name)
+            }) {
+                *table.decor_mut() = previous.decor().clone();
+            }
+            table
+        };
+        tables.push(table);
+    }
+    // Where each stood says nothing about where it stands now.
+    let start = tables.iter().filter_map(Table::position).min();
+    for table in tables.iter_mut() {
+        place(table, start);
+    }
+
+    if tables.is_empty() && !system_has {
+        remove(document, &[Key::new("niri"), Key::new("window_rules")]);
+        return;
+    }
+    let niri = document.entry("niri").or_insert_with(|| {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        Item::Table(table)
+    });
+    match niri {
+        Item::Table(niri) if !tables.is_empty() => {
+            niri.insert("window_rules", Item::ArrayOfTables(tables));
+        }
+        // `niri = { … }`, or an empty list that has to be said.
+        niri => {
+            if let Some(niri) = niri.as_table_like_mut() {
+                let list = tables
+                    .into_iter()
+                    .map(|table| Value::InlineTable(table.into_inline_table()));
+                niri.insert("window_rules", Item::Value(Value::Array(list.collect())));
+            }
+        }
+    }
+}
+
 /// The file that writing to `path` should replace: where its symlinks lead, so
 /// that a linked config (kept with other dotfiles, say) stays a link.
 fn resolve(path: &Path) -> PathBuf {
@@ -643,6 +879,140 @@ position = \"left\"
 [appearance]
 font = \"IBM Plex Sans\"
 ";
+
+    fn named(name: &str) -> WindowRule {
+        WindowRule {
+            name: name.into(),
+            matches: vec![crate::rules::Match {
+                app_id: Some(crate::rules::TextMatch::new(
+                    crate::rules::TextKind::Is,
+                    name,
+                )),
+                ..Default::default()
+            }],
+            opacity: Some(0.9),
+            ..WindowRule::default()
+        }
+    }
+
+    fn rules(scratch: &Scratch) -> Vec<WindowRule> {
+        scratch.loaded().config.niri.window_rules
+    }
+
+    fn names(scratch: &Scratch) -> Vec<String> {
+        rules(scratch).into_iter().map(|rule| rule.name).collect()
+    }
+
+    fn change(scratch: &Scratch, change: RuleChange) {
+        change_window_rules(&scratch.paths, &change).unwrap();
+    }
+
+    #[test]
+    fn window_rules_are_added_moved_replaced_and_removed() {
+        let scratch = Scratch::new("rules");
+        scratch.write(COMMENTED);
+        for name in ["a", "b", "c"] {
+            change(&scratch, RuleChange::Add(named(name)));
+        }
+        assert!(scratch.text().starts_with(COMMENTED), "{}", scratch.text());
+        assert_eq!(rules(&scratch), ["a", "b", "c"].map(named));
+        let moved = RuleChange::Move {
+            at: 2,
+            old: named("c"),
+            to: 0,
+        };
+        change(&scratch, moved);
+        assert_eq!(names(&scratch), ["c", "a", "b"]);
+        let mut new = named("a");
+        new.opacity = None;
+        new.open_floating = Some(true);
+        let replaced = RuleChange::Replace {
+            at: 1,
+            old: named("a"),
+            new: new.clone(),
+        };
+        change(&scratch, replaced);
+        assert_eq!(rules(&scratch)[1], new);
+        change(
+            &scratch,
+            RuleChange::Remove {
+                at: 0,
+                old: named("c"),
+            },
+        );
+        change(
+            &scratch,
+            RuleChange::Insert {
+                at: 0,
+                rule: named("c"),
+            },
+        );
+        assert_eq!(names(&scratch), ["c", "a", "b"]);
+        for at in [2, 1, 0] {
+            let old = rules(&scratch)[at].clone();
+            change(&scratch, RuleChange::Remove { at, old });
+        }
+        assert_eq!(scratch.text(), COMMENTED);
+    }
+
+    #[test]
+    fn hand_edits_and_comments_survive_a_rule_change() {
+        let scratch = Scratch::new("rules-comments");
+        scratch.write(concat!(
+            "# top\n[[niri.window_rules]]\n# about a\nname = \"a\"  # mine\nopacity = 0.5\n\n",
+            "[bar]\nsize = 40\n\n# about b\n[[niri.window_rules]]\nname = \"b\"\n",
+            "[niri.window_rules.focus_ring]\nwidth = 2\n",
+        ));
+        let stale = rules(&scratch)[0].clone();
+        // Edited by hand after the page read it.
+        scratch.write(&scratch.text().replace("0.5", "0.6"));
+        let removal = RuleChange::Remove { at: 0, old: stale };
+        let refused = change_window_rules(&scratch.paths, &removal).unwrap_err();
+        assert!(refused.to_string().contains("meanwhile"), "{refused}");
+        change(&scratch, RuleChange::Add(named("c")));
+        let text = scratch.text();
+        for kept in ["# top", "# about a", "# mine", "# about b", "size = 40"] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+        assert_eq!(names(&scratch), ["a", "b", "c"]);
+        let all = rules(&scratch);
+        assert_eq!(all[0].opacity, Some(0.6));
+        assert_eq!(all[1].focus_ring.as_ref().unwrap().width, Some(2.0));
+    }
+
+    #[test]
+    fn a_file_with_a_bad_value_is_not_rewritten() {
+        let scratch = Scratch::new("rules-bad");
+        let text = "[[niri.window_rules]]\nname = \"a\"\n[bar]\nsize = 2\n";
+        scratch.write(text);
+        assert!(change_window_rules(&scratch.paths, &RuleChange::Add(named("b"))).is_err());
+        assert_eq!(scratch.text(), text);
+    }
+
+    #[test]
+    fn the_system_files_rules_can_be_removed() {
+        let scratch = Scratch::new("rules-system");
+        fs::write(
+            &scratch.paths.system,
+            "[[niri.window_rules]]\nname = \"sys\"\n",
+        )
+        .unwrap();
+        let old = rules(&scratch)[0].clone();
+        change(&scratch, RuleChange::Remove { at: 0, old });
+        assert!(rules(&scratch).is_empty(), "{}", scratch.text());
+        change(&scratch, RuleChange::Add(named("a")));
+        assert_eq!(names(&scratch), ["a"]);
+    }
+
+    #[test]
+    fn hostile_rules_round_trip_through_the_file() {
+        let scratch = Scratch::new("rules-hostile");
+        let mut rule = named("a \"q\" \\ \n\r\t\u{1}\u{2028} é 🐟 '' \"\"\" [x]");
+        rule.excludes = rule.matches.clone();
+        rule.open_on_workspace = Some(rule.name.clone());
+        change(&scratch, RuleChange::Add(rule.clone()));
+        assert_eq!(rules(&scratch), [rule]);
+    }
 
     #[test]
     fn a_new_key_leaves_everything_else_alone() {
@@ -1031,5 +1401,33 @@ font = \"IBM Plex Sans\"
         );
         let beside: Vec<_> = fs::read_dir(real.parent().unwrap()).unwrap().collect();
         assert_eq!(beside.len(), 1, "no temporary file is left");
+    }
+
+    #[test]
+    fn a_wallpaper_folder_leaves_the_list_and_nothing_else() {
+        let scratch = Scratch::new("folders");
+        let paths = &scratch.paths;
+        let folder = scratch.dir.join("walls");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.png"), "x").unwrap();
+        let folder = folder.to_str().unwrap();
+        let user = paths.user.as_deref().unwrap();
+        fs::create_dir_all(user.parent().unwrap()).unwrap();
+        fs::write(
+            user,
+            format!("# mine\n[wallpaper]\ndirectories = [\"default\", \"{folder}\"]\n"),
+        )
+        .unwrap();
+        let listed = || crate::load(paths).config.wallpaper.directories;
+
+        let gone = remove_wallpaper_folder(paths, "/not/listed").unwrap();
+        assert!(matches!(gone, Change::Unchanged));
+        remove_wallpaper_folder(paths, folder).unwrap();
+        assert_eq!(listed(), ["default"]);
+        // The standard folders can go too, and leave an empty list.
+        remove_wallpaper_folder(paths, "default").unwrap();
+        assert!(listed().is_empty());
+        assert!(fs::read_to_string(user).unwrap().starts_with("# mine\n"));
+        assert!(std::path::Path::new(folder).join("a.png").is_file());
     }
 }

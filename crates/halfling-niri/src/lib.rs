@@ -5,10 +5,12 @@
 mod displays;
 mod install;
 mod render;
+pub mod rules;
 mod socket;
 mod state;
 mod status;
 mod watch;
+mod windows;
 
 use std::io;
 use std::path::PathBuf;
@@ -26,6 +28,7 @@ pub use socket::PATIENCE;
 pub use state::{OutputState, Snapshot, Workspace};
 pub use status::{Record, last_record, record};
 pub use watch::Seen;
+pub use windows::{Desktop, OpenWindow, PICK_PATIENCE, Place};
 
 /// Generates into niri's own config directory, as the shell and `halflingctl`
 /// do, and records the result for `halflingctl niri status`.
@@ -208,11 +211,19 @@ impl Niri {
 
     /// One request and its answer, given up on after [`PATIENCE`].
     fn ask(&self, request: niri_ipc::Request) -> io::Result<niri_ipc::Response> {
+        self.ask_within(request, PATIENCE)
+    }
+
+    fn ask_within(
+        &self,
+        request: niri_ipc::Request,
+        patience: std::time::Duration,
+    ) -> io::Result<niri_ipc::Response> {
         let socket = self
             .socket
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "NIRI_SOCKET is not set"))?;
-        socket::send(socket, &request, PATIENCE)?.map_err(io::Error::other)
+        socket::send(socket, &request, patience)?.map_err(io::Error::other)
     }
 
     /// Focuses the workspace with this [`Workspace::id`]. Does not block.

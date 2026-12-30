@@ -261,7 +261,7 @@ fn collect_outputs(file: &Path, depth: u32, names: &mut Vec<String>) {
 
 /// As niri resolves it: `~` is the home directory, and a relative path is
 /// beside the including file.
-fn included(from: &Path, path: &str) -> PathBuf {
+pub(crate) fn included(from: &Path, path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/")
         && let Some(home) = std::env::var_os("HOME")
     {

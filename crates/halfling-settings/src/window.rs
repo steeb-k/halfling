@@ -14,7 +14,8 @@ use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::bind::Group;
 use crate::pages::{
-    about, appearance, bar, capture, clipboard, displays, idle, launcher, notifications, wallpaper,
+    about, appearance, bar, capture, clipboard, displays, idle, launcher, notifications, rules,
+    wallpaper,
 };
 use crate::store::Store;
 use crate::{APP_ID, shell};
@@ -28,6 +29,8 @@ const NARROW: f64 = 550.0;
 pub enum Msg {
     /// Bring the window up, at this page if one is named.
     Show(Option<SettingsPage>),
+    /// A new window rule for the open window with this id.
+    NewRule(u64),
     /// Once a second.
     Tick,
     /// Whether the shell answers, and its version.
@@ -54,6 +57,7 @@ fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Launcher => ("Launcher", "view-app-grid-symbolic"),
         SettingsPage::Clipboard => ("Clipboard", "edit-paste-symbolic"),
         SettingsPage::Capture => ("Screen Capture", "camera-photo-symbolic"),
+        SettingsPage::Rules => ("Window Rules", "focus-windows-symbolic"),
         SettingsPage::Idle => ("Idle and Lock", "system-lock-screen-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
     }
@@ -74,6 +78,7 @@ pub struct Window {
     factors: idle::Factors,
     capture: capture::Page,
     wallpaper: wallpaper::Page,
+    rules: Rc<rules::Page>,
     page: SettingsPage,
     font: gtk::CssProvider,
     /// The window has been up: showing it again must ask niri to focus it.
@@ -125,6 +130,7 @@ impl SimpleComponent for Window {
         groups.extend(clipboard_groups);
         let capture = capture::build(&store, written.clone());
         groups.extend(capture.groups());
+        let rules = rules::Page::new(&store, written.clone());
         let (idle, idle_groups, factors) = idle::build(&store, written);
         groups.extend(idle_groups);
         let displays = displays::Displays::new(&store);
@@ -147,6 +153,7 @@ impl SimpleComponent for Window {
                 SettingsPage::Launcher => launcher.clone().upcast(),
                 SettingsPage::Clipboard => clipboard.clone().upcast(),
                 SettingsPage::Capture => capture.widget.clone().upcast(),
+                SettingsPage::Rules => rules.widget.clone().upcast(),
                 SettingsPage::Idle => idle.clone().upcast(),
                 SettingsPage::About => about.widget.clone().upcast(),
             };
@@ -257,6 +264,7 @@ impl SimpleComponent for Window {
             factors,
             capture,
             wallpaper,
+            rules,
             page: SettingsPage::default(),
             font,
             shown: Cell::default(),
@@ -281,6 +289,7 @@ impl SimpleComponent for Window {
                 }
                 self.show_page();
             }
+            Msg::NewRule(window) => self.rules.new_for_window(window),
             Msg::Selected(page) => {
                 if page != self.page {
                     self.select(page);
@@ -339,6 +348,8 @@ impl Window {
             SettingsPage::Idle => self.factors.refresh(),
             SettingsPage::Capture => self.capture.refresh(),
             SettingsPage::Wallpaper => self.wallpaper.refresh(),
+            // Follows `user.kdl` too, and the editor the open windows.
+            SettingsPage::Rules => self.rules.refresh(),
             SettingsPage::Appearance
             | SettingsPage::Bar
             | SettingsPage::Notifications
@@ -401,7 +412,7 @@ fn check_shell(sender: &ComponentSender<Window>) {
 
 /// A window asked for again may be on another workspace, and presenting it
 /// does not move niri's focus there.
-fn focus() {
+pub fn focus() {
     thread::spawn(|| {
         // Without niri there is nothing more to do.
         let _ = Niri::from_env().focus_app(APP_ID);

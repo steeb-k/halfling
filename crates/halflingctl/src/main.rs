@@ -3,6 +3,7 @@
 
 mod displays;
 mod niri;
+mod rules;
 
 use std::io::IsTerminal as _;
 use std::path::PathBuf;
@@ -93,6 +94,9 @@ enum Command {
         #[command(subcommand)]
         mode: Option<CaptureCommand>,
     },
+    /// Window rules: list and edit them, or choose a window for one.
+    #[command(subcommand)]
+    Rules(rules::RulesCommand),
     /// Lock the screen, with `session.lock_command`.
     Lock,
     /// Keep the machine from locking, blanking or suspending when idle.
@@ -494,6 +498,7 @@ enum SettingsName {
     Launcher,
     Clipboard,
     Capture,
+    Rules,
     Idle,
     About,
 }
@@ -509,6 +514,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Launcher => Self::Launcher,
             SettingsName::Clipboard => Self::Clipboard,
             SettingsName::Capture => Self::Capture,
+            SettingsName::Rules => Self::Rules,
             SettingsName::Idle => Self::Idle,
             SettingsName::About => Self::About,
         }
@@ -549,6 +555,7 @@ fn main() -> ExitCode {
         Command::Niri(command) => return niri::run(command),
         Command::Settings { page } => return settings(page.map(Into::into)),
         Command::Displays => return displays::run(cli.json),
+        Command::Rules(command) => return rules::run(command, cli.json),
         Command::Ping => Request::Ping,
         Command::Version => Request::Version,
         Command::Reload => Request::Reload,
@@ -760,6 +767,13 @@ fn send(request: &Request, json: bool) -> ExitCode {
             Response::Recording(recording) => println!("{}", recording_line(&recording)),
             Response::Wallpaper(status) => print!("{}", wallpaper_lines(&status)),
             Response::WallpaperSet { path } => println!("{path}"),
+            Response::Picked { window } => match window {
+                Some(window) => println!("window {window}"),
+                None => {
+                    eprintln!("no window was chosen");
+                    return ExitCode::FAILURE;
+                }
+            },
             // Nothing to say when no file was kept.
             Response::Captured { path } => {
                 if let Some(path) = path {

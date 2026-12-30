@@ -5,7 +5,7 @@
 //! The surface covers the output so that a click outside the card, which closes
 //! it, can be seen: with the keyboard held exclusively there is no other sign.
 
-mod icons;
+pub mod icons;
 pub mod keys;
 pub mod rows;
 

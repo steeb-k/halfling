@@ -150,7 +150,11 @@ impl Shell {
         }
         let problem = match &self.niri_outcome {
             // With a broken user.kdl, halfling's own settings still apply.
-            Some(Outcome::Installed { .. } | Outcome::UserError { .. }) => None,
+            Some(
+                Outcome::Installed { .. }
+                | Outcome::UserError { .. }
+                | Outcome::RulesRejected { .. },
+            ) => None,
             Some(Outcome::Failed { error, .. }) => {
                 Some(format!("niri rejected the config: {error}"))
             }

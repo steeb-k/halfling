@@ -11,3 +11,4 @@ halfling-ipc.workspace = true
 halfling-niri.workspace = true
 clap.workspace = true
 serde_json.workspace = true
+toml.workspace = true

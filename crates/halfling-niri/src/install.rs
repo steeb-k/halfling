@@ -20,6 +20,7 @@ use halfling_config::niri::Niri;
 use serde::{Deserialize, Serialize};
 
 use crate::render::{self, ENTRY, Files, MARKER, USER, USER_TEMPLATE};
+use crate::rules::{self, RejectedRule};
 
 /// What niri thinks of a config file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +189,13 @@ pub enum Outcome {
     Disabled,
     /// A halfling config file was rejected, so the existing niri files stay.
     Kept { errors: String },
+    /// Installed without some window rules, because niri rejects them; with
+    /// `user_error`, without `user.kdl` too.
+    RulesRejected {
+        changed: Vec<String>,
+        rejected: Vec<RejectedRule>,
+        user_error: Option<String>,
+    },
 }
 
 impl Outcome {
@@ -264,6 +272,10 @@ pub fn generate(
         Ok(done) => return done,
         Err(error) => error,
     };
+    // A window rule niri will not take costs that rule, not the rest.
+    if let Some(done) = without_rejected_rules(&generator, niri, screenshot_path, backdrop) {
+        return done;
+    }
     // niri writes a config of its own when it starts without one, which would
     // then be foreign. Never leave a first session in that state.
     let fallback = owner == Entry::Missing
@@ -279,6 +291,43 @@ pub fn generate(
     report(Outcome::Failed {
         error: failed,
         fallback,
+    })
+}
+
+fn without_rejected_rules(
+    generator: &Generator,
+    niri: &Niri,
+    screenshot_path: Option<&str>,
+    backdrop: bool,
+) -> Option<Report> {
+    let bad = rules::rejected(&niri.window_rules, generator.validate);
+    if bad.is_empty() {
+        return None;
+    }
+    let mut rest = niri.clone();
+    let rejected = bad
+        .into_iter()
+        .map(|(at, error)| {
+            rest.window_rules[at].enabled = false;
+            RejectedRule {
+                name: niri.window_rules[at].title(),
+                error,
+            }
+        })
+        .collect();
+    let report = generator.run(&rest, screenshot_path, backdrop).ok()?;
+    let (changed, user_error) = match report.outcome {
+        Outcome::Installed { changed, .. } => (changed, None),
+        Outcome::UserError { changed, error } => (changed, Some(error)),
+        _ => return None,
+    };
+    Some(Report {
+        outcome: Outcome::RulesRejected {
+            changed,
+            rejected,
+            user_error,
+        },
+        backup: report.backup,
     })
 }
 

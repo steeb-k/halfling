@@ -14,15 +14,17 @@ pub enum Panel {
     Clipboard,
     Capture,
     Wallpapers,
+    RulePicker,
 }
 
-const ALL: [Panel; 6] = [
+const ALL: [Panel; 7] = [
     Panel::QuickSettings,
     Panel::Notifications,
     Panel::Launcher,
     Panel::Clipboard,
     Panel::Capture,
     Panel::Wallpapers,
+    Panel::RulePicker,
 ];
 
 /// What gives way when `opening` opens.
@@ -49,12 +51,16 @@ pub fn popup_position(
     match open {
         None => configured,
         Some(Panel::QuickSettings | Panel::Notifications) => side(!corner(bar).right),
-        Some(Panel::Launcher | Panel::Clipboard | Panel::Capture | Panel::Wallpapers) => {
-            match configured {
-                P::TopCenter | P::BottomCenter => side(true),
-                at_a_side => at_a_side,
-            }
-        }
+        Some(
+            Panel::Launcher
+            | Panel::Clipboard
+            | Panel::Capture
+            | Panel::Wallpapers
+            | Panel::RulePicker,
+        ) => match configured {
+            P::TopCenter | P::BottomCenter => side(true),
+            at_a_side => at_a_side,
+        },
     }
 }
 
@@ -66,7 +72,7 @@ mod tests {
     fn one_panel_at_a_time() {
         for opening in ALL {
             let closed: Vec<_> = others(opening).collect();
-            assert_eq!(closed.len(), 5);
+            assert_eq!(closed.len(), 6);
             assert!(!closed.contains(&opening));
         }
     }

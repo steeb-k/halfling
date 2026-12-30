@@ -20,18 +20,37 @@ pub const APP_ID: &str = "dev.halfling.Settings";
 
 static BROKER: MessageBroker<window::Msg> = MessageBroker::new();
 
-/// The page a command line asks for: none, or one by name.
-fn requested(arguments: &[std::ffi::OsString]) -> Result<Option<SettingsPage>, String> {
+/// What a command line asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Asked {
+    /// None, or one by name.
+    page: Option<SettingsPage>,
+    /// With `rules --window <id>`: a new rule for that window.
+    window: Option<u64>,
+}
+
+fn requested(arguments: &[std::ffi::OsString]) -> Result<Asked, String> {
     let usage = || {
         let names: Vec<_> = SettingsPage::ALL.map(SettingsPage::name).into();
         format!("usage: halfling-settings [{}]", names.join("|"))
     };
     match arguments.get(1..).unwrap_or_default() {
-        [] => Ok(None),
+        [] => Ok(Asked::default()),
         [name] => name
             .to_str()
             .and_then(SettingsPage::from_name)
-            .map(Some)
+            .map(|page| Asked {
+                page: Some(page),
+                window: None,
+            })
+            .ok_or_else(usage),
+        [name, flag, id] if name == "rules" && flag == "--window" => id
+            .to_str()
+            .and_then(|id| id.parse().ok())
+            .map(|id| Asked {
+                page: Some(SettingsPage::Rules),
+                window: Some(id),
+            })
             .ok_or_else(usage),
         _ => Err(usage()),
     }
@@ -52,9 +71,12 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_command_line(
         |app, command_line| match requested(&command_line.arguments()) {
-            Ok(page) => {
+            Ok(asked) => {
                 app.activate();
-                BROKER.send(window::Msg::Show(page));
+                BROKER.send(window::Msg::Show(asked.page));
+                if let Some(window) = asked.window {
+                    BROKER.send(window::Msg::NewRule(window));
+                }
                 glib::ExitCode::SUCCESS
             }
             Err(usage) => {
@@ -86,13 +108,20 @@ mod tests {
     #[test]
     fn command_lines_name_a_page() {
         let arguments = |words: &[&str]| words.iter().map(Into::into).collect::<Vec<_>>();
-        assert_eq!(requested(&arguments(&["x"])), Ok(None));
-        assert_eq!(requested(&[]), Ok(None));
+        let asked = |page, window| Ok(Asked { page, window });
+        assert_eq!(requested(&arguments(&["x"])), asked(None, None));
+        assert_eq!(requested(&[]), asked(None, None));
         assert_eq!(
             requested(&arguments(&["x", "bar"])),
-            Ok(Some(SettingsPage::Bar))
+            asked(Some(SettingsPage::Bar), None)
+        );
+        assert_eq!(
+            requested(&arguments(&["x", "rules", "--window", "7"])),
+            asked(Some(SettingsPage::Rules), Some(7))
         );
         assert!(requested(&arguments(&["x", "nope"])).is_err());
         assert!(requested(&arguments(&["x", "bar", "about"])).is_err());
+        assert!(requested(&arguments(&["x", "bar", "--window", "7"])).is_err());
+        assert!(requested(&arguments(&["x", "rules", "--window", "x"])).is_err());
     }
 }

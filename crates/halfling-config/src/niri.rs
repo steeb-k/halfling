@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::rules::WindowRule;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Niri {
@@ -26,6 +28,8 @@ pub struct Niri {
     /// By key combination, such as `Mod+T`.
     #[serde(deserialize_with = "binds")]
     pub binds: BTreeMap<String, Bind>,
+    /// In order: a later rule wins over an earlier one.
+    pub window_rules: Vec<WindowRule>,
 }
 
 impl Default for Niri {
@@ -39,6 +43,7 @@ impl Default for Niri {
             misc: Misc::default(),
             outputs: BTreeMap::new(),
             binds: default_binds(),
+            window_rules: Vec::new(),
         }
     }
 }
@@ -724,6 +729,16 @@ fn default_binds() -> BTreeMap<String, Bind> {
     add(
         "Mod+Shift+W",
         "spawn",
+        &spawn("halflingctl rules new"),
+        |bind| {
+            bind.title = Some("New Window Rule".into());
+            bind.repeat = false;
+        },
+    );
+
+    add(
+        "Mod+Ctrl+W",
+        "spawn",
         &spawn("halflingctl wallpaper browse"),
         |bind| {
             bind.title = Some("Wallpapers".into());
@@ -857,4 +872,25 @@ fn default_binds() -> BTreeMap<String, Bind> {
     );
 
     binds
+}
+
+#[cfg(test)]
+mod window_rule_binds {
+    use super::*;
+
+    #[test]
+    fn w_opens_the_rule_creator_and_the_wallpapers() {
+        let binds = Niri::default().binds;
+        let runs = |key: &str| format!("{:?}", binds[key]);
+        assert!(
+            runs("Mod+Shift+W").contains(r#"Text("rules"), Text("new")"#),
+            "{}",
+            runs("Mod+Shift+W")
+        );
+        assert!(
+            runs("Mod+Ctrl+W").contains(r#"Text("wallpaper"), Text("browse")"#),
+            "{}",
+            runs("Mod+Ctrl+W")
+        );
+    }
 }

@@ -12,6 +12,7 @@ mod notifications;
 mod osd;
 mod panels;
 mod quick_settings;
+mod rule_picker;
 mod server;
 mod session;
 mod session_lock;

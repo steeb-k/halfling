@@ -9,6 +9,7 @@ mod load;
 pub mod niri;
 mod origin;
 mod paths;
+pub mod rules;
 mod schema;
 pub mod strftime;
 pub mod wallpaper;

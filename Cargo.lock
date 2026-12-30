@@ -822,6 +822,7 @@ name = "halfling-config"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "regex",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -911,6 +912,7 @@ dependencies = [
  "knuffel",
  "log",
  "niri-ipc",
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -964,6 +966,7 @@ dependencies = [
  "libadwaita",
  "relm4",
  "serde_json",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -975,6 +978,7 @@ dependencies = [
  "halfling-ipc",
  "halfling-niri",
  "serde_json",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

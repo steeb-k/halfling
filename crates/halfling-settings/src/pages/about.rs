@@ -147,6 +147,13 @@ fn describe(record: &Record) -> String {
         Outcome::Unmanaged => "Nothing written: config.kdl is not halfling's".into(),
         Outcome::Disabled => "Nothing written: niri.manage is false".into(),
         Outcome::Kept { errors } => format!("Files kept, a config file is rejected: {errors}"),
+        Outcome::RulesRejected { rejected, .. } => {
+            let rules: Vec<_> = rejected
+                .iter()
+                .map(|rule| format!("\"{}\": {}", rule.name, rule.error))
+                .collect();
+            format!("Window rules left out: {}", rules.join("; "))
+        }
     };
     format!("{outcome}\n{} by {}", record.time, record.source)
 }

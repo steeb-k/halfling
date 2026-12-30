@@ -15,6 +15,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod display;
 pub mod notification;
+pub mod rules;
 pub mod state;
 pub mod wallpaper;
 
@@ -23,6 +24,7 @@ use capture::{CaptureAction, CaptureMode, RecordAction, RecordMode};
 use clipboard::{ClipboardAction, ClipboardContent, ClipboardEntry};
 use display::{ChangeEnd, OutputChange};
 use notification::{DndAction, Entry, NotificationAction};
+use rules::RulesAction;
 use wallpaper::{WallpaperAction, WallpaperStatus};
 
 /// Overrides the socket path, used by tests.
@@ -71,6 +73,10 @@ pub fn server_patience(request: &Request) -> Duration {
             RecordAction::Stop | RecordAction::Toggle => Duration::from_secs(90),
             RecordAction::Status => Duration::from_secs(4),
         },
+        // Somebody may take their time over choosing a window.
+        Request::Rules {
+            action: RulesAction::Pick { .. },
+        } => Duration::from_secs(610),
         // A folder is read first.
         Request::Wallpaper {
             // Both read pictures before they answer.
@@ -151,6 +157,10 @@ pub enum Request {
     Wallpaper {
         action: WallpaperAction,
     },
+    /// Choosing windows for window rules.
+    Rules {
+        action: RulesAction,
+    },
     Quit,
 }
 
@@ -176,12 +186,13 @@ pub enum SettingsPage {
     Launcher,
     Clipboard,
     Capture,
+    Rules,
     Idle,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Displays,
         Self::Appearance,
         Self::Wallpaper,
@@ -190,6 +201,7 @@ impl SettingsPage {
         Self::Launcher,
         Self::Clipboard,
         Self::Capture,
+        Self::Rules,
         Self::Idle,
         Self::About,
     ];
@@ -205,6 +217,7 @@ impl SettingsPage {
             Self::Launcher => "launcher",
             Self::Clipboard => "clipboard",
             Self::Capture => "capture",
+            Self::Rules => "rules",
             Self::Idle => "idle",
             Self::About => "about",
         }
@@ -335,6 +348,10 @@ pub enum Response {
     Recording(capture::Recording),
     /// What the desktop background is.
     Wallpaper(WallpaperStatus),
+    /// The window that was chosen; `None` if the choosing was canceled.
+    Picked {
+        window: Option<u64>,
+    },
     /// The picture that was just chosen.
     WallpaperSet {
         path: String,
@@ -593,6 +610,29 @@ mod tests {
                 &format!(r#"{{"request":"quick-settings","action":{wire}}}"#),
             );
         }
+    }
+
+    #[test]
+    fn rule_requests_on_the_wire() {
+        round_trip(
+            Request::Rules {
+                action: RulesAction::Pick {
+                    list: false,
+                    open: true,
+                },
+            },
+            r#"{"request":"rules","action":{"pick":{"list":false,"open":true}}}"#,
+        );
+        round_trip(
+            Request::Rules {
+                action: RulesAction::New,
+            },
+            r#"{"request":"rules","action":"new"}"#,
+        );
+        round_trip(
+            Response::Picked { window: Some(7) },
+            r#"{"response":"picked","window":7}"#,
+        );
     }
 
     #[test]

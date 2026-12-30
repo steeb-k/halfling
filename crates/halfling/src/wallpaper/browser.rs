@@ -13,7 +13,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use halfling_config::Wallpaper;
 use halfling_config::capture::Dirs;
-use halfling_config::wallpaper::{Fit, Pick, Selection};
+use halfling_config::wallpaper::{DEFAULT_DIRECTORIES, Fit, Pick, Selection};
 use halfling_screen::picture;
 use halfling_services::wallpaper::{Found, Limits, Places, Scan, scan};
 use relm4::adw;
@@ -39,6 +39,10 @@ pub enum BrowserMsg {
     /// Back to what it was, and close.
     Cancel,
     AddFolder,
+    /// Take this entry out of `wallpaper.directories`.
+    RemoveFolder(String),
+    /// Put the standard folders back in it.
+    AddStandardFolders,
     OpenFolder(Option<PathBuf>),
     /// The keyboard focus went elsewhere.
     FocusLost,
@@ -198,6 +202,9 @@ struct View {
     output: gtk::DropDown,
     peek: gtk::ToggleButton,
     thumbnails: Thumbnails,
+    /// The folders of the config, in their popover.
+    listed: gtk::Box,
+    popover: gtk::Popover,
     made: Made,
     /// `None` while the folders are being searched.
     pictures: RefCell<Option<Vec<Arc<Found>>>>,
@@ -348,7 +355,19 @@ impl Browser {
         fit.update_property(&[Property::Label("Fit")]);
         let output = gtk::DropDown::from_strings(&["All Displays"]);
         output.update_property(&[Property::Label("Display")]);
-        let add = icon_button("folder-new-symbolic", "Add Folder…");
+        let folders = gtk::MenuButton::new();
+        folders.set_icon_name("folder-new-symbolic");
+        folders.set_tooltip_text(Some("Folders"));
+        folders.update_property(&[Property::Label("Folders")]);
+        let listed = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let listed_scroll = gtk::ScrolledWindow::new();
+        listed_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        listed_scroll.set_propagate_natural_height(true);
+        listed_scroll.set_max_content_height(220);
+        listed_scroll.set_child(Some(&listed));
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&listed_scroll));
+        folders.set_popover(Some(&popover));
         let open = icon_button("folder-open-symbolic", "Open Folder");
         let peek = gtk::ToggleButton::new();
         peek.set_icon_name("view-reveal-symbolic");
@@ -362,7 +381,7 @@ impl Browser {
         for widget in [
             fit.upcast_ref::<gtk::Widget>(),
             output.upcast_ref(),
-            add.upcast_ref(),
+            folders.upcast_ref(),
             open.upcast_ref(),
             peek.upcast_ref(),
             space.upcast_ref(),
@@ -411,6 +430,8 @@ impl Browser {
             output,
             peek,
             thumbnails: Thumbnails::default(),
+            listed,
+            popover,
             made: Made::default(),
             pictures: RefCell::default(),
             folder: RefCell::default(),
@@ -423,7 +444,7 @@ impl Browser {
         });
         view.grid
             .set_factory(Some(&factory(Rc::downgrade(&view), view.made.clone())));
-        connect(&view, &card, &cancel, &apply, &add, &open);
+        connect(&view, &card, &cancel, &apply, &open);
         Self(view)
     }
 
@@ -455,44 +476,29 @@ impl Browser {
         let places = opening.places.clone();
         view.opening.replace(Some(opening));
         view.show_fit();
+        view.fill_folders();
         view.fill_chips();
         view.fill();
         view.window.present();
         view.search.grab_focus();
         thumbnails::clean();
+        view.scan(places);
+    }
 
-        let number = view.search_number.get() + 1;
-        view.search_number.set(number);
-        let extensions = picture::extensions();
-        let weak = Rc::downgrade(view);
-        glib::spawn_future_local(async move {
-            let found: Scan =
-                gio::spawn_blocking(move || scan(&places, &extensions, Limits::default()))
-                    .await
-                    .unwrap_or_default();
-            let Some(view) = weak.upgrade() else { return };
-            if view.search_number.get() != number || !view.window.is_visible() {
-                return;
-            }
-            if found.cut_short {
-                log::warn!("there are too many pictures; only some are offered");
-            }
-            // A path the config cannot hold cannot be chosen.
-            let usable = |path: &Path| {
-                path.to_str()
-                    .is_some_and(|p| !p.chars().any(char::is_control))
-            };
-            let pictures = found
-                .pictures
-                .into_iter()
-                .filter(|p| usable(&p.path) && p.dark.as_deref().is_none_or(usable))
-                .map(Arc::new)
-                .collect();
-            view.pictures.replace(Some(pictures));
-            view.fill_chips();
-            view.fill();
-            view.announce_count();
-        });
+    /// The list of folders has changed while the browser is up.
+    pub fn set_folders(&self, directories: Vec<String>, places: Places) {
+        let view = &self.0;
+        if let Some(opening) = view.opening.borrow_mut().as_mut() {
+            opening.config.directories = directories;
+            opening.places = places.clone();
+        }
+        view.popover.popdown();
+        view.fill_folders();
+        view.folder.replace(None);
+        view.pictures.replace(None);
+        view.fill_chips();
+        view.fill();
+        view.scan(places);
     }
 
     pub fn hide(&self) {
@@ -523,7 +529,6 @@ fn connect(
     card: &gtk::Box,
     cancel: &gtk::Button,
     apply: &gtk::Button,
-    add: &gtk::Button,
     open: &gtk::Button,
 ) {
     let weak = Rc::downgrade(view);
@@ -602,7 +607,6 @@ fn connect(
     };
     message(cancel, |_| BrowserMsg::Cancel);
     message(apply, |view| BrowserMsg::Apply(view.selected_so_far()));
-    message(add, |_| BrowserMsg::AddFolder);
     message(open, |view| {
         let marked = view.marked();
         let folder = view
@@ -741,6 +745,137 @@ impl View {
     fn item(&self, at: u32) -> Option<Arc<Found>> {
         let data = self.store.item(at).and_downcast::<glib::BoxedAnyObject>()?;
         Some(data.borrow::<Arc<Found>>().clone())
+    }
+
+    /// Searches `places` on another thread and shows what is there.
+    fn scan(self: &Rc<Self>, places: Places) {
+        let view = self;
+        let number = view.search_number.get() + 1;
+        view.search_number.set(number);
+        let extensions = picture::extensions();
+        let weak = Rc::downgrade(view);
+        glib::spawn_future_local(async move {
+            let found: Scan =
+                gio::spawn_blocking(move || scan(&places, &extensions, Limits::default()))
+                    .await
+                    .unwrap_or_default();
+            let Some(view) = weak.upgrade() else { return };
+            if view.search_number.get() != number || !view.window.is_visible() {
+                return;
+            }
+            if found.cut_short {
+                log::warn!("there are too many pictures; only some are offered");
+            }
+            // A path the config cannot hold cannot be chosen.
+            let usable = |path: &Path| {
+                path.to_str()
+                    .is_some_and(|p| !p.chars().any(char::is_control))
+            };
+            let pictures = found
+                .pictures
+                .into_iter()
+                .filter(|p| usable(&p.path) && p.dark.as_deref().is_none_or(usable))
+                .map(Arc::new)
+                .collect();
+            view.pictures.replace(Some(pictures));
+            view.fill_chips();
+            view.fill();
+            view.announce_count();
+        });
+    }
+
+    /// The folders of the config, each with a button that takes it off the
+    /// list after asking. Nothing on disk is touched.
+    fn fill_folders(self: &Rc<Self>) {
+        while let Some(child) = self.listed.first_child() {
+            self.listed.remove(&child);
+        }
+        let directories = match self.opening.borrow().as_ref() {
+            Some(opening) => opening.config.directories.clone(),
+            None => return,
+        };
+        for entry in &directories {
+            self.listed.append(&self.folder_row(entry));
+        }
+        let button = |label: &str, make: fn() -> BrowserMsg| {
+            let button = gtk::Button::with_label(label);
+            button.set_height_request(36);
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.popover.popdown();
+                    send(&view.shell, make());
+                }
+            });
+            self.listed.append(&button);
+        };
+        button("Add Folder…", || BrowserMsg::AddFolder);
+        if !directories.iter().any(|d| d == DEFAULT_DIRECTORIES) {
+            button("Add Standard Folders", || BrowserMsg::AddStandardFolders);
+        }
+    }
+
+    fn folder_row(self: &Rc<Self>, entry: &str) -> gtk::Box {
+        let name = if entry == DEFAULT_DIRECTORIES {
+            "Standard folders"
+        } else {
+            entry
+        };
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let shown = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let label = gtk::Label::new(Some(name));
+        label.set_hexpand(true);
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        label.set_max_width_chars(28);
+        shown.append(&label);
+        let remove = icon_button(
+            "list-remove-symbolic",
+            &format!("Remove {name} from the list"),
+        );
+        remove.set_size_request(36, 36);
+        shown.append(&remove);
+        row.append(&shown);
+
+        let asked = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let question = gtk::Label::new(Some("Remove from the list? Files are kept."));
+        question.set_wrap(true);
+        question.set_max_width_chars(20);
+        question.set_hexpand(true);
+        question.set_xalign(0.0);
+        question.add_css_class("caption");
+        let keep = gtk::Button::with_label("Keep");
+        let confirm = gtk::Button::with_label("Remove");
+        confirm.add_css_class("destructive-action");
+        asked.append(&question);
+        asked.append(&keep);
+        asked.append(&confirm);
+        asked.set_visible(false);
+        row.append(&asked);
+
+        let question = asked.downgrade();
+        let keeping = keep.downgrade();
+        remove.connect_clicked(move |_| {
+            if let Some(asked) = question.upgrade() {
+                asked.set_visible(true);
+            }
+            if let Some(keep) = keeping.upgrade() {
+                keep.grab_focus();
+            }
+        });
+        let question = asked.downgrade();
+        keep.connect_clicked(move |_| {
+            if let Some(asked) = question.upgrade() {
+                asked.set_visible(false);
+            }
+        });
+        let (weak, entry) = (Rc::downgrade(self), entry.to_owned());
+        confirm.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                send(&view.shell, BrowserMsg::RemoveFolder(entry.clone()));
+            }
+        });
+        row
     }
 
     fn fill_chips(self: &Rc<Self>) {

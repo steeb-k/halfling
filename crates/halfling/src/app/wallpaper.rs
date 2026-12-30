@@ -119,6 +119,18 @@ fn usable(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Where the browser looks for `wallpaper.directories`.
+fn places(directories: &[String]) -> Places {
+    let dirs = Dirs::from_env();
+    Places::new(
+        directories,
+        DEFAULT_DIRECTORIES,
+        dirs.pictures.as_deref(),
+        &data_directories(packaged_directory().as_deref()),
+        |folder| dirs.expand(folder),
+    )
+}
+
 fn error(message: impl Into<String>) -> Response {
     Response::Error {
         message: message.into(),
@@ -158,13 +170,7 @@ impl Shell {
         let config = self.config.wallpaper.clone();
         let dirs = Dirs::from_env();
         let packaged = packaged_directory();
-        let places = Places::new(
-            &config.directories,
-            DEFAULT_DIRECTORIES,
-            dirs.pictures.as_deref(),
-            &data_directories(packaged.as_deref()),
-            |folder| dirs.expand(folder),
-        );
+        let places = places(&config.directories);
         self.wallpaper.browser.show(Opening {
             config,
             dark: adw::StyleManager::default().is_dark(),
@@ -250,6 +256,20 @@ impl Shell {
                     },
                 );
             }
+            BrowserMsg::RemoveFolder(entry) => {
+                let removed = edit::remove_wallpaper_folder(&self.paths, &entry)
+                    .map_err(|error| error.to_string())
+                    .and_then(|_| self.reload(false));
+                if let Err(message) = removed {
+                    log::warn!("{message}");
+                    self.wallpaper_notice("Folder Was Not Removed", message);
+                }
+                self.refresh_wallpaper_folders();
+            }
+            BrowserMsg::AddStandardFolders => {
+                self.add_wallpaper_folder(Path::new(DEFAULT_DIRECTORIES));
+                self.refresh_wallpaper_folders();
+            }
             BrowserMsg::OpenFolder(folder) => {
                 let folder = folder.or_else(|| self.wallpaper.browser.folder());
                 self.close_wallpapers();
@@ -269,6 +289,12 @@ impl Shell {
         edit::apply(&self.paths, &edits).map_err(|error| error.to_string())?;
         // The watcher would get there too, a moment later.
         self.reload(false)
+    }
+
+    fn refresh_wallpaper_folders(&mut self) {
+        let directories = self.config.wallpaper.directories.clone();
+        let places = places(&directories);
+        self.wallpaper.browser.set_folders(directories, places);
     }
 
     fn add_wallpaper_folder(&mut self, folder: &Path) {

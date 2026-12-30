@@ -16,3 +16,6 @@ serde_json.workspace = true
 # The KDL parser niri uses: to find `output` blocks in user.kdl, and to check
 # what the generator writes.
 knuffel = "3.2"
+
+[dev-dependencies]
+regex.workspace = true

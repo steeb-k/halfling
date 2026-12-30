@@ -82,6 +82,22 @@ fn describe(report: &Report, dry_run: bool) -> ExitCode {
             };
             eprintln!("error: {kept}:\n{error}");
         }
+        Outcome::RulesRejected {
+            changed,
+            rejected,
+            user_error,
+        } => {
+            files(changed);
+            for rule in rejected {
+                eprintln!(
+                    "error: the window rule \"{}\" is left out: {}",
+                    rule.name, rule.error
+                );
+            }
+            if let Some(error) = user_error {
+                eprintln!("error: user.kdl has an error, so it is left out:\n{error}");
+            }
+        }
         Outcome::Unmanaged => eprintln!(
             "unmanaged: config.kdl is not halfling's and was left alone; \
              `halflingctl niri adopt` takes it over"
@@ -171,6 +187,13 @@ fn summary(outcome: &Outcome) -> (String, Option<&str>) {
         Outcome::Unmanaged => ("unmanaged, nothing written".into(), None),
         Outcome::Disabled => ("disabled, nothing written".into(), None),
         Outcome::Kept { errors } => ("config rejected, files kept".into(), Some(errors)),
+        Outcome::RulesRejected { rejected, .. } => (
+            format!(
+                "installed without {} window rule(s) niri rejects",
+                rejected.len()
+            ),
+            rejected.first().map(|rule| rule.error.as_str()),
+        ),
     }
 }
 

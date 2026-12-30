@@ -52,6 +52,7 @@ log = "0.4"
 notify = "8"
 pulseaudio = "0.3"
 quick-xml = "0.41"
+regex = "1"
 rustix = { version = "1", features = ["time"] }
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
