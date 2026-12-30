@@ -1,0 +1,41 @@
+The power key inhibitor follows `disable-power-key-handling` when the config is reloaded: it is let
+go when niri stops acting on the key, and taken when it starts to.
+
+Why: niri takes it only at startup and never lets go of it. After a change, either nobody acts on
+the key until the next login, or both niri and logind do.
+
+Used by: crates/halfling-config/src/power.rs, through the config. No feature name: nothing asks.
+
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -1655,6 +1655,11 @@ impl State {
+             }
+         }
+ 
++        #[cfg(feature = "dbus")]
++        if self.niri.is_session_instance {
++            self.niri.sync_power_key();
++        }
++
+         if ignored_nodes_changed {
+             self.backend.update_ignored_nodes_config(&mut self.niri);
+         }
+@@ -2684,6 +2689,18 @@ impl Niri {
+         }
+     }
+ 
++    /// Keeps the power key from logind while niri acts on it, and only then.
++    #[cfg(feature = "dbus")]
++    pub fn sync_power_key(&mut self) {
++        if self.config.borrow().input.disable_power_key_handling {
++            self.inhibit_power_key_fd = None;
++        } else if self.inhibit_power_key_fd.is_none() {
++            if let Err(err) = self.inhibit_power_key() {
++                warn!("error inhibiting power key: {err:?}");
++            }
++        }
++    }
++
+     #[cfg(feature = "dbus")]
+     pub fn inhibit_power_key(&mut self) -> anyhow::Result<()> {
+         use smithay::reexports::rustix::io::{fcntl_setfd, FdFlags};

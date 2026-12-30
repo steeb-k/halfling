@@ -112,7 +112,10 @@ impl Page {
             self.timeout
                 .set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
             // Not while it is being typed in.
-            if self.name.delegate().is_none_or(|d| !d.has_focus())
+            if !self
+                .name
+                .state_flags()
+                .contains(gtk::StateFlags::FOCUS_WITHIN)
                 && self.name.text() != adapter.name
             {
                 self.name.set_show_apply_button(false);

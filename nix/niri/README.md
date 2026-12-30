@@ -14,6 +14,7 @@ A small patch series on top of the niri release that this flake's nixpkgs pins
 | `0007-swipe-progress` | The `GestureEventStream` IPC request: how far such a swipe has come |
 | `0008-swipe-lock` | No swipes while locked, except three fingers up or down running a command; `ignore-all` |
 | `0009-swipe-lock-only` | `locked-only`: the section then leaves unlocked swipes as upstream |
+| `0010-power-key-reload` | The power key inhibitor follows `disable-power-key-handling` on a config reload |
 
 Each file starts with what it adds, why, what uses it and how to detect it.
 

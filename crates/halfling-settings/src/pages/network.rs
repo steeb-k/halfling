@@ -506,6 +506,9 @@ fn connect_dialog(page: &Rc<Page>, network: Option<WifiNetwork>) {
         );
     });
     check();
+    for row in [&name, &identity, password.upcast_ref(), &anonymous] {
+        row.set_activates_default(true);
+    }
 
     let weak = Rc::downgrade(page);
     dialog.connect_response(Some("connect"), move |_, _| {
@@ -567,7 +570,6 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
     error.set_wrap(true);
     error.add_css_class("error");
     error.set_visible(false);
-    general.add(&error);
     let auto = adw::SwitchRow::new();
     auto.set_title("Connect automatically");
     auto.set_active(profile.autoconnect());
@@ -609,6 +611,9 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
     // may be one the rows cannot say.
     let before_ip = addresses.as_ref().map(|(v4, v6)| (v4(), v6()));
     let actions = adw::PreferencesGroup::new();
+    // By the button, where it is seen.
+    error.set_margin_bottom(12);
+    actions.add(&error);
     let apply = gtk::Button::with_label("Apply");
     apply.add_css_class("suggested-action");
     apply.add_css_class("pill");

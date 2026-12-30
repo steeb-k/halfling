@@ -529,6 +529,16 @@ impl Profile {
                     }
                     if let Some(path) = certificate {
                         profile.set(EAP, "ca-cert", file_scheme(path));
+                        // For a connection of one user's own, NetworkManager
+                        // reads the file as that user and hands it on. It is
+                        // otherwise for wpa_supplicant to open, which cannot
+                        // look into a home directory.
+                        let user = glib::user_name();
+                        profile.set(
+                            "connection",
+                            "permissions",
+                            vec![format!("user:{}:", user.to_string_lossy())],
+                        );
                     }
                 }
             }
@@ -596,6 +606,13 @@ mod tests {
         assert_eq!(
             eap.get::<Vec<u8>>(EAP, "ca-cert"),
             Some(b"file:///x/ca.pem\0".to_vec())
+        );
+        let owner: Vec<String> = eap.get("connection", "permissions").unwrap();
+        assert!(owner[0].starts_with("user:"));
+        assert!(
+            !Profile::wifi(Security::Wpa, &password("12345678"))
+                .0
+                .contains_key("connection")
         );
         let hidden = Profile::hidden("caf\u{e9}", Security::Open, &Credentials::None);
         assert_eq!(hidden.ssid(), Some("caf\u{e9}".as_bytes().to_vec()));

@@ -26,14 +26,17 @@ pub struct Line {
 impl Line {
     /// Whether a row for `other` only says something else.
     fn same_row(&self, other: &Self) -> bool {
-        self.key == other.key && self.title == other.title && self.buttons == other.buttons
+        self.key == other.key
+            && self.title == other.title
+            && self.buttons == other.buttons
+            && self.icon.is_empty() == other.icon.is_empty()
     }
 }
 
 /// A row, what it holds that may change, and its buttons by id.
 struct Row {
     row: adw::ActionRow,
-    icon: gtk::Image,
+    icon: Option<gtk::Image>,
     buttons: Vec<(&'static str, gtk::Button)>,
 }
 
@@ -77,7 +80,9 @@ impl Lines {
         if before.len() == lines.len() && before.iter().zip(&lines).all(|(a, b)| a.same_row(b)) {
             for (row, line) in self.rows.borrow().iter().zip(&lines) {
                 row.row.set_subtitle(&line.subtitle);
-                row.icon.set_icon_name(Some(line.icon));
+                if let Some(icon) = &row.icon {
+                    icon.set_icon_name(Some(line.icon));
+                }
             }
             self.shown.replace(Some(lines));
             return;
@@ -95,9 +100,10 @@ impl Lines {
             row.set_use_markup(false);
             row.set_title(&line.title);
             row.set_subtitle(&line.subtitle);
-            let icon = gtk::Image::from_icon_name(line.icon);
-            icon.set_visible(!line.icon.is_empty());
-            row.add_prefix(&icon);
+            let icon = (!line.icon.is_empty()).then(|| gtk::Image::from_icon_name(line.icon));
+            if let Some(icon) = &icon {
+                row.add_prefix(icon);
+            }
             let mut buttons = Vec::new();
             for &(id, label) in &line.buttons {
                 let button = button(label, &format!("{label}: {}", line.title));
@@ -196,7 +202,14 @@ pub fn sheet(
 /// A service's question, in a dialog over a page. It stays until the question
 /// is gone or another takes its place.
 #[derive(Default)]
-pub struct Asking(RefCell<Option<((u64, Question), adw::Dialog)>>);
+pub struct Asking(RefCell<Option<Open>>);
+
+struct Open {
+    /// With the number of its request.
+    question: (u64, Question),
+    dialog: adw::Dialog,
+    scroll: gtk::ScrolledWindow,
+}
 
 impl Asking {
     /// `question` with the number of its request: the same words asked again
@@ -207,13 +220,16 @@ impl Asking {
         question: Option<(u64, Question)>,
         chosen: impl Fn(&'static str, Option<Secret>) + 'static,
     ) {
-        if self.0.borrow().as_ref().map(|open| &open.0) == question.as_ref() {
+        if self.0.borrow().as_ref().map(|open| &open.question) == question.as_ref() {
             return;
         }
-        if let Some((_, dialog)) = self.0.take() {
-            dialog.force_close();
-        }
-        let Some(question) = question else { return };
+        let before = self.0.take();
+        let Some(question) = question else {
+            if let Some(open) = before {
+                open.dialog.force_close();
+            }
+            return;
+        };
         let card = prompt::card(&question.1, chosen);
         for set in [
             gtk::Widget::set_margin_top,
@@ -222,6 +238,16 @@ impl Asking {
             gtk::Widget::set_margin_end,
         ] {
             set(card.upcast_ref(), 18);
+        }
+        // The same request says something new, as with each digit typed on the
+        // other device: its dialog stays.
+        if let Some(open) = before {
+            if open.question.0 == question.0 {
+                open.scroll.set_child(Some(&card));
+                self.0.replace(Some(Open { question, ..open }));
+                return;
+            }
+            open.dialog.force_close();
         }
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -233,6 +259,10 @@ impl Asking {
         // Only its own buttons close it.
         dialog.set_can_close(false);
         dialog.present(Some(over));
-        self.0.replace(Some((question, dialog)));
+        self.0.replace(Some(Open {
+            question,
+            dialog,
+            scroll,
+        }));
     }
 }

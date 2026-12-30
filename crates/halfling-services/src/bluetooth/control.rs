@@ -22,11 +22,17 @@ pub(crate) fn explain(failure: &Failure) -> String {
         "AuthenticationTimeout" => "The device did not answer in time",
         "ConnectionAttemptFailed" => "The device did not answer. Is it on and in range?",
         "NotReady" => "Bluetooth is off",
+        "NotAvailable" => "The device offers nothing this computer can use",
         "Blocked" => "Bluetooth is blocked. Look for a switch or an airplane mode key.",
         "org.freedesktop.DBus.Error.UnknownObject" => "The device is gone",
         "org.freedesktop.DBus.Error.NoReply" => "The device did not answer in time",
         "org.freedesktop.DBus.Error.ServiceUnknown"
         | "org.freedesktop.DBus.Error.NameHasNoOwner" => "The Bluetooth service is not running",
+        // What BlueZ says of a connection itself is a code, not a sentence.
+        _ if failure.message.contains("page-timeout") => {
+            "The device did not answer. Is it on and in range?"
+        }
+        _ if failure.message.contains("-connection-") => "The device did not take the connection",
         _ => return failure.message.clone(),
     };
     said.into()
@@ -162,7 +168,7 @@ impl Control {
             match result {
                 Ok(()) => {
                     control.set(&at, DEVICE, "Trusted", true.to_variant());
-                    control.connect(&at, true);
+                    control.connect_paired(&at);
                 }
                 Err(failure) if failure.name.ends_with("AlreadyExists") => {
                     control.connect(&at, true);
@@ -180,7 +186,20 @@ impl Control {
         }
     }
 
+    /// The connection after pairing. That a device offers nothing to connect
+    /// to, as many phones and computers do not, takes nothing from its being
+    /// paired.
+    fn connect_paired(self: &Rc<Self>, device: &str) {
+        self.connecting(device, true, |failure| {
+            !failure.name.ends_with("NotAvailable")
+        });
+    }
+
     pub fn connect(self: &Rc<Self>, device: &str, on: bool) {
+        self.connecting(device, on, |_| true);
+    }
+
+    fn connecting(self: &Rc<Self>, device: &str, on: bool, tell: fn(&Failure) -> bool) {
         {
             let mut state = self.state.borrow_mut();
             if state.busy.iter().any(|d| d == device) {
@@ -193,7 +212,9 @@ impl Control {
         let method = if on { "Connect" } else { "Disconnect" };
         self.call(device, DEVICE, method, None, move |control, result| {
             control.state.borrow_mut().busy.retain(|d| *d != at);
-            if let Err(failure) = result {
+            if let Err(failure) = result
+                && tell(&failure)
+            {
                 control.report(&failure);
             }
         });

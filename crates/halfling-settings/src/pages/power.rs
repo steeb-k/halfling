@@ -180,7 +180,8 @@ fn mode(name: &str) -> &str {
 /// What logind's own setting is called here.
 fn system(setting: &str) -> &str {
     match setting {
-        "" => "not said",
+        // Only the lid on power is ever left unsaid.
+        "" => "as on battery",
         "ignore" => "nothing",
         "poweroff" => "power off",
         other => other,
@@ -246,9 +247,15 @@ impl Page {
             vec![said("logind", "Not answering")]
         } else {
             let mut lines = vec![
-                said("Power button", system(&logind.power_key)),
+                said(
+                    "Power button",
+                    format!(
+                        "suspend, by niri; {} where niri is told to leave it alone",
+                        system(&logind.power_key)
+                    ),
+                ),
                 said("Suspend key", system(&logind.suspend_key)),
-                said("Lid closed", system(&logind.lid)),
+                said("Lid closed on battery", system(&logind.lid)),
                 said("Lid closed on power", system(&logind.lid_on_power)),
                 said("Lid closed when docked", system(&logind.lid_docked)),
             ];
