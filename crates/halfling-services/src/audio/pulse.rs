@@ -193,6 +193,18 @@ impl Connection {
         }));
     }
 
+    pub fn set_input_volume(&self, input: &Device) {
+        let mut volume = protocol::ChannelVolume::empty();
+        for &channel in &input.volumes {
+            volume.push(protocol::Volume::from_u32_clamped(channel));
+        }
+        self.ask(Command::SetSourceVolume(protocol::SetDeviceVolumeParams {
+            device_index: Some(input.index),
+            device_name: None,
+            volume,
+        }));
+    }
+
     pub fn set_output_muted(&self, output: &Device, mute: bool) {
         self.ask(Command::SetSinkMute(mute_parameters(output, mute)));
     }

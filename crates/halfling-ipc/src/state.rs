@@ -18,6 +18,11 @@ pub struct Audio {
     /// There is a default input, whether or not there is an output.
     pub input_present: bool,
     pub input_muted: bool,
+    /// Of the default input, as `volume`.
+    #[serde(default)]
+    pub input_volume: f64,
+    #[serde(default)]
+    pub input_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

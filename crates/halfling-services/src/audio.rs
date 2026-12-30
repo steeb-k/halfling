@@ -25,6 +25,7 @@ struct Requested {
     volume: Pending<f64>,
     muted: Pending<bool>,
     input_muted: Pending<bool>,
+    input_volume: Pending<f64>,
 }
 
 struct Inner {
@@ -39,7 +40,8 @@ struct Inner {
 pub struct Audio(Rc<Inner>);
 
 impl Audio {
-    pub(crate) fn new() -> Self {
+    /// Only the sound server is watched, for a program that shows nothing else.
+    pub fn new() -> Self {
         // Connects in the background and retries until the server is there.
         let (connection, mut snapshots) = Connection::open();
         let inner = Rc::new(Inner {
@@ -114,6 +116,27 @@ impl Audio {
             .muted
             .set(muted, Instant::now());
         self.expect(|state| state.muted = muted);
+        Ok(())
+    }
+
+    /// As [`Self::set_volume`], for the default microphone.
+    pub fn set_input_volume(&self, volume: f64) -> Result<(), Error> {
+        let volume = volume.clamp(0.0, 1.5);
+        {
+            let mut snapshot = self.0.snapshot.borrow_mut();
+            let input = snapshot
+                .input
+                .as_mut()
+                .ok_or(Error::Unavailable(NO_INPUT))?;
+            input.set_level(volume);
+            self.0.connection.set_input_volume(input);
+        }
+        self.0
+            .requested
+            .borrow_mut()
+            .input_volume
+            .set(volume, Instant::now());
+        self.expect(|state| state.input_volume = volume);
         Ok(())
     }
 
@@ -193,11 +216,18 @@ fn state_of(snapshot: &Snapshot, requested: &mut Requested, now: Instant) -> Sta
     match &snapshot.input {
         Some(input) => {
             state.input_present = true;
+            state.input_name = Some(input.description.clone());
+            state.input_volume = requested
+                .input_volume
+                .resolve(input.level(), now, close);
             state.input_muted = requested
                 .input_muted
                 .resolve(input.muted, now, |a, b| a == b);
         }
-        None => requested.input_muted.clear(),
+        None => {
+            requested.input_muted.clear();
+            requested.input_volume.clear();
+        }
     }
     state
 }

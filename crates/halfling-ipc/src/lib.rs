@@ -811,7 +811,8 @@ mod tests {
             concat!(
                 r#"{"response":"status","#,
                 r#""audio":{"available":false,"volume":0.0,"muted":false,"output_name":null,"#,
-                r#""input_present":false,"input_muted":false},"#,
+                r#""input_present":false,"input_muted":false,"input_volume":0.0,"#,
+                r#""input_name":null},"#,
                 r#""network":{"available":false,"primary":"none","connected":false,"#,
                 r#""connecting":false,"wifi_present":false,"wifi_enabled":false,"#,
                 r#""wifi_name":null,"wifi_strength":null},"#,
