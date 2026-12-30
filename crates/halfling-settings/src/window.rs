@@ -56,6 +56,7 @@ pub struct Window {
     sidebar: gtk::ListBox,
     search: search::Search,
     content: adw::NavigationPage,
+    reset: gtk::Button,
     stack: gtk::Stack,
     toasts: adw::ToastOverlay,
     shell_banner: adw::Banner,
@@ -302,6 +303,7 @@ impl SimpleComponent for Window {
             store,
             root: root.clone(),
             split,
+            reset,
             sidebar,
             search,
             content,
@@ -454,7 +456,8 @@ impl Window {
     /// The page's row in the sidebar.
     fn select(&mut self, page: SettingsPage) -> Option<gtk::ListBoxRow> {
         self.page = page;
-        self.view(page);
+        let resets = !self.view(page).no_reset;
+        self.reset.set_visible(resets);
         self.stack.set_visible_child_name(page.name());
         self.content.set_title(title(page).0);
         let index = SettingsPage::ALL.iter().position(|known| *known == page)?;

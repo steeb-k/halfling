@@ -23,9 +23,9 @@ pub enum SystemMsg {
     /// Requests for passwords or pairings came or went.
     Asked,
     /// A choice on the question in quick settings.
-    Chosen(&'static str, Option<Secret>),
+    Chosen(u64, &'static str, Option<Secret>),
     /// An action of the question's notification.
-    Notified(String),
+    Notified(u64, String),
     /// Batteries, the lid and the rest.
     Power(Box<Snapshot>),
     /// logind handed over the keys and the lid, or would not.
@@ -38,6 +38,18 @@ pub enum About {
     Secret(u64),
     Pairing(PairingRequest),
     Power,
+}
+
+impl About {
+    /// Tells one question from the next, so that an answer never goes to one
+    /// that took its place. A number typed in step keeps its own.
+    fn key(&self) -> u64 {
+        match self {
+            Self::Power => 0,
+            Self::Secret(id) => id * 2 + 1,
+            Self::Pairing(request) => request.id * 2 + 2,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -160,14 +172,14 @@ fn power_question() -> Question {
 impl Shell {
     /// Becomes the secret agent and the pairing agent, and follows the lid.
     pub(super) fn start_system(&mut self) {
-        let unlocked = self.unlocked.clone();
+        let locked = self.session_lock.look();
         self.services
             .network
-            .serve_secrets("dev.halfling.Shell", move || unlocked.get());
-        let unlocked = self.unlocked.clone();
+            .serve_secrets("dev.halfling.Shell", move || !locked());
+        let locked = self.session_lock.look();
         self.services
             .bluetooth
-            .serve_pairing(true, move || unlocked.get());
+            .serve_pairing(true, move || !locked());
         let input = self.input.clone();
         let secrets = self.services.network.subscribe_secrets(move |_| {
             let _ = input.send(Msg::System(SystemMsg::Asked));
@@ -205,11 +217,16 @@ impl Shell {
     /// Puts the waiting question into quick settings, or says in a
     /// notification that there is one.
     pub(super) fn show_question(&mut self) {
+        if !self.panel.visible() {
+            // Closed without a choice: it is not asked about later.
+            self.system_state.asking_power = false;
+        }
         let waiting = self.waiting();
+        let key = waiting.as_ref().map_or(0, |(about, _)| about.key());
         let input = self.input.clone();
         self.panel
-            .ask(waiting.as_ref().map(|(_, q)| q), move |id, typed| {
-                let _ = input.send(Msg::System(SystemMsg::Chosen(id, typed)));
+            .ask(key, waiting.as_ref().map(|(_, q)| q), move |id, typed| {
+                let _ = input.send(Msg::System(SystemMsg::Chosen(key, id, typed)));
             });
         let notifications = self.services.notifications.clone();
         let Some((about, question)) = waiting else {
@@ -226,7 +243,8 @@ impl Shell {
             return;
         }
         self.system_state.notified = Some(about.clone());
-        // Notifications are kept on disk: no code or number goes into one.
+        // No code or number goes into a notification, which stays in the list
+        // and is seen by whoever looks at the screen.
         let body = if question.code.is_some() {
             "Open to see the number.".to_owned()
         } else {
@@ -240,6 +258,7 @@ impl Shell {
             _ => vec![(DEFAULT, "Answer"), ("answer", "Answer…")],
         };
         let input = self.input.clone();
+        let shown = about.key();
         notifications.post(
             Slot::Prompt,
             Post {
@@ -254,13 +273,15 @@ impl Shell {
                 ..Post::default()
             },
             move |key| {
-                let _ = input.send(Msg::System(SystemMsg::Notified(key.to_owned())));
+                let _ = input.send(Msg::System(SystemMsg::Notified(shown, key.to_owned())));
             },
         );
     }
 
-    fn chosen(&mut self, id: &'static str, typed: Option<Secret>) {
-        let Some((about, _)) = self.waiting() else {
+    fn chosen(&mut self, key: u64, id: &'static str, typed: Option<Secret>) {
+        let Some((about, _)) = self.waiting().filter(|(about, _)| about.key() == key) else {
+            // That question is gone; the one there now is not what was answered.
+            self.show_question();
             return;
         };
         match about {
@@ -302,15 +323,15 @@ impl Shell {
     pub(super) fn system_asked(&mut self, message: SystemMsg) {
         match message {
             SystemMsg::Asked => self.show_question(),
-            SystemMsg::Chosen(id, typed) => self.chosen(id, typed),
-            SystemMsg::Notified(key) => {
+            SystemMsg::Chosen(key, id, typed) => self.chosen(key, id, typed),
+            SystemMsg::Notified(shown, key) => {
                 if key == prompt::YES || key == prompt::NO {
                     let id = if key == prompt::YES {
                         prompt::YES
                     } else {
                         prompt::NO
                     };
-                    self.chosen(id, None);
+                    self.chosen(shown, id, None);
                 } else {
                     self.show_panel(false);
                     self.show_question();
@@ -319,7 +340,7 @@ impl Shell {
             SystemMsg::Power(snapshot) => self.power_changed(*snapshot),
             SystemMsg::Inhibitor(what, fd) => {
                 // The config may have changed while logind was asked.
-                if what != self.config.power.inhibits() {
+                if what != self.system_state.inhibited {
                     return;
                 }
                 if fd.is_none() {
@@ -349,7 +370,10 @@ impl Shell {
 
     /// Takes over what `[power]` wants from logind, or gives it back.
     pub(super) fn sync_inhibitor(&mut self) {
-        let what = self.config.power.inhibits();
+        let what = self
+            .config
+            .power
+            .inhibits(self.system_state.lid_closed.is_some());
         if what == self.system_state.inhibited {
             return;
         }
@@ -400,6 +424,10 @@ impl Shell {
         self.system_state.logind = snapshot.logind;
         self.system_state.on_battery = snapshot.on_battery;
         let was = std::mem::replace(&mut self.system_state.lid_closed, snapshot.lid_closed);
+        // The lid is only taken over while UPower tells of it.
+        if was.is_some() != snapshot.lid_closed.is_some() {
+            self.sync_inhibitor();
+        }
         // Only a closing seen: not a lid found shut at the start.
         if was == Some(false)
             && snapshot.lid_closed == Some(true)

@@ -159,6 +159,8 @@ impl Network {
                             signal.parameters.get::<(u32, u32, u32)>()
                         {
                             control.device_state(signal.object_path, new, why);
+                        } else if let Some((new, why)) = signal.parameters.get::<(u32, u32)>() {
+                            control.active_state(signal.object_path, new, why);
                         }
                     },
                 )
@@ -166,6 +168,7 @@ impl Network {
             let signals = vec![
                 subscribe(model::CONNECTION, "Updated", Rc::downgrade(&inner)),
                 subscribe(DEVICE, "StateChanged", Rc::downgrade(&inner)),
+                subscribe(ACTIVE, "StateChanged", Rc::downgrade(&inner)),
             ];
             inner.signals.replace(signals);
         });
@@ -480,7 +483,7 @@ fn parse(objects: &Objects) -> State {
             let name = objects.property::<Vec<u8>>(&path, ACCESS_POINT, "Ssid")?;
             (!name.is_empty()).then_some((path, name))
         }) {
-            state.wifi_name = Some(String::from_utf8_lossy(&name).into_owned());
+            state.wifi_name = Some(crate::plain(&String::from_utf8_lossy(&name)));
             state.wifi_strength = objects.property(&path, ACCESS_POINT, "Strength");
         }
         wifi_connected = activated(objects, wifi);

@@ -160,7 +160,6 @@ impl Page {
                 .collect(),
         );
         let scanning = adapter.is_some_and(|a| a.discovering);
-        self.found.group.set_visible(on);
         self.scan.set_label(if scanning { "Stop" } else { "Scan" });
         self.found.group.set_description(Some(if scanning {
             "Looking. Put the other device into pairing mode."
@@ -201,6 +200,7 @@ impl Page {
             }
         }
         self.found.show(if on { lines } else { Vec::new() });
+        self.found.group.set_visible(on);
     }
 
     fn refresh(&self) {
@@ -396,10 +396,7 @@ pub fn build() -> View {
     let subscription = service.subscribe_details(move |snapshot| held.show(snapshot));
 
     // What the pairings begun here ask. Those begun elsewhere are the shell's.
-    let seen = widget.downgrade();
-    service.serve_pairing(false, move || {
-        seen.upgrade().is_some_and(|page| page.is_mapped())
-    });
+    service.serve_pairing(false, rows::can_ask(&widget));
     let asking = rows::Asking::default();
     let (held, over) = (service.clone(), widget.downgrade());
     let pairing = service.subscribe_pairing(move |requests| {
@@ -410,22 +407,20 @@ pub fn build() -> View {
         };
         let question = Question::pairing(&request, &held.device_name(&request.device));
         let service = held.clone();
-        asking.show(
-            &over,
-            Some(question),
-            move |choice, typed| match prompt::pairing_answer(&request, choice, typed) {
+        asking.show(&over, Some((request.id, question)), move |choice, typed| {
+            match prompt::pairing_answer(&request, choice, typed) {
                 Some(answer) => {
                     if let Err(error) = service.answer_pairing(request.id, answer) {
                         log::warn!("pairing answer refused: {error}");
                     }
                 }
                 None => service.cancel_pairing(),
-            },
-        );
+            }
+        });
     });
 
     let mut view = View::new(&widget);
-    view.reset = Some(rows::nothing_to_reset(&widget));
+    view.no_reset = true;
     view.keep((page, subscription, pairing));
     view
 }

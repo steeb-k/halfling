@@ -10,6 +10,7 @@ use super::profile::{Profile, Security, WIFI, WIRED, WIREGUARD};
 use super::{ACCESS_POINT, ACTIVE, DEVICE, DEVICE_ETHERNET, DEVICE_WIFI, NAME, PATH, WIRELESS};
 use super::{device, linked};
 use crate::objects::Objects;
+use crate::plain;
 
 pub(crate) const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
@@ -262,7 +263,7 @@ fn saved(objects: &Objects, profiles: &BTreeMap<String, Profile>) -> Vec<Saved> 
             };
             Some(Saved {
                 path: path.to_owned(),
-                id: profile.id(),
+                id: plain(&profile.id()),
                 kind,
                 active: active
                     .iter()
@@ -304,7 +305,7 @@ fn networks(objects: &Objects, wifi: &str, saved: &[Saved]) -> Vec<WifiNetwork> 
         let entry = networks
             .entry((ssid.clone(), protected))
             .or_insert_with(|| WifiNetwork {
-                name: String::from_utf8_lossy(&ssid).into_owned(),
+                name: plain(&String::from_utf8_lossy(&ssid)),
                 ssid,
                 strength: None,
                 security,
@@ -342,7 +343,7 @@ fn networks(objects: &Objects, wifi: &str, saved: &[Saved]) -> Vec<WifiNetwork> 
         }
         if !found {
             networks.push(WifiNetwork {
-                name: String::from_utf8_lossy(&ssid).into_owned(),
+                name: plain(&String::from_utf8_lossy(&ssid)),
                 ssid,
                 strength: None,
                 security: connection.profile.security(),

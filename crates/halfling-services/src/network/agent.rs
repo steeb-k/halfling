@@ -145,10 +145,20 @@ impl Agent {
         if flags & (ALLOW_INTERACTION | REQUEST_NEW) == 0 || !(self.can_ask)() {
             return reply(Err(NO_SECRETS));
         }
+        let management: String = profile.get(SECURITY, "key-mgmt").unwrap_or_default();
+        let methods: Vec<String> = profile.get(EAP, "eap").unwrap_or_default();
+        let hints: Vec<String> = arguments.child_value(3).get().unwrap_or_default();
         let kind = match setting.as_str() {
-            SECURITY if profile.kind() == WIFI => SecretKind::Wifi,
-            EAP => SecretKind::Enterprise(profile.get(EAP, "identity").unwrap_or_default()),
-            WIREGUARD => SecretKind::WireGuard,
+            // WEP's keys are others, and not what would be typed here.
+            SECURITY if profile.kind() == WIFI && !matches!(&*management, "none" | "ieee8021x") => {
+                SecretKind::Wifi
+            }
+            // A certificate's own password is not the account's.
+            EAP if !methods.iter().any(|m| m == "tls") => SecretKind::Enterprise(crate::plain(
+                &profile.get::<String>(EAP, "identity").unwrap_or_default(),
+            )),
+            // A key shared with one peer is not the private key.
+            WIREGUARD if !hints.iter().any(|h| h.starts_with("peers.")) => SecretKind::WireGuard,
             // Other kinds of VPN have secrets of their own shapes.
             _ => return reply(Err(NO_SECRETS)),
         };
@@ -157,7 +167,7 @@ impl Agent {
         self.waiting.borrow_mut().push(Waiting {
             request: SecretRequest {
                 id: self.last.get(),
-                name: profile.id(),
+                name: crate::plain(&profile.id()),
                 kind,
                 retry: flags & REQUEST_NEW != 0,
             },
@@ -276,6 +286,39 @@ mod tests {
         assert_eq!(sent.get(SECURITY, "psk"), Some("sesame123".to_owned()));
         assert!(!agent.answer(asked.id, None));
         assert!(!format!("{asked:?} {sent:?}").contains("sesame"));
+    }
+
+    #[test]
+    fn a_secret_of_another_shape_is_not_asked_for() {
+        let ask = |setting: &str, change: &dyn Fn(&mut Profile), hints: &[&str]| {
+            let mut profile = Profile::default();
+            profile.set("connection", "type", WIFI);
+            change(&mut profile);
+            let agent = agent(true);
+            let (send, _) = reply();
+            let hints: Vec<String> = hints.iter().map(|h| (*h).to_owned()).collect();
+            let arguments = Variant::tuple_from_iter([
+                profile.to_variant(),
+                ObjectPath::try_from("/s/1").unwrap().to_variant(),
+                setting.to_variant(),
+                hints.to_variant(),
+                1u32.to_variant(),
+            ]);
+            agent.call("GetSecrets", &arguments, send);
+            agent.requests().len()
+        };
+        assert_eq!(
+            ask(SECURITY, &|p| p.set(SECURITY, "key-mgmt", "none"), &[]),
+            0
+        );
+        assert_eq!(
+            ask(SECURITY, &|p| p.set(SECURITY, "key-mgmt", "sae"), &[]),
+            1
+        );
+        assert_eq!(ask(EAP, &|p| p.set(EAP, "eap", vec!["tls"]), &[]), 0);
+        assert_eq!(ask(EAP, &|p| p.set(EAP, "eap", vec!["peap"]), &[]), 1);
+        assert_eq!(ask(WIREGUARD, &|_| {}, &["peers.abc.preshared-key"]), 0);
+        assert_eq!(ask(WIREGUARD, &|_| {}, &["private-key"]), 1);
     }
 
     #[test]

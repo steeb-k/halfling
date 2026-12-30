@@ -202,8 +202,6 @@ pub struct Shell {
     power: halfling_services::power::Power,
     system_state: system::State,
     system_subscriptions: Option<(Subscription, Subscription, Subscription)>,
-    /// Whether a person can be asked something.
-    unlocked: Rc<std::cell::Cell<bool>>,
     osd: Osd,
     panel: QuickSettings,
     status_click: StatusClick,
@@ -315,7 +313,6 @@ impl SimpleComponent for Shell {
             power: halfling_services::power::Power::new(),
             system_state: system::State::default(),
             system_subscriptions: None,
-            unlocked: Rc::new(std::cell::Cell::new(true)),
             osd: Osd::default(),
             panel: QuickSettings::new(&input),
             status_click: StatusClick::default(),
@@ -743,7 +740,6 @@ impl Shell {
     /// a session that lost its own.
     fn check_lock(&mut self) {
         let (start, changed) = self.session_lock.check();
-        self.unlocked.set(!self.session_lock.locked);
         if start {
             log::warn!("the session is locked and the lock screen is gone; starting it again");
             session::start_locker_again(&self.config.session.lock_command);

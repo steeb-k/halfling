@@ -213,7 +213,7 @@ impl Bluetooth {
             .get()
             .and_then(|m| m.read(|o| o.property::<String>(path, DEVICE, "Alias")))
             .flatten()
-            .unwrap_or_else(|| "A device".into())
+            .map_or_else(|| "A device".into(), |name| crate::plain(&name))
     }
 
     fn control(&self) -> Option<&Rc<Control>> {
@@ -255,12 +255,32 @@ impl Bluetooth {
     }
 
     pub fn cancel_pairing(&self) {
+        let ours = self.control().is_some_and(|c| c.pairing().is_some());
         if let Some(control) = self.control() {
             control.cancel_pairing();
         }
-        if let Some((agent, _)) = self.0.agent.get() {
-            agent.clear(None);
+        let Some((agent, _)) = self.0.agent.get() else {
+            return;
+        };
+        // A pairing the other side began has nothing to cancel but the link:
+        // only taking the number off the screen would let it go on.
+        for request in agent.requests() {
+            if !ours && request.ask.is_display() {
+                dbus::call_system(
+                    NAME,
+                    &request.device,
+                    DEVICE,
+                    "Disconnect",
+                    Variant::tuple_from_iter(std::iter::empty::<Variant>()),
+                    |result| {
+                        if let Err(error) = result {
+                            log::warn!("cannot call a pairing off: {error}");
+                        }
+                    },
+                );
+            }
         }
+        agent.clear(None);
     }
 
     pub fn connect_device(&self, device: &str, on: bool) {
@@ -469,7 +489,7 @@ fn details(objects: &Objects) -> Snapshot {
                 .and_then(Variant::str)
                 .unwrap_or_default()
                 .to_owned(),
-            alias: text(p, "Alias"),
+            alias: crate::plain(&text(p, "Alias")),
             named: !text(p, "Name").is_empty(),
             address: text(p, "Address"),
             icon: text(p, "Icon"),

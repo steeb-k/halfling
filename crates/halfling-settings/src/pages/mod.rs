@@ -45,6 +45,8 @@ pub struct View {
     kept: Vec<Box<dyn Any>>,
     /// Instead of taking the page's keys out of the file and offering Undo.
     pub reset: Option<Box<dyn Fn()>>,
+    /// For a page of what the system keeps, with nothing of halfling's own.
+    pub no_reset: bool,
     /// The window rules page is also told about windows.
     pub rules: Option<Rc<rules::Page>>,
 }
@@ -59,6 +61,7 @@ impl View {
             shell: Vec::new(),
             kept: Vec::new(),
             reset: None,
+            no_reset: false,
             rules: None,
         }
     }

@@ -211,6 +211,16 @@ impl SessionLock {
         self.status() != Status::Unlocked
     }
 
+    /// The same look, for what is asked elsewhere than in the shell's own turn.
+    pub fn look(&self) -> impl Fn() -> bool + 'static {
+        let (files, niri) = (self.files.clone(), self.niri.clone());
+        move || {
+            files
+                .as_ref()
+                .is_some_and(|files| files.status(&niri) != Status::Unlocked)
+        }
+    }
+
     /// The lock screen is up, as the compositor has confirmed.
     pub fn shown(&self) -> bool {
         self.status() == Status::Locked

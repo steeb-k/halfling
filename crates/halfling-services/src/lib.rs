@@ -29,6 +29,22 @@ pub mod wallpaper;
 use std::fmt;
 use std::path::Path;
 
+/// A name that came from a device or network nearby, fit to be shown: nothing
+/// in it can end the text, break the line or turn its direction around.
+pub(crate) fn plain(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => char::REPLACEMENT_CHARACTER,
+            c if c.is_control() => char::REPLACEMENT_CHARACTER,
+            c => c,
+        })
+        .collect()
+}
+
 pub use bus::Failure;
 pub use halfling_ipc::state::Status;
 pub use secret::Secret;
@@ -94,5 +110,20 @@ impl Services {
             power_profile: self.power_profile.state(),
             brightness: self.brightness.state(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn names_from_the_air_are_made_harmless() {
+        assert_eq!(
+            plain("Caf\u{e9} \u{1f600} <b>&"),
+            "Caf\u{e9} \u{1f600} <b>&"
+        );
+        assert_eq!(plain("a\0b\n\x1b[31m"), "a\u{fffd}b\u{fffd}\u{fffd}[31m");
+        assert_eq!(plain("x\u{202e}y\u{2066}"), "x\u{fffd}y\u{fffd}");
     }
 }

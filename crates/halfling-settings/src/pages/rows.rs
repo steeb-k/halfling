@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use halfling_lockinfo::marker;
+use halfling_lockinfo::supervise::Status;
 use halfling_screen::prompt::{self, Question};
 use halfling_services::Secret;
 
@@ -21,13 +23,27 @@ pub struct Line {
     pub buttons: Vec<(&'static str, &'static str)>,
 }
 
+impl Line {
+    /// Whether a row for `other` only says something else.
+    fn same_row(&self, other: &Self) -> bool {
+        self.key == other.key && self.title == other.title && self.buttons == other.buttons
+    }
+}
+
+/// A row, what it holds that may change, and its buttons by id.
+struct Row {
+    row: adw::ActionRow,
+    icon: gtk::Image,
+    buttons: Vec<(&'static str, gtk::Button)>,
+}
+
 type Pressed = Rc<dyn Fn(&str, &'static str)>;
 
 /// A group whose rows come from [`Line`]s. It is hidden while it has none,
 /// unless told to stay.
 pub struct Lines {
     pub group: adw::PreferencesGroup,
-    rows: RefCell<Vec<adw::ActionRow>>,
+    rows: RefCell<Vec<Row>>,
     shown: RefCell<Option<Vec<Line>>>,
     pressed: Pressed,
     pub keep: bool,
@@ -57,33 +73,54 @@ impl Lines {
         if self.shown.borrow().as_ref() == Some(&lines) {
             return;
         }
-        for row in self.rows.borrow_mut().drain(..) {
-            self.group.remove(&row);
+        let before = self.shown.replace(None).unwrap_or_default();
+        if before.len() == lines.len() && before.iter().zip(&lines).all(|(a, b)| a.same_row(b)) {
+            for (row, line) in self.rows.borrow().iter().zip(&lines) {
+                row.row.set_subtitle(&line.subtitle);
+                row.icon.set_icon_name(Some(line.icon));
+            }
+            self.shown.replace(Some(lines));
+            return;
+        }
+        // The keyboard stays with the button it was on.
+        let mut focused = None;
+        for (row, line) in self.rows.borrow_mut().drain(..).zip(before) {
+            if let Some((id, _)) = row.buttons.iter().find(|(_, b)| b.has_focus()) {
+                focused = Some((line.key, *id));
+            }
+            self.group.remove(&row.row);
         }
         for line in &lines {
             let row = adw::ActionRow::new();
             row.set_use_markup(false);
             row.set_title(&line.title);
             row.set_subtitle(&line.subtitle);
-            if !line.icon.is_empty() {
-                row.add_prefix(&gtk::Image::from_icon_name(line.icon));
-            }
+            let icon = gtk::Image::from_icon_name(line.icon);
+            icon.set_visible(!line.icon.is_empty());
+            row.add_prefix(&icon);
+            let mut buttons = Vec::new();
             for &(id, label) in &line.buttons {
                 let button = button(label, &format!("{label}: {}", line.title));
                 if id.starts_with("destructive") {
                     button.add_css_class("destructive-action");
                 }
                 let (pressed, key) = (self.pressed.clone(), line.key.clone());
-                button.connect_clicked(move |button| {
+                button.connect_clicked(move |_| {
                     // The press may remake this row: not from inside it.
                     let (pressed, key) = (pressed.clone(), key.clone());
-                    let _ = button;
                     gtk::glib::idle_add_local_once(move || pressed(&key, id));
                 });
                 row.add_suffix(&button);
+                buttons.push((id, button));
             }
             self.group.add(&row);
-            self.rows.borrow_mut().push(row);
+            if let Some((_, button)) = buttons
+                .iter()
+                .find(|(id, _)| focused.as_ref() == Some(&(line.key.clone(), *id)))
+            {
+                button.grab_focus();
+            }
+            self.rows.borrow_mut().push(Row { row, icon, buttons });
         }
         self.group.set_visible(self.keep || !lines.is_empty());
         self.shown.replace(Some(lines));
@@ -124,17 +161,18 @@ pub fn confirm(
     dialog.present(Some(parent));
 }
 
-/// For Reset on a page that holds nothing of halfling's own.
-pub fn nothing_to_reset(over: &impl IsA<gtk::Widget>) -> Box<dyn Fn()> {
-    let over = over.clone().upcast::<gtk::Widget>();
-    Box::new(move || {
-        let dialog = adw::AlertDialog::new(
-            Some("Nothing to reset"),
-            Some("This page changes what the system keeps, not halfling's settings."),
-        );
-        dialog.add_response("close", "Close");
-        dialog.present(Some(&over));
-    })
+/// Whether the person at this window can be asked something now: not with the
+/// session locked, and not on a page that is not on screen.
+pub fn can_ask(page: &adw::PreferencesPage) -> impl Fn() -> bool + 'static {
+    let seen = page.downgrade();
+    let files = marker::Files::from_env();
+    let niri = marker::niri_instance();
+    move || {
+        let locked = files
+            .as_ref()
+            .is_some_and(|files| files.status(&niri) != Status::Unlocked);
+        !locked && seen.upgrade().is_some_and(|page| page.is_mapped())
+    }
 }
 
 /// A dialog with a page of preferences under a header bar.
@@ -158,13 +196,15 @@ pub fn sheet(
 /// A service's question, in a dialog over a page. It stays until the question
 /// is gone or another takes its place.
 #[derive(Default)]
-pub struct Asking(RefCell<Option<(Question, adw::Dialog)>>);
+pub struct Asking(RefCell<Option<((u64, Question), adw::Dialog)>>);
 
 impl Asking {
+    /// `question` with the number of its request: the same words asked again
+    /// are a new question, whose answer goes to the new request.
     pub fn show(
         &self,
         over: &impl IsA<gtk::Widget>,
-        question: Option<Question>,
+        question: Option<(u64, Question)>,
         chosen: impl Fn(&'static str, Option<Secret>) + 'static,
     ) {
         if self.0.borrow().as_ref().map(|open| &open.0) == question.as_ref() {
@@ -174,7 +214,7 @@ impl Asking {
             dialog.force_close();
         }
         let Some(question) = question else { return };
-        let card = prompt::card(&question, chosen);
+        let card = prompt::card(&question.1, chosen);
         for set in [
             gtk::Widget::set_margin_top,
             gtk::Widget::set_margin_bottom,

@@ -28,7 +28,8 @@ struct Page {
     wired: Lines,
     vpn: Lines,
     syncing: std::cell::Cell<bool>,
-    said: RefCell<Option<String>>,
+    /// A title and what is said under it.
+    said: RefCell<Option<(&'static str, String)>>,
     snapshot: RefCell<Snapshot>,
 }
 
@@ -39,6 +40,32 @@ fn signal(strength: Option<u8>) -> (&'static str, &'static str) {
         Some(s) if s >= 45 => ("network-wireless-signal-good-symbolic", "Good"),
         Some(s) if s >= 20 => ("network-wireless-signal-ok-symbolic", "Fair"),
         Some(_) => ("network-wireless-signal-weak-symbolic", "Weak"),
+    }
+}
+
+const FAILED: &str = "That did not work";
+
+/// Tells networks apart as the service does: an open one that goes by a
+/// protected one's name is another network.
+fn key(network: &WifiNetwork) -> String {
+    use std::fmt::Write as _;
+    let mut key = String::from(if network.security == Security::Open {
+        "open "
+    } else {
+        "safe "
+    });
+    for byte in &network.ssid {
+        let _ = write!(key, "{byte:02x}");
+    }
+    key
+}
+
+/// The name, or something to see where it has none.
+fn title(network: &WifiNetwork) -> String {
+    if network.name.trim().is_empty() {
+        "Network with a blank name".into()
+    } else {
+        network.name.clone()
     }
 }
 
@@ -75,9 +102,9 @@ fn wifi_line(network: &WifiNetwork) -> Line {
         buttons.push(("details", "Details"));
     }
     Line {
-        key: network.name.clone(),
+        key: key(network),
         icon,
-        title: network.name.clone(),
+        title: title(network),
         subtitle: about.join(" · "),
         buttons,
     }
@@ -136,14 +163,11 @@ impl Page {
                 ..Line::default()
             }),
         }
-        if let Some(error) = snapshot
-            .error
-            .clone()
-            .or_else(|| self.said.borrow().clone())
-        {
+        let error = snapshot.error.clone().map(|error| (FAILED, error));
+        if let Some((title, text)) = error.or_else(|| self.said.borrow().clone()) {
             messages.push(Line {
-                title: "That did not work".into(),
-                subtitle: error,
+                title: title.into(),
+                subtitle: text,
                 buttons: vec![("dismiss", "Dismiss")],
                 ..Line::default()
             });
@@ -172,6 +196,11 @@ impl Page {
         } else {
             Vec::new()
         });
+        // Rescan is there also when nothing was found.
+        self.wifi.group.set_visible(on);
+        self.wifi
+            .group
+            .set_description((on && details.networks.is_empty()).then_some("No networks found"));
         self.connection
             .show(details.wifi_link.as_ref().map_or_else(Vec::new, link_lines));
 
@@ -240,7 +269,7 @@ impl Page {
 
     fn report<T>(&self, result: Result<T, halfling_services::Error>) {
         self.said
-            .replace(result.err().map(|error| error.to_string()));
+            .replace(result.err().map(|error| (FAILED, error.to_string())));
         self.refresh();
     }
 
@@ -254,18 +283,22 @@ impl Page {
             .cloned()
     }
 
-    fn press_wifi(self: &Rc<Self>, name: &str, id: &str) {
+    fn press_wifi(self: &Rc<Self>, pressed: &str, id: &str) {
         let found = self
             .snapshot
             .borrow()
             .details
             .networks
             .iter()
-            .find(|n| n.name == name)
+            .find(|n| key(n) == pressed)
             .cloned();
         let Some(network) = found else { return };
         match id {
-            "connect" if network.saved.is_some() || !network.security.needs_password() => {
+            "connect"
+                if network.saved.is_some()
+                    || !(network.security.needs_password()
+                        || network.security == Security::Enterprise) =>
+            {
                 let result = self.network.connect(&network, &Credentials::None);
                 self.report(result);
             }
@@ -332,7 +365,7 @@ const SECURITIES: [(Security, &str); 4] = [
 /// Asks what is needed for a network not yet saved: `None` for a hidden one.
 fn connect_dialog(page: &Rc<Page>, network: Option<WifiNetwork>) {
     let title = match &network {
-        Some(network) => format!("Connect to {}", network.name),
+        Some(network) => format!("Connect to {}", title(network)),
         None => "Hidden network".into(),
     };
     let dialog = adw::AlertDialog::new(Some(&title), None);
@@ -359,6 +392,7 @@ fn connect_dialog(page: &Rc<Page>, network: Option<WifiNetwork>) {
     let certificate = adw::ActionRow::new();
     certificate.set_title("CA certificate (optional)");
     certificate.set_use_markup(false);
+    certificate.set_subtitle("Without one, another network of this name could learn the password");
     let choose = rows::button("Choose…", "Choose a CA certificate file");
     certificate.add_suffix(&choose);
     let file: Rc<RefCell<Option<String>>> = Rc::default();
@@ -589,7 +623,7 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
     body.add(&actions);
 
     let dialog = rows::sheet(&page.widget, &saved.id, &body);
-    let active = saved.active.is_some();
+    let (active, was_metered) = (saved.active.is_some(), profile.metered());
     let (weak, path, sheet) = (Rc::downgrade(page), saved.path.clone(), dialog.clone());
     apply.connect_clicked(move |_| {
         let Some(page) = weak.upgrade() else { return };
@@ -610,22 +644,30 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
                     (now6 != before.1).then_some(now6),
                 )
             });
-        let result = page.network.edit(&path, active, move |profile| {
-            profile.set_autoconnect(autoconnect);
-            profile.set_metered(metered);
-            if let Some(mac) = &mac {
-                profile.set_mac(mac);
-            }
-            if let Some((v4, v6)) = &ip {
-                if let Some(v4) = v4 {
-                    profile.set_ip(Family::V4, v4)?;
+        // Connecting by itself is about the next time only.
+        let takes_connecting = metered != was_metered
+            || mac.as_ref().is_some_and(|mac| *mac != before)
+            || ip
+                .as_ref()
+                .is_some_and(|(v4, v6)| v4.is_some() || v6.is_some());
+        let result = page
+            .network
+            .edit(&path, active && takes_connecting, move |profile| {
+                profile.set_autoconnect(autoconnect);
+                profile.set_metered(metered);
+                if let Some(mac) = &mac {
+                    profile.set_mac(mac);
                 }
-                if let Some(v6) = v6 {
-                    profile.set_ip(Family::V6, v6)?;
+                if let Some((v4, v6)) = &ip {
+                    if let Some(v4) = v4 {
+                        profile.set_ip(Family::V4, v4)?;
+                    }
+                    if let Some(v6) = v6 {
+                        profile.set_ip(Family::V6, v6)?;
+                    }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            });
         match result {
             Ok(()) => {
                 sheet.close();
@@ -694,15 +736,15 @@ fn import_dialog(page: &Rc<Page>) {
                     let result = page.network.import(&import);
                     page.report(result);
                     if !import.ignored.is_empty() {
-                        page.said.replace(Some(format!(
-                            "Imported, leaving out {}",
-                            import.ignored.join(", ")
+                        page.said.replace(Some((
+                            "Imported, but not everything in the file",
+                            format!("Left out: {}", import.ignored.join(", ")),
                         )));
                         page.refresh();
                     }
                 }
                 Err(problem) => {
-                    page.said.replace(Some(problem));
+                    page.said.replace(Some((FAILED, problem)));
                     page.refresh();
                 }
             }
@@ -716,9 +758,12 @@ fn answer_secrets(
     network: &Network,
     over: &adw::PreferencesPage,
 ) -> halfling_services::Subscription {
-    let seen = over.downgrade();
+    let (can_ask, seen) = (rows::can_ask(over), over.downgrade());
     network.serve_secrets("dev.halfling.Settings", move || {
-        seen.upgrade().is_some_and(|page| page.is_mapped())
+        let window = seen
+            .upgrade()
+            .and_then(|page| page.root().and_downcast::<gtk::Window>());
+        can_ask() && window.is_some_and(|window| window.is_active())
     });
     let (service, over) = (network.clone(), over.downgrade());
     let asking = rows::Asking::default();
@@ -726,7 +771,8 @@ fn answer_secrets(
         let Some(over) = over.upgrade() else { return };
         let first = requests.first();
         let (service, id) = (service.clone(), first.map_or(0, |r| r.id));
-        asking.show(&over, first.map(Question::secret), move |choice, typed| {
+        let question = first.map(|r| (id, Question::secret(r)));
+        asking.show(&over, question, move |choice, typed| {
             let typed = typed.filter(|t| choice == prompt::YES && !t.is_empty());
             if choice == prompt::NO || typed.is_some() {
                 service.answer_secret(id, typed);
@@ -839,13 +885,24 @@ pub fn build() -> View {
     // Look again whenever the page is come to.
     let service = network.clone();
     widget.connect_map(move |_| service.scan());
+    // And from time to time while it is looked at.
+    let (service, seen) = (network.clone(), widget.downgrade());
+    gtk::glib::timeout_add_seconds_local(20, move || {
+        let Some(page) = seen.upgrade() else {
+            return gtk::glib::ControlFlow::Break;
+        };
+        if page.is_mapped() && service.details().attempt == Attempt::None {
+            service.scan();
+        }
+        gtk::glib::ControlFlow::Continue
+    });
 
     page.refresh();
     let held = page.clone();
     let subscription = network.subscribe_details(move |snapshot| held.show(snapshot));
     let secrets = answer_secrets(&network, &widget);
     let mut view = View::new(&widget);
-    view.reset = Some(rows::nothing_to_reset(&widget));
+    view.no_reset = true;
     view.keep((page, subscription, secrets));
     view
 }

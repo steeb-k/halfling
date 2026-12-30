@@ -22,6 +22,7 @@ use relm4::adw;
 pub use model::{StatusClick, corner};
 
 use crate::app::Msg;
+use crate::app::system::SystemMsg;
 use crate::bar::Update;
 use crate::bar::status::{battery_indicator, volume_icon};
 use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
@@ -78,7 +79,7 @@ pub struct QuickSettings {
     mute: gtk::ToggleButton,
     /// Where a password or a pairing is asked, and what is being asked.
     question: gtk::Box,
-    asked: RefCell<Option<Question>>,
+    asked: RefCell<Option<(u64, Question)>>,
     /// Why the last switch did nothing.
     message: gtk::Label,
     volume: SliderRow,
@@ -230,6 +231,12 @@ impl QuickSettings {
         });
         window.add_controller(keys);
 
+        // A question on it is then told in a notification, or dropped.
+        let to_shell = shell.clone();
+        window.connect_hide(move |_| {
+            let _ = to_shell.send(Msg::System(SystemMsg::Asked));
+        });
+
         // niri gives a newly mapped on-demand surface the keyboard, and takes
         // it away on a click or a focus change elsewhere; GTK shows that here.
         let had_focus = Rc::new(Cell::new(false));
@@ -323,6 +330,10 @@ impl QuickSettings {
             self.window.present();
             // Nothing is highlighted until Tab is pressed.
             gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+            // But what is asked for can be typed at once.
+            if self.question.is_visible() {
+                self.question.child_focus(gtk::DirectionType::TabForward);
+            }
         }
         if power {
             self.power.open();
@@ -339,16 +350,18 @@ impl QuickSettings {
     }
 
     /// Shows `question` above the switches, or takes it away. The same one
-    /// again is left as it is, with what has been typed.
+    /// again, by its `key`, is left as it is, with what has been typed.
     pub fn ask(
         &self,
+        key: u64,
         question: Option<&Question>,
         chosen: impl Fn(&'static str, Option<Secret>) + 'static,
     ) {
-        if self.asked.borrow().as_ref() == question {
+        let asked = question.map(|question| (key, question.clone()));
+        if *self.asked.borrow() == asked {
             return;
         }
-        self.asked.replace(question.cloned());
+        self.asked.replace(asked);
         while let Some(child) = self.question.first_child() {
             self.question.remove(&child);
         }

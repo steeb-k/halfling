@@ -118,12 +118,12 @@ pub enum Request {
     PowerProfile {
         action: ProfileAction,
     },
-    /// Open the settings application, or raise it.
     /// The power button or the suspend key was pressed, where halfling is
     /// the one to act on it.
     PowerKey {
         key: PowerKey,
     },
+    /// Open the settings application, or raise it.
     Settings {
         page: Option<SettingsPage>,
     },

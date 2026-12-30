@@ -3,7 +3,6 @@
 //! [`System`], so that tests do none of it.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -152,9 +151,7 @@ pub fn leave_accent_for_greeter(accent: Accent) {
     if fs::read_to_string(&file).is_ok_and(|known| known == text) {
         return;
     }
-    let written = fs::write(&file, text)
-        .and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o640)));
-    if let Err(error) = written {
+    if let Err(error) = halfling_screen::backdrop::write_accent(&dir, accent) {
         log::warn!("{}: {error}", file.display());
     }
 }

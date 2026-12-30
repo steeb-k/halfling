@@ -78,15 +78,16 @@ impl Power {
     }
 
     /// What logind is to be told to leave to halfling: the `what` of an
-    /// inhibitor, empty for none.
-    pub fn inhibits(&self) -> String {
+    /// inhibitor, empty for none. Without a lid that can be followed (`lid`),
+    /// the lid stays logind's: nobody else would act on it.
+    pub fn inhibits(&self, lid: bool) -> String {
         [
             (self.button != PowerAction::System, "handle-power-key"),
             (
                 self.suspend_key != PowerAction::System,
                 "handle-suspend-key",
             ),
-            (self.handles_lid(), "handle-lid-switch"),
+            (lid && self.handles_lid(), "handle-lid-switch"),
         ]
         .iter()
         .filter(|(on, _)| *on)
@@ -137,7 +138,7 @@ mod tests {
         let mut niri = Niri::default();
         power.apply(&mut niri);
         assert_eq!(niri, Niri::default());
-        assert_eq!(power.inhibits(), "");
+        assert_eq!(power.inhibits(true), "");
     }
 
     #[test]
@@ -153,7 +154,8 @@ mod tests {
         let bind = &niri.binds["XF86PowerOff"];
         assert!(bind.allow_when_locked && bind.action == "spawn");
         assert!(!niri.binds.contains_key("XF86Sleep"));
-        assert_eq!(power.inhibits(), "handle-power-key:handle-lid-switch");
+        assert_eq!(power.inhibits(true), "handle-power-key:handle-lid-switch");
+        assert_eq!(power.inhibits(false), "handle-power-key");
         // The owner's own bind is kept.
         let mut niri = Niri::default();
         niri.binds.insert("XF86PowerOff".into(), Bind::default());

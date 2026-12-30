@@ -22,6 +22,10 @@ const UNAVAILABLE: u32 = 20;
 const ACTIVATED: u32 = 100;
 const FAILED: u32 = 120;
 
+// And an active connection's.
+const ACTIVE_UP: u32 = 2;
+const ACTIVE_ENDED: u32 = 4;
+
 /// Why something did not work, in words for a person.
 pub fn explain(failure: &Failure) -> String {
     let name = failure.name.as_str();
@@ -49,6 +53,22 @@ fn reason(number: u32, password: bool) -> String {
         53 => "The network is out of range".into(),
         5 | 15..=17 => "The network gave no address".into(),
         36 => "The network device went away".into(),
+        n => format!("Could not connect (NetworkManager reason {n})"),
+    }
+}
+
+/// Why an active connection ended, from NetworkManager's reason.
+fn ended(number: u32) -> String {
+    match number {
+        2 => "It was disconnected".into(),
+        3 => "The network device lost its connection".into(),
+        5 => "The network gave no address".into(),
+        6 | 7 => "It took too long".into(),
+        8 => "The VPN service could not start".into(),
+        9 => "The password or key it needs was not given".into(),
+        10 => "The password or key was not accepted".into(),
+        11 => "The connection was deleted".into(),
+        12 => "The connection it goes over failed".into(),
         n => format!("Could not connect (NetworkManager reason {n})"),
     }
 }
@@ -280,7 +300,13 @@ impl Control {
     pub fn scan(self: &Rc<Self>, device: &str) {
         let none = glib::VariantDict::new(None).end();
         let arguments = Variant::tuple_from_iter([none]);
-        self.simply(device, WIRELESS, "RequestScan", Some(arguments));
+        // Refused when the last one was a moment ago or is still going: what
+        // is found then is just as fresh, so there is nothing to tell.
+        self.call(device, WIRELESS, "RequestScan", Some(arguments), |result| {
+            if let Err(failure) = result {
+                log::debug!("RequestScan: {}", failure.message);
+            }
+        });
     }
 
     fn begin(&self, name: &str, device: &str, added: bool, password: bool) -> u64 {
@@ -308,7 +334,12 @@ impl Control {
             .borrow()
             .saved
             .get(connection)
-            .map(|c| (c.profile.id(), c.profile.security() != Security::Open))
+            .map(|c| {
+                (
+                    crate::plain(&c.profile.id()),
+                    c.profile.security() != Security::Open,
+                )
+            })
             .unwrap_or_default();
         let number = self.begin(&name, device, false, password);
         if let Some(running) = &mut self.state.borrow_mut().running {
@@ -407,11 +438,8 @@ impl Control {
     /// A device went from one state to another.
     pub fn device_state(self: &Rc<Self>, device: &str, new: u32, why: u32) {
         let mut state = self.state.borrow_mut();
-        let ours = state
-            .running
-            .as_ref()
-            .is_some_and(|r| r.device == device || r.device == "/");
-        if !ours {
+        // One for any device is followed by its active connection instead.
+        if state.running.as_ref().is_none_or(|r| r.device != device) {
             return;
         }
         let failed = new == FAILED || (new == UNAVAILABLE && why != 0);
@@ -434,6 +462,29 @@ impl Control {
                 self.delete(&connection);
             }
         }
+        (self.changed)();
+    }
+
+    /// An active connection went to another state: what is asked for on any
+    /// device, such as a VPN, comes up or fails there.
+    pub fn active_state(&self, active: &str, new: u32, why: u32) {
+        let mut state = self.state.borrow_mut();
+        let ours = state
+            .running
+            .as_ref()
+            .is_some_and(|r| r.device == "/" && r.active.as_deref() == Some(active));
+        if !ours || !matches!(new, ACTIVE_UP | ACTIVE_ENDED) {
+            return;
+        }
+        let Some(running) = state.running.take() else {
+            return;
+        };
+        state.attempt = if new == ACTIVE_UP {
+            Attempt::None
+        } else {
+            Attempt::Failed(running.name, ended(why))
+        };
+        drop(state);
         (self.changed)();
     }
 
@@ -560,6 +611,40 @@ mod tests {
         assert_eq!(fake.methods(), ["AddAndActivateConnection"]);
         control.dismiss();
         assert_eq!(control.attempt(), Attempt::None);
+    }
+
+    #[test]
+    fn a_vpn_is_followed_by_its_active_connection() {
+        let start = || {
+            let (fake, control) = setup();
+            control.activate("/s/1", "/", "/");
+            fake.answer(
+                "ActivateConnection",
+                Ok(Variant::tuple_from_iter([path("/a/7")
+                    .unwrap()
+                    .to_variant()])),
+            );
+            // Some other device or connection says nothing about it.
+            control.device_state("/d/w", ACTIVATED, 0);
+            control.active_state("/a/6", ACTIVE_ENDED, 2);
+            control.active_state("/a/7", 1, 0);
+            assert!(matches!(control.attempt(), Attempt::Connecting(_)));
+            control
+        };
+        let control = start();
+        control.active_state("/a/7", ACTIVE_UP, 1);
+        assert_eq!(control.attempt(), Attempt::None);
+        let control = start();
+        control.active_state("/a/7", ACTIVE_ENDED, 9);
+        assert!(matches!(control.attempt(), Attempt::Failed(_, m) if m.contains("not given")));
+    }
+
+    #[test]
+    fn a_scan_refused_is_no_news() {
+        let (fake, control) = setup();
+        control.scan("/d/w");
+        fake.answer("RequestScan", refused("x.NotAllowed"));
+        assert_eq!(control.error(), None);
     }
 
     #[test]

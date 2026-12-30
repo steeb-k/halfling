@@ -173,7 +173,20 @@ fn parse(bytes: &[u8]) -> Option<Canvas> {
 /// there. Nothing at the target is opened or followed: a link there is
 /// replaced, not written through.
 pub fn write(dir: &Path, name: &str, canvas: &Canvas, mode: u32) -> io::Result<()> {
-    let bytes = encode(canvas).ok_or(io::ErrorKind::InvalidInput)?;
+    put(
+        dir,
+        name,
+        &encode(canvas).ok_or(io::ErrorKind::InvalidInput)?,
+        mode,
+    )
+}
+
+/// Leaves the accent for the login screen, as carefully as the copy.
+pub fn write_accent(dir: &Path, accent: Accent) -> io::Result<()> {
+    put(dir, LOGIN_ACCENT, accent.text().as_bytes(), 0o640)
+}
+
+fn put(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
     let temporary = dir.join(format!(".{name}.{}", std::process::id()));
     let _ = fs::remove_file(&temporary);
     // A new file, never one that is there or one a link leads to.
@@ -185,7 +198,7 @@ pub fn write(dir: &Path, name: &str, canvas: &Canvas, mode: u32) -> io::Result<(
     let written = file
         // Whatever the umask took away.
         .set_permissions(Permissions::from_mode(mode))
-        .and_then(|()| file.write_all(&bytes))
+        .and_then(|()| file.write_all(bytes))
         .and_then(|()| fs::rename(&temporary, dir.join(name)));
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
