@@ -18,6 +18,7 @@
   gnome,
   librsvg,
   webp-pixbuf-loader,
+  xkeyboard_config,
 }:
 let
   root = ../.;
@@ -69,6 +70,9 @@ rustPlatform.buildRustPackage {
   # For the tests, and for the wrappers below.
   env.GDK_PIXBUF_MODULE_FILE = pixbufLoaders;
   env.HALFLING_NEEDS_WEBP = "1";
+  # The names of keyboard layouts and their options, for the settings
+  # application.
+  env.HALFLING_XKB_RULES = "${xkeyboard_config}/share/X11/xkb/rules/evdev.lst";
 
   # The tests check the generated config with the real niri.
   nativeCheckInputs = [ niri ];

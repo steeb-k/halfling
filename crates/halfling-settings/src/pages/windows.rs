@@ -457,15 +457,39 @@ pub fn scalar(width: PresetWidth) -> Scalar {
 
 /// One width in a row: what it is a measure of, and how much.
 struct Width {
-    row: adw::ActionRow,
+    row: adw::PreferencesRow,
+    /// The second line: the controls, and room for one more at its end.
+    controls: gtk::Box,
+    note: gtk::Label,
     kind: gtk::DropDown,
     spin: gtk::SpinButton,
 }
 
 /// `kinds` are what the list offers; the first of three is "each window's own".
 fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
-    let row = adw::ActionRow::new();
+    // Two lines: in one, the controls are wider than a small window leaves.
+    let row = adw::PreferencesRow::new();
     row.set_title(title);
+    row.set_activatable(false);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    body.set_margin_top(8);
+    body.set_margin_bottom(8);
+    body.set_margin_start(12);
+    body.set_margin_end(12);
+    let name = gtk::Label::new(Some(title));
+    name.set_xalign(0.0);
+    name.set_wrap(true);
+    let note = gtk::Label::new(None);
+    note.set_xalign(0.0);
+    note.set_wrap(true);
+    note.add_css_class("caption");
+    note.add_css_class("dim-label");
+    note.set_visible(false);
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    body.append(&name);
+    body.append(&note);
+    body.append(&controls);
+    row.set_child(Some(&body));
     let mut kinds = vec!["Percent", "Pixels"];
     if auto {
         kinds.insert(0, "Window's own");
@@ -497,9 +521,15 @@ fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
             spin.set_visible(false);
         }
     }
-    row.add_suffix(&kind);
-    row.add_suffix(&spin);
-    Width { row, kind, spin }
+    controls.append(&kind);
+    controls.append(&spin);
+    Width {
+        row,
+        controls,
+        note,
+        kind,
+        spin,
+    }
 }
 
 /// What the two controls of a width row say.
@@ -642,10 +672,11 @@ impl Widths {
             group.remove(&row);
         }
         let mut rows = Vec::new();
-        let note = |row: &adw::ActionRow, at: usize| {
+        let note = |width: &Width, at: usize| {
             if theirs[at] {
-                row.set_subtitle("Set in user.kdl, which wins");
-                row.set_sensitive(false);
+                width.note.set_label("Set in user.kdl, which wins");
+                width.note.set_visible(true);
+                width.row.set_sensitive(false);
             }
         };
 
@@ -654,7 +685,7 @@ impl Widths {
             DefaultWidth::Width(width) => Some(width),
         };
         let width = width_row("Width of a new column", true, value);
-        note(&width.row, 0);
+        note(&width, 0);
         self.connect(&width, true, |page, width| {
             let value = width.map_or_else(|| Scalar::Text("auto".into()), scalar);
             page.write(DEFAULT_WIDTH, value);
@@ -671,7 +702,7 @@ impl Widths {
         {
             for (index, value) in widths.iter().enumerate() {
                 let width = width_row(&format!("{name} {}", index + 1), false, Some(*value));
-                note(&width.row, at + 1);
+                note(&width, at + 1);
                 self.connect(&width, false, move |page, width| {
                     let mut all = list.of(&page.store.loaded().config);
                     if let (Some(width), Some(slot)) = (width, all.get_mut(index)) {
@@ -694,7 +725,9 @@ impl Widths {
                         }
                     }
                 });
-                width.row.add_suffix(&remove);
+                remove.set_hexpand(true);
+                remove.set_halign(gtk::Align::End);
+                width.controls.append(&remove);
                 group.add(&width.row);
                 rows.push((group.clone(), width.row.upcast()));
             }

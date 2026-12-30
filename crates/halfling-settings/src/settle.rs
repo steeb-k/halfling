@@ -29,9 +29,10 @@ impl Settle {
     /// Runs `work` once nothing newer has come for a while.
     pub fn put(&self, work: impl FnOnce() + 'static) {
         self.cancel();
-        let slot = Rc::downgrade(&self.0);
+        // Kept alive by the wait, so that a row rebuilt meanwhile loses nothing.
+        let slot = self.0.clone();
         let source = glib::timeout_add_local_once(SETTLE, move || {
-            let waiting = slot.upgrade().and_then(|slot| slot.borrow_mut().take());
+            let waiting = slot.borrow_mut().take();
             if let Some(waiting) = waiting {
                 (waiting.work)();
             }
