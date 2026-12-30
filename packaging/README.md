@@ -1,0 +1,167 @@
+# Packaging halfling
+
+What a package has to install, what has to be running, and how to try halfling
+without changing the login or lock setup you already have. NixOS users do not
+need this: the flake's module does it.
+
+`arch/halfling/` builds halfling for Arch Linux. `arch/niri-halfling/` builds
+niri with halfling's patches, which is optional.
+
+```sh
+cd packaging/arch/halfling
+makepkg -si
+```
+
+## Files
+
+`@bindir@`, `@datadir@`, `@libexecdir@`, `@niri@` and `@agreety@` in the files of
+`data/` are to be filled in.
+
+| From | To (Arch) | Notes |
+|---|---|---|
+| `target/release/halfling`, `halflingctl`, `halfling-settings`, `halfling-terminal`, `halfling-lock`, `halfling-lockd`, `halfling-greeter`, `halfling-greeter-auth` | `/usr/bin/` | none is setuid |
+| `data/halfling-session`, `data/halfling-greeter-session` | `/usr/bin/` | scripts |
+| `data/halfling.desktop` | `/usr/share/wayland-sessions/` | the "halfling" login session |
+| `data/halfling.service`, `halfling-lockd.service`, `halfling-terminal.service` | `/usr/lib/systemd/user/` | |
+| `halfling-polkit-agent.service` (in `arch/halfling/`) | `/usr/lib/systemd/user/` | polkit-gnome's agent |
+| `session-only.conf` (in `arch/halfling/`) | `/usr/lib/systemd/user/<unit>.service.d/10-session-only.conf` | for the shell, the lock daemon and the agent |
+| links to `halfling.service` and `halfling-polkit-agent.service` | `/usr/lib/systemd/user/graphical-session.target.wants/` | the shell's unit brings the lock daemon |
+| `data/pam/halfling-lock`, `halfling-lock-fingerprint`, `halfling-lock-face` | `/etc/pam.d/` | the lock screen |
+| `data/pam/halfling-greeter-fingerprint`, `halfling-greeter-face` | `/etc/pam.d/` | used by the login screen only |
+| `data/pam/greetd.example` | `/usr/share/doc/halfling/` | **never** installed over `/etc/pam.d/greetd` |
+| `crates/halfling-greeter/src/greeter.kdl` | `/usr/share/halfling/` | the login screen's niri config |
+| `data/halfling-greeter-recover` | `/usr/lib/halfling/` | run as root by the unit below |
+| `data/halfling-greeter-recover.service`, `.path` | `/usr/lib/systemd/system/` | installed, not enabled |
+| `data/wallpapers/*.svg` | `/usr/share/backgrounds/halfling/` | |
+| `data/wallpapers/halfling.xml` | `/usr/share/gnome-background-properties/` | |
+| `data/dev.halfling.Settings.desktop` | `/usr/share/applications/` | |
+| `packaging/README.md` | `/usr/share/doc/halfling/` | this file |
+| `LICENSE` | `/usr/share/licenses/halfling/` | |
+
+niri's configuration is not installed: halfling writes it into the user's
+`~/.config/niri` when the session starts.
+
+The `session-only.conf` drop-in and the links are there so that installing the
+package changes nothing in other sessions: `halfling-session` sets
+`HALFLING_SESSION`, and the units ask for it. A distribution that wants the units
+in every niri session can leave the drop-ins out.
+
+The Arch package uses the stock `wf-recorder`. halfling then records
+the pointer always and uses more CPU on a still screen; `nix/wf-recorder.patch`
+removes both limits.
+
+## What has to be running
+
+| Service | For | Without it |
+|---|---|---|
+| systemd with logind, and a user manager | everything | halfling does not work |
+| `halfling-lockd.service` (user) | locking before sleep and on `loginctl lock-session` | the session can suspend unlocked |
+| PipeWire with `pipewire-pulse` (or PulseAudio) | volume, recording sound | no volume control |
+| NetworkManager | the Network page and status | unavailable |
+| UPower | battery, lid | unavailable |
+| power-profiles-daemon (or a program that provides its interface) | power mode | unavailable |
+| BlueZ (`bluetooth.service`) | Bluetooth | unavailable |
+| fprintd | fingerprint | password only |
+
+Do not run a second notification server (mako, dunst, swaync) in the same
+session: halfling is one.
+
+## Locking
+
+`halfling-lockd` holds a logind delay inhibitor. Before the machine sleeps, and
+on `loginctl lock-session`, it starts `halfling-lock` (or `[session]
+lock_command`) in a unit of its own, and lets sleep go when the compositor has
+confirmed the lock, or after 4.5 s at most (with logind's default
+`InhibitDelayMaxSec` of 5 s). It also starts a new locker when one dies with the
+session locked. It cannot unlock. `[idle] lock_before_sleep = false` turns the
+first of these off.
+
+`halfling.service` wants it, so it runs wherever the shell was started. To run it
+without the shell: `systemctl --user enable halfling-lockd`.
+
+**If the lock screen is stuck**, switch to a console (Ctrl+Alt+F3), log in and
+run `pkill -USR1 -x halfling-lock` (or with `sudo` for another account).
+
+## Trying it without replacing anything
+
+1. Install the package. Do not touch greetd or your lock setup.
+2. Log out and choose the "halfling" session at your login screen.
+
+halfling does not overwrite a niri config you wrote. In an account that has one,
+niri starts with it, and whatever it starts (another bar, another notification
+server) starts too. The simplest way round that is a **second user account** for
+the trial: it has no config yet, so halfling writes one.
+
+```sh
+sudo useradd -m -s /bin/bash halftry
+sudo passwd halftry
+```
+
+In your own account instead: `halflingctl niri adopt` moves your `config.kdl`
+aside to `config.kdl.pre-halfling`, **for every niri session**, until you move it
+back. halfling also writes the desktop's color scheme and accent color
+(`org.gnome.desktop.interface`), which your other sessions read.
+
+## The login screen
+
+This replaces what you log in with. Keep a console logged in while you try it,
+and keep copies of both files:
+
+```sh
+sudo cp -a /etc/greetd/config.toml /etc/greetd/config.toml.before
+sudo cp -a /etc/pam.d/greetd /etc/pam.d/greetd.before
+sudo install -m644 /usr/share/doc/halfling/greetd.example /etc/pam.d/greetd
+sudo install -d -m700 -o greeter -g greeter /var/lib/halfling-greeter
+echo 'd /run/halfling-greeter 0755 greeter greeter' | sudo tee /etc/tmpfiles.d/halfling-greeter.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/halfling-greeter.conf
+sudo systemctl enable --now halfling-greeter-recover.path
+```
+
+In the example, remove the `pam_exec` line of a fingerprint or face you do not
+use. Then, in `/etc/greetd/config.toml`, set `command =
+"halfling-greeter-session"` under `[default_session]`, and restart greetd from
+the console (this ends the graphical session).
+
+For the wallpaper on the login screen, per user:
+
+```sh
+sudo install -d -m 0755 /var/cache/halfling-wallpaper
+sudo install -d -o "$USER" -g greeter -m 2750 "/var/cache/halfling-wallpaper/$USER"
+```
+
+The way back:
+
+```sh
+sudo cp -a /etc/greetd/config.toml.before /etc/greetd/config.toml
+sudo cp -a /etc/pam.d/greetd.before /etc/pam.d/greetd
+sudo systemctl disable --now halfling-greeter-recover.path
+sudo systemctl restart greetd
+```
+
+## Removing everything
+
+First the login screen, if you set it up (above). Then:
+
+```sh
+sudo pacman -Rns halfling
+sudo rm -rf /var/lib/halfling-greeter /var/cache/halfling-wallpaper /etc/tmpfiles.d/halfling-greeter.conf
+```
+
+`pacman` keeps a changed PAM file as `/etc/pam.d/halfling-*.pacsave`. In each
+account that used halfling:
+
+```sh
+rm -rf ~/.config/halfling ~/.local/state/halfling ~/.cache/halfling
+```
+
+halfling's niri files are `~/.config/niri/config.kdl` (only if its first line
+says halfling wrote it), `~/.config/niri/halfling/` and
+`~/.config/niri/user.kdl`. If you used `adopt`, move
+`config.kdl.pre-halfling` back to `config.kdl`. To undo the color settings:
+
+```sh
+gsettings reset org.gnome.desktop.interface color-scheme
+gsettings reset org.gnome.desktop.interface accent-color
+```
+
+A trial account goes with `sudo userdel -r halftry`.
