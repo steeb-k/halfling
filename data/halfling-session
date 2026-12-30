@@ -7,4 +7,10 @@ fi
 printf '%s\n' "$output" >&2
 # For `journalctl -t halfling-session`; the display manager may discard stderr.
 logger -t halfling-session -- "$output" 2>/dev/null || true
-exec niri-session
+# Units can tell this session from another niri session by it: where a package
+# enables them for everybody, they ask for it (see packaging/).
+export HALFLING_SESSION=1
+niri-session
+status=$?
+systemctl --user unset-environment HALFLING_SESSION 2>/dev/null || true
+exit $status
