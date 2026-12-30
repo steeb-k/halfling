@@ -15,6 +15,7 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       halfling = pkgs.callPackage ./nix/package.nix { };
+      niri-halfling = pkgs.callPackage ./nix/niri/package.nix { };
       # The NixOS module, with this flake's build as the default package.
       halflingModule =
         { lib, pkgs, ... }:
@@ -47,7 +48,7 @@
       };
 
       packages.${system} = {
-        inherit halfling;
+        inherit halfling niri-halfling;
         default = halfling;
       };
 

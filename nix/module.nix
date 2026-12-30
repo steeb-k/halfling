@@ -112,6 +112,17 @@ in
       '';
     };
 
+    niri.patched = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether the session and the login screen run niri with halfling's
+        patches (see {file}`nix/niri`), which adds what some screen capture
+        options need. It is built from source. halfling works on niri without
+        it too.
+      '';
+    };
+
     greeter = {
       enable = lib.mkEnableOption "halfling's login screen, run by greetd";
 
@@ -360,6 +371,11 @@ in
 
       # Where the color scheme is written for other programs to follow.
       programs.dconf.enable = lib.mkDefault true;
+
+      # Over nixpkgs' own niri, but under one the configuration names.
+      programs.niri.package = lib.mkIf cfg.niri.patched (
+        lib.mkDefault (pkgs.callPackage ./niri/package.nix { })
+      );
 
       # So that the backgrounds other packages install are found, with their
       # light and dark pairs.

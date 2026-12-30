@@ -1,0 +1,508 @@
+Adds an IPC request, "ScreenshotWithResult", taking one of the three screenshot
+actions and answered once it is over: Saved with the path, NotSaved, Canceled
+(the screenshot UI was closed without confirming) or Failed with the reason.
+
+Why: to know at once that the screenshot UI was canceled, and to tie a saved
+file or a failure to the request that asked for it.
+
+Used by: crates/halfling-niri/src/screenshot.rs, and the capture machine in
+crates/halfling/src/capture/machine.rs.
+
+Present at run time: "screenshot-result" among the features.
+
+diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+index 280017e..8df5373 100644
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -123,6 +123,11 @@ pub enum Request {
+     ///
+     /// A niri without them answers with an error.
+     Features,
++    /// Perform one of the screenshot actions and reply once it is over.
++    ///
++    /// The reply is `Response::Screenshot`. For the screenshot UI it comes when the UI has been
++    /// confirmed or canceled.
++    ScreenshotWithResult(Action),
+ }
+ 
+ /// Reply from niri to client.
+@@ -171,6 +176,28 @@ pub enum Response {
+     Casts(Vec<Cast>),
+     /// Names of the additions this build of niri has.
+     Features(Vec<String>),
++    /// What came of a screenshot asked for with `Request::ScreenshotWithResult`.
++    Screenshot(ScreenshotResult),
++}
++
++/// What came of a screenshot.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
++#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
++pub enum ScreenshotResult {
++    /// The picture was written to this file.
++    Saved {
++        /// Path of the file.
++        path: String,
++    },
++    /// The picture was taken, and no file was asked for.
++    NotSaved,
++    /// The screenshot UI was closed without confirming.
++    Canceled,
++    /// There is no picture, or it could not be saved.
++    Failed {
++        /// Why.
++        message: String,
++    },
+ }
+ 
+ /// Overview information.
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 4a2e7e2..8902e23 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -716,6 +716,7 @@ impl State {
+             ) => {
+                 let active = self.niri.layout.active_output().cloned();
+                 if let Some(active) = active {
++                    let reply = std::mem::take(&mut self.niri.screenshot_reply);
+                     self.backend.with_primary_renderer(|renderer| {
+                         if let Err(err) = self.niri.screenshot(
+                             renderer,
+@@ -726,6 +727,7 @@ impl State {
+                             ScreenshotOptions {
+                                 copy_to_clipboard,
+                                 show_notification,
++                                reply,
+                             },
+                         ) {
+                             warn!("error taking screenshot: {err:?}");
+@@ -755,6 +757,7 @@ impl State {
+                 let options = ScreenshotOptions {
+                     copy_to_clipboard,
+                     show_notification,
++                    reply: std::mem::take(&mut self.niri.screenshot_reply),
+                 };
+                 self.open_screenshot_ui(show_cursor, path, options);
+                 self.niri.cancel_mru();
+@@ -768,6 +771,7 @@ impl State {
+             ) => {
+                 let focus = self.niri.layout.focus_with_output();
+                 if let Some((mapped, output)) = focus {
++                    let reply = std::mem::take(&mut self.niri.screenshot_reply);
+                     self.backend.with_primary_renderer(|renderer| {
+                         if let Err(err) = self.niri.screenshot_window(
+                             renderer,
+@@ -779,6 +783,7 @@ impl State {
+                             ScreenshotOptions {
+                                 copy_to_clipboard,
+                                 show_notification,
++                                reply,
+                             },
+                         ) {
+                             warn!("error taking screenshot: {err:?}");
+@@ -798,6 +803,7 @@ impl State {
+                 let window = windows.find(|(_, m)| m.id().get() == id);
+                 if let Some((Some(monitor), mapped)) = window {
+                     let output = monitor.output();
++                    let reply = std::mem::take(&mut self.niri.screenshot_reply);
+                     self.backend.with_primary_renderer(|renderer| {
+                         if let Err(err) = self.niri.screenshot_window(
+                             renderer,
+@@ -809,6 +815,7 @@ impl State {
+                             ScreenshotOptions {
+                                 copy_to_clipboard,
+                                 show_notification,
++                                reply,
+                             },
+                         ) {
+                             warn!("error taking screenshot: {err:?}");
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index 029fb89..d852710 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -34,6 +34,7 @@ use crate::backend::IpcOutputMap;
+ use crate::input::pick_window_grab::PickWindowGrab;
+ use crate::layout::workspace::WorkspaceId;
+ use crate::niri::State;
++use crate::screenshot::ScreenshotReply;
+ use crate::utils::{version, with_toplevel_role};
+ use crate::window::Mapped;
+ 
+@@ -42,7 +43,11 @@ use crate::window::Mapped;
+ const EVENT_STREAM_BUFFER_SIZE: usize = 64;
+ 
+ /// What this build adds to niri, as answered to `Request::Features`.
+-const FEATURES: &[&str] = &["screenshot-copy-option", "screenshot-notification-option"];
++const FEATURES: &[&str] = &[
++    "screenshot-copy-option",
++    "screenshot-notification-option",
++    "screenshot-result",
++];
+ 
+ pub struct IpcServer {
+     /// Path to the IPC socket.
+@@ -404,6 +409,21 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+             let _ = rx.recv().await;
+             Response::Handled
+         }
++        Request::ScreenshotWithResult(action) => {
++            validate_screenshot_action(&action)?;
++
++            let (tx, rx) = async_channel::bounded(1);
++
++            let action = niri_config::Action::from(action);
++            ctx.event_loop.insert_idle(move |state| {
++                state.niri.advance_animations();
++                state.do_screenshot_action(action, ScreenshotReply::new(tx));
++            });
++
++            let result = rx.recv().await;
++            let result = result.map_err(|_| String::from("error getting screenshot result"))?;
++            Response::Screenshot(result)
++        }
+         Request::Output { output, action } => {
+             action.validate()?;
+ 
+@@ -466,6 +486,18 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+     Ok(response)
+ }
+ 
++fn validate_screenshot_action(action: &Action) -> Result<(), String> {
++    if !matches!(
++        action,
++        Action::Screenshot { .. }
++            | Action::ScreenshotScreen { .. }
++            | Action::ScreenshotWindow { .. }
++    ) {
++        return Err(String::from("not a screenshot action"));
++    }
++    validate_action(action)
++}
++
+ fn validate_action(action: &Action) -> Result<(), String> {
+     if let Action::Screenshot { path, .. }
+     | Action::ScreenshotScreen { path, .. }
+@@ -963,4 +995,28 @@ mod tests {
+         let line = serde_json::to_string(&reply).unwrap();
+         assert_eq!(line, r#"{"Ok":{"Features":["a"]}}"#);
+     }
++
++    #[test]
++    fn a_screenshot_with_a_result_on_the_wire() {
++        let request: Request = serde_json::from_str(
++            r#"{"ScreenshotWithResult":{"Screenshot":{"show_pointer":false,"path":"/a.png"}}}"#,
++        )
++        .unwrap();
++        let Request::ScreenshotWithResult(action) = request else {
++            panic!("another request");
++        };
++        assert!(validate_screenshot_action(&action).is_ok());
++        assert!(validate_screenshot_action(&Action::CloseOverview {}).is_err());
++        let relative = Action::Screenshot {
++            show_pointer: false,
++            path: Some(String::from("a.png")),
++            copy_to_clipboard: true,
++            show_notification: true,
++        };
++        assert!(validate_screenshot_action(&relative).is_err());
++
++        let reply: Reply = Ok(Response::Screenshot(niri_ipc::ScreenshotResult::Canceled));
++        let line = serde_json::to_string(&reply).unwrap();
++        assert_eq!(line, r#"{"Ok":{"Screenshot":"Canceled"}}"#);
++    }
+ }
+diff --git a/src/niri.rs b/src/niri.rs
+index cfd5d1a..c38d7b8 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -18,6 +18,7 @@ use niri_config::{
+     Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
+     WorkspaceReference, Xkb,
+ };
++use niri_ipc::ScreenshotResult;
+ use smithay::backend::allocator::Fourcc;
+ use smithay::backend::input::Keycode;
+ use smithay::backend::renderer::damage::OutputDamageTracker;
+@@ -165,7 +166,7 @@ use crate::render_helpers::{
+ };
+ #[cfg(feature = "xdp-gnome-screencast")]
+ use crate::screencasting::Screencasting;
+-use crate::screenshot::ScreenshotOptions;
++use crate::screenshot::{ScreenshotOptions, ScreenshotReply};
+ use crate::ui::config_error_notification::ConfigErrorNotification;
+ use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
+ use crate::ui::hotkey_overlay::HotkeyOverlay;
+@@ -394,6 +395,8 @@ pub struct Niri {
+     pub pending_mru_commit: Option<PendingMruCommit>,
+ 
+     pub pick_window: Option<async_channel::Sender<Option<MappedId>>>,
++    /// Who waits for the screenshot action being performed.
++    pub screenshot_reply: ScreenshotReply,
+     pub pick_color: Option<async_channel::Sender<Option<niri_ipc::PickedColor>>>,
+ 
+     pub debug_draw_opaque_regions: bool,
+@@ -1962,7 +1965,12 @@ impl State {
+         path: Option<String>,
+         options: ScreenshotOptions,
+     ) {
+-        if self.niri.is_locked() || self.niri.screenshot_ui.is_open() {
++        if self.niri.is_locked() {
++            options.reply.fail("the session is locked");
++            return;
++        }
++        if self.niri.screenshot_ui.is_open() {
++            options.reply.fail("the screenshot UI is already open");
+             return;
+         }
+ 
+@@ -2623,6 +2631,7 @@ impl Niri {
+             pending_mru_commit: None,
+ 
+             pick_window: None,
++            screenshot_reply: ScreenshotReply::default(),
+             pick_color: None,
+ 
+             debug_draw_opaque_regions: false,
+@@ -5719,6 +5728,9 @@ impl Niri {
+             let w = std::io::Cursor::new(&mut buf);
+             if let Err(err) = write_png_rgba8(w, size.w as u32, size.h as u32, &pixels) {
+                 warn!("error encoding screenshot image: {err:?}");
++                options
++                    .reply
++                    .fail(format!("cannot encode the screenshot: {err}"));
+                 return;
+             }
+ 
+@@ -5728,6 +5740,7 @@ impl Niri {
+             }
+ 
+             let mut image_path = None;
++            let mut result = ScreenshotResult::NotSaved;
+ 
+             if let Some((path, create_parent)) = path {
+                 debug!("saving screenshot to {path:?}");
+@@ -5746,15 +5759,31 @@ impl Niri {
+                 }
+ 
+                 match std::fs::write(&path, buf) {
+-                    Ok(()) => image_path = Some(path),
++                    Ok(()) => {
++                        result = ScreenshotResult::Saved {
++                            path: path.to_string_lossy().into_owned(),
++                        };
++                        image_path = Some(path);
++                    }
+                     Err(err) => {
+                         warn!("error saving screenshot image: {err:?}");
++                        let copied = if options.copy_to_clipboard {
++                            "; it is on the clipboard"
++                        } else {
++                            ""
++                        };
++                        result = ScreenshotResult::Failed {
++                            message: format!("cannot save {}: {err}{copied}", path.display()),
++                        };
+                     }
+                 }
+             } else {
+                 debug!("not saving screenshot to disk");
+             }
+ 
++            // Answered first: the notification server may be slow.
++            options.reply.send(result);
++
+             #[cfg(feature = "dbus")]
+             if options.show_notification {
+                 if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref())
+diff --git a/src/screenshot.rs b/src/screenshot.rs
+index 37e10e6..4867e2e 100644
+--- a/src/screenshot.rs
++++ b/src/screenshot.rs
+@@ -1,5 +1,63 @@
+ //! What a screenshot was asked to do besides writing its file.
+ 
++use niri_config::Action;
++use niri_ipc::ScreenshotResult;
++
++use crate::niri::State;
++
++/// Where the result of a screenshot goes, if anyone is waiting for it.
++///
++/// Exactly one result is sent: one dropped without an answer reports a failure.
++#[derive(Debug, Default)]
++pub struct ScreenshotReply(Option<async_channel::Sender<ScreenshotResult>>);
++
++impl ScreenshotReply {
++    pub fn new(tx: async_channel::Sender<ScreenshotResult>) -> Self {
++        Self(Some(tx))
++    }
++
++    pub fn send(mut self, result: ScreenshotResult) {
++        self.send_once(result);
++    }
++
++    pub fn fail(self, message: impl Into<String>) {
++        self.send(ScreenshotResult::Failed {
++            message: message.into(),
++        });
++    }
++
++    fn send_once(&mut self, result: ScreenshotResult) {
++        if let Some(tx) = self.0.take() {
++            // The client may be gone.
++            let _ = tx.try_send(result);
++        }
++    }
++}
++
++impl Drop for ScreenshotReply {
++    fn drop(&mut self) {
++        self.send_once(ScreenshotResult::Failed {
++            message: String::from("niri could not take the screenshot"),
++        });
++    }
++}
++
++impl State {
++    /// Performs a screenshot action whose result `reply` waits for.
++    pub fn do_screenshot_action(&mut self, action: Action, reply: ScreenshotReply) {
++        self.niri.screenshot_reply = reply;
++        self.do_action(action, false);
++
++        // Still here if the action did not get as far as a screenshot.
++        let unused = std::mem::take(&mut self.niri.screenshot_reply);
++        unused.fail(if self.niri.is_locked() {
++            "the session is locked"
++        } else {
++            "there is nothing to take a screenshot of"
++        });
++    }
++}
++
+ /// Options of one screenshot.
+ #[derive(Debug)]
+ pub struct ScreenshotOptions {
+@@ -7,6 +65,8 @@ pub struct ScreenshotOptions {
+     pub copy_to_clipboard: bool,
+     /// Show niri's own notification once it is taken.
+     pub show_notification: bool,
++    /// Told what came of it.
++    pub reply: ScreenshotReply,
+ }
+ 
+ impl Default for ScreenshotOptions {
+@@ -14,6 +74,7 @@ impl Default for ScreenshotOptions {
+         Self {
+             copy_to_clipboard: true,
+             show_notification: true,
++            reply: ScreenshotReply::default(),
+         }
+     }
+ }
+@@ -21,6 +82,9 @@ impl Default for ScreenshotOptions {
+ #[cfg(test)]
+ mod tests {
+     use niri_config::{Action, Config};
++    use niri_ipc::ScreenshotResult;
++
++    use super::ScreenshotReply;
+ 
+     fn actions(binds: &str) -> Vec<Action> {
+         let config = Config::parse_mem(&format!("binds {{\n{binds}\n}}")).unwrap();
+@@ -68,4 +132,17 @@ mod tests {
+             Action::Screenshot(true, true, false, None),
+         );
+     }
++
++    #[test]
++    fn a_reply_is_sent_exactly_once() {
++        let (tx, rx) = async_channel::bounded(2);
++        ScreenshotReply::new(tx).send(ScreenshotResult::Canceled);
++        assert_eq!(rx.try_recv(), Ok(ScreenshotResult::Canceled));
++        assert!(rx.try_recv().is_err());
++
++        let (tx, rx) = async_channel::bounded(2);
++        drop(ScreenshotReply::new(tx));
++        assert!(matches!(rx.try_recv(), Ok(ScreenshotResult::Failed { .. })));
++        assert!(rx.try_recv().is_err());
++    }
+ }
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index 92a4056..d084dfa 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -9,5 +9,6 @@ mod floating;
+ mod fullscreen;
+ mod layer_shell;
+ mod remove_output;
++mod screenshot;
+ mod transactions;
+ mod window_opening;
+diff --git a/src/tests/screenshot.rs b/src/tests/screenshot.rs
+new file mode 100644
+index 0000000..836f886
+--- /dev/null
++++ b/src/tests/screenshot.rs
+@@ -0,0 +1,33 @@
++use niri_config::Action;
++use niri_ipc::ScreenshotResult;
++
++use super::*;
++use crate::screenshot::ScreenshotReply;
++
++fn ask(f: &mut Fixture, action: Action) -> String {
++    let (tx, rx) = async_channel::bounded(1);
++    f.niri_state()
++        .do_screenshot_action(action, ScreenshotReply::new(tx));
++    match rx.try_recv() {
++        Ok(ScreenshotResult::Failed { message }) => message,
++        other => panic!("unexpected result: {other:?}"),
++    }
++}
++
++#[test]
++fn a_screenshot_that_cannot_be_taken_is_answered() {
++    let mut f = Fixture::new();
++    f.add_output(1, (1920, 1080));
++
++    let window = Action::ScreenshotWindow(true, false, true, true, None);
++    assert_eq!(
++        ask(&mut f, window),
++        "there is nothing to take a screenshot of"
++    );
++
++    // There is no renderer in the tests.
++    let picker = Action::Screenshot(true, true, true, None);
++    ask(&mut f, picker);
++    let screen = Action::ScreenshotScreen(true, true, true, true, None);
++    ask(&mut f, screen);
++}
+diff --git a/src/ui/screenshot_ui.rs b/src/ui/screenshot_ui.rs
+index 13cba79..e7bfe8b 100644
+--- a/src/ui/screenshot_ui.rs
++++ b/src/ui/screenshot_ui.rs
+@@ -8,7 +8,7 @@ use std::rc::Rc;
+ use anyhow::Context;
+ use arrayvec::ArrayVec;
+ use niri_config::{Action, Config};
+-use niri_ipc::SizeChange;
++use niri_ipc::{ScreenshotResult, SizeChange};
+ use pango::{Alignment, FontDescription};
+ use pangocairo::cairo::{self, ImageSurface};
+ use smithay::backend::allocator::Fourcc;
+@@ -254,12 +254,16 @@ impl ScreenshotUi {
+             selection,
+             clock,
+             config,
++            options,
+             ..
+         } = self
+         else {
+             return false;
+         };
+ 
++        // Confirming takes the reply first, so one that is still here was canceled.
++        std::mem::take(&mut options.reply).send(ScreenshotResult::Canceled);
++
+         let last_selection = Some((
+             selection.0.downgrade(),
+             rect_from_corner_points(selection.1, selection.2),

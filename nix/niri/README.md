@@ -1,0 +1,32 @@
+# niri patches
+
+A small patch series on top of the niri release that this flake's nixpkgs pins
+(26.04). halfling also runs on niri without it.
+
+| Patch | Adds |
+|---|---|
+| `0001-ipc-features` | The `Features` IPC request: which additions are present |
+| `0002-screenshot-clipboard-option` | `copy_to_clipboard` / `copy-to-clipboard=` on the screenshot actions |
+| `0003-screenshot-notification-option` | `show_notification` / `show-notification=` on the screenshot actions |
+| `0004-screenshot-result` | The `ScreenshotWithResult` IPC request: saved, not saved, canceled or failed |
+
+Each file starts with what it adds, why, what uses it and how to detect it.
+
+## Building
+
+`nix build .#niri-halfling`, or `programs.halfling.niri.patched = true` in a
+NixOS configuration. From a source tree of the matching release:
+
+```sh
+for p in /path/to/nix/niri/patches/*.patch; do patch -p1 --fuzz=0 < "$p"; done
+cargo build --release
+```
+
+## Moving to a new niri release
+
+1. Unpack the new release and apply the patches in order with `--fuzz=0`.
+2. Fix any rejects, and write the patch files again, keeping their opening text.
+3. `cargo test -p niri-config -p niri-ipc` in the patched tree, then
+   `nix build .#niri-halfling`, which runs niri's tests.
+4. Run halfling's checks, and try the four screenshot items live: no copy, no
+   notification, cancel, result.

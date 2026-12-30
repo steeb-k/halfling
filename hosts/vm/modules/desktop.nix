@@ -40,6 +40,8 @@ in
 
   programs.halfling = {
     enable = true;
+    # niri with halfling's patches, built from source.
+    niri.patched = true;
     greeter.enable = true;
     # Refuses `nologin` accounts. A test account made with `useradd -s` needs a
     # shell from /etc/shells.
