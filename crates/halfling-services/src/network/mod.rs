@@ -21,7 +21,8 @@ pub use model::{
     Addresses, Details, Link, Phase, Saved, SavedKind, WifiNetwork, Wired, WiredState, channel,
 };
 pub use profile::{
-    Credentials, EapMethod, Family, Ip, Mac, Metered, Profile, Security, check_credentials,
+    Addressing, Credentials, EapMethod, Family, Ip, Mac, Metered, Profile, Security,
+    check_credentials,
 };
 
 use crate::export::Export;

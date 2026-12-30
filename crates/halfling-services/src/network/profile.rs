@@ -119,11 +119,20 @@ pub fn check_credentials(security: Security, credentials: &Credentials) -> Resul
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Addressing {
+    /// None at all: the family is not used.
+    Disabled,
+    Manual,
+    /// From the network; what else is given is then extra.
+    #[default]
+    Automatic,
+}
+
 /// How an address family is set up.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ip {
-    /// From the network; the rest is then extra.
-    pub automatic: bool,
+    pub how: Addressing,
     /// `address/prefix`.
     pub addresses: Vec<String>,
     pub gateway: String,
@@ -431,7 +440,12 @@ impl Profile {
             },
         };
         Ip {
-            automatic: !matches!(method.as_str(), "manual" | "disabled" | "ignore"),
+            how: match method.as_str() {
+                "manual" => Addressing::Manual,
+                // The old word, for IPv6.
+                "disabled" | "ignore" => Addressing::Disabled,
+                _ => Addressing::Automatic,
+            },
             addresses,
             gateway: self.text(section, "gateway"),
             dns,
@@ -442,6 +456,22 @@ impl Profile {
     /// changes nothing.
     pub fn set_ip(&mut self, family: Family, ip: &Ip) -> Result<(), String> {
         let section = family.section();
+        if ip.how == Addressing::Disabled {
+            // NetworkManager refuses addresses and servers along with it.
+            for key in [
+                "addresses",
+                "address-data",
+                "gateway",
+                "dns",
+                "dns-data",
+                "dns-search",
+                "ignore-auto-dns",
+            ] {
+                self.remove(section, key);
+            }
+            self.set(section, "method", "disabled");
+            return Ok(());
+        }
         let mut addresses = Vec::new();
         for text in ip.addresses.iter().filter(|a| !a.trim().is_empty()) {
             let (address, prefix) = parse_address(family, text)?;
@@ -458,7 +488,7 @@ impl Profile {
         for text in ip.dns.iter().filter(|a| !a.trim().is_empty()) {
             dns.push(parse_host(family, text)?.to_string());
         }
-        if !ip.automatic && addresses.is_empty() {
+        if ip.how == Addressing::Manual && addresses.is_empty() {
             return Err(format!("Manual {} needs an address", family.name()));
         }
         // The old forms would stand beside the new ones.
@@ -469,7 +499,11 @@ impl Profile {
         self.set(
             section,
             "method",
-            if ip.automatic { "auto" } else { "manual" },
+            if ip.how == Addressing::Automatic {
+                "auto"
+            } else {
+                "manual"
+            },
         );
         self.set_variant(
             section,
@@ -642,7 +676,7 @@ mod tests {
         assert_eq!(profile.ip(Family::V4).dns, ["9.9.9.9"]);
         let before = profile.clone();
         let mut ip = Ip {
-            automatic: false,
+            how: Addressing::Manual,
             addresses: vec!["10.0.0.2/24".into()],
             gateway: "10.0.0.1".into(),
             dns: vec!["1.1.1.1".into()],
@@ -659,13 +693,38 @@ mod tests {
         profile.set_ip(Family::V4, &ip).unwrap();
         assert_eq!(profile.ip(Family::V4), ip);
         assert_eq!(profile.get::<Vec<u32>>("ipv4", "dns"), None);
-        ip.automatic = true;
+        ip.how = Addressing::Automatic;
         ip.addresses.clear();
         ip.gateway.clear();
         ip.dns.clear();
         profile.set_ip(Family::V4, &ip).unwrap();
         assert_eq!(profile.ip(Family::V4), ip);
         assert_eq!(profile.get("ipv4", "ignore-auto-dns"), Some(false));
+    }
+
+    #[test]
+    fn a_disabled_family_keeps_nothing_networkmanager_would_refuse() {
+        for family in [Family::V4, Family::V6] {
+            let section = family.section();
+            let mut profile = Profile::default();
+            profile.set(section, "method", "manual");
+            profile.set(section, "gateway", "10.0.0.1");
+            profile.set(section, "dns-search", vec!["home".to_owned()]);
+            profile.set(section, "dns-data", vec!["9.9.9.9".to_owned()]);
+            // What the rows still say does not count.
+            let mut ip = Ip {
+                how: Addressing::Disabled,
+                addresses: vec!["not an address".into()],
+                ..Ip::default()
+            };
+            profile.set_ip(family, &ip).unwrap();
+            assert_eq!(profile.text(section, "method"), "disabled");
+            assert_eq!(profile.0[section].len(), 1);
+            ip.addresses.clear();
+            assert_eq!(profile.ip(family), ip);
+            profile.set(section, "method", "ignore");
+            assert_eq!(profile.ip(family).how, Addressing::Disabled);
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use glib::Variant;
 use glib::variant::ToVariant;
 
-use super::profile::{Family, Ip, Profile, WIREGUARD, parse_address};
+use super::profile::{Addressing, Family, Ip, Profile, WIREGUARD, parse_address};
 
 /// No configuration comes near this.
 pub const LARGEST: usize = 64 * 1024;
@@ -280,7 +280,7 @@ fn build(name: &str, interface: &Interface, peers: &[Peer]) -> Result<Profile, S
         profile.set_ip(
             family,
             &Ip {
-                automatic: false,
+                how: Addressing::Manual,
                 addresses,
                 gateway: String::new(),
                 dns,

@@ -7,9 +7,9 @@ use adw::prelude::*;
 use halfling_screen::prompt::{self, Question};
 use halfling_services::Secret;
 use halfling_services::network::{
-    Attempt, Credentials, EapMethod, Family, Ip, Link, Mac, Metered, Network, Phase, Profile,
-    Saved, SavedKind, Security, Snapshot, WifiNetwork, WiredState, channel, check_credentials,
-    wireguard,
+    Addressing, Attempt, Credentials, EapMethod, Family, Ip, Link, Mac, Metered, Network, Phase,
+    Profile, Saved, SavedKind, Security, Snapshot, WifiNetwork, WiredState, channel,
+    check_credentials, wireguard,
 };
 
 use super::View;
@@ -538,8 +538,17 @@ fn family_rows(page: &adw::PreferencesPage, title: &str, ip: &Ip) -> impl Fn() -
     group.set_title(title);
     let how = adw::ComboRow::new();
     how.set_title("Address");
-    how.set_model(Some(&gtk::StringList::new(&["Automatic", "Manual"])));
-    how.set_selected(u32::from(!ip.automatic));
+    const HOW: [Addressing; 3] = [
+        Addressing::Automatic,
+        Addressing::Manual,
+        Addressing::Disabled,
+    ];
+    how.set_model(Some(&gtk::StringList::new(&[
+        "Automatic",
+        "Manual",
+        "Disabled",
+    ])));
+    how.set_selected(HOW.iter().position(|h| *h == ip.how).unwrap_or(0) as u32);
     group.add(&how);
     let entry = |title: &str, text: &str| {
         let row = adw::EntryRow::new();
@@ -551,9 +560,19 @@ fn family_rows(page: &adw::PreferencesPage, title: &str, ip: &Ip) -> impl Fn() -
     let addresses = entry("Addresses, as address/prefix", &ip.addresses.join(", "));
     let gateway = entry("Gateway", &ip.gateway);
     let dns = entry("DNS servers", &ip.dns.join(", "));
+    let used = {
+        let rows = [addresses.clone(), gateway.clone(), dns.clone()];
+        move |how: &adw::ComboRow| {
+            for row in &rows {
+                row.set_visible(how.selected() != 2);
+            }
+        }
+    };
+    used(&how);
+    how.connect_selected_notify(used);
     page.add(&group);
     move || Ip {
-        automatic: how.selected() == 0,
+        how: HOW[how.selected().min(2) as usize],
         addresses: list_of(&addresses.text()),
         gateway: gateway.text().trim().to_owned(),
         dns: list_of(&dns.text()),
@@ -669,6 +688,10 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
                     }
                     if let Some(v6) = v6 {
                         profile.set_ip(Family::V6, v6)?;
+                    }
+                    let off = |family| profile.ip(family).how == Addressing::Disabled;
+                    if (v4.is_some() || v6.is_some()) && off(Family::V4) && off(Family::V6) {
+                        return Err("With IPv4 and IPv6 both disabled nothing would connect".into());
                     }
                 }
                 Ok(())

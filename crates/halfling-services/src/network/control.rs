@@ -707,7 +707,10 @@ mod tests {
         assert_eq!(fake.methods().last().unwrap(), "GetSettings");
         // A wrong value changes nothing and sends nothing.
         let before = fake.methods().len();
-        let wrong = Ip::default();
+        let wrong = Ip {
+            how: super::super::profile::Addressing::Manual,
+            ..Ip::default()
+        };
         assert!(
             control
                 .edit("/s/1", false, |p| p
