@@ -1366,6 +1366,7 @@ impl Shell {
             self.configure_clipboard();
             self.configure_idle();
             self.sync_tray();
+            self.sync_inhibitor();
             if old.wallpaper != self.config.wallpaper {
                 self.sync_wallpaper();
             }

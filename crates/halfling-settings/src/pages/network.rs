@@ -571,6 +571,9 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
             family_rows(&body, "IPv6", &profile.ip(Family::V6)),
         )
     });
+    // What the rows said at first: a family left alone keeps its method, which
+    // may be one the rows cannot say.
+    let before_ip = addresses.as_ref().map(|(v4, v6)| (v4(), v6()));
     let actions = adw::PreferencesGroup::new();
     let apply = gtk::Button::with_label("Apply");
     apply.add_css_class("suggested-action");
@@ -597,7 +600,16 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
         let mac = has_mac
             .then(|| macs.get(mac.selected() as usize).map(|m| m.0.clone()))
             .flatten();
-        let ip = addresses.as_ref().map(|(v4, v6)| (v4(), v6()));
+        let ip = addresses
+            .as_ref()
+            .zip(before_ip.as_ref())
+            .map(|((v4, v6), before)| {
+                let (now4, now6) = (v4(), v6());
+                (
+                    (now4 != before.0).then_some(now4),
+                    (now6 != before.1).then_some(now6),
+                )
+            });
         let result = page.network.edit(&path, active, move |profile| {
             profile.set_autoconnect(autoconnect);
             profile.set_metered(metered);
@@ -605,8 +617,12 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
                 profile.set_mac(mac);
             }
             if let Some((v4, v6)) = &ip {
-                profile.set_ip(Family::V4, v4)?;
-                profile.set_ip(Family::V6, v6)?;
+                if let Some(v4) = v4 {
+                    profile.set_ip(Family::V4, v4)?;
+                }
+                if let Some(v6) = v6 {
+                    profile.set_ip(Family::V6, v6)?;
+                }
             }
             Ok(())
         });

@@ -226,21 +226,17 @@ impl Shell {
             return;
         }
         self.system_state.notified = Some(about.clone());
-        let mut body = question.body.clone();
-        if let Some(code) = &question.code {
-            body = format!("{code}\n{body}");
-        }
-        // What needs no typing can be answered on the notification.
+        // Notifications are kept on disk: no code or number goes into one.
+        let body = if question.code.is_some() {
+            "Open to see the number.".to_owned()
+        } else {
+            question.body.clone()
+        };
+        // What needs no typing and no comparing can be answered on it.
         let actions = match &about {
-            About::Pairing(r) if !r.ask.is_display() && !r.ask.takes_text() => {
-                let yes = if matches!(r.ask, Ask::Confirm(_)) {
-                    "Yes, pair"
-                } else {
-                    "Allow"
-                };
-                vec![(prompt::YES, yes), (prompt::NO, "Reject")]
+            About::Pairing(r) if matches!(r.ask, Ask::Authorize | Ask::Service(_)) => {
+                vec![(prompt::YES, "Allow"), (prompt::NO, "Reject")]
             }
-            About::Pairing(r) if r.ask.is_display() => vec![(DEFAULT, "Show")],
             _ => vec![(DEFAULT, "Answer"), ("answer", "Answer…")],
         };
         let input = self.input.clone();
