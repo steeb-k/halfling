@@ -13,7 +13,7 @@ mod watch;
 mod windows;
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use halfling_config::{Loaded, Paths};
 use halfling_ipc::display::Display;
@@ -30,11 +30,24 @@ pub use status::{Record, last_record, record};
 pub use watch::Seen;
 pub use windows::{Desktop, OpenWindow, PICK_PATIENCE, Place};
 
+/// How often to start over because the config changed while it was applied.
+/// Each round is owed to an edit by someone else, who does the same.
+const ROUNDS: usize = 5;
+
 /// Generates into niri's own config directory, as the shell and `halflingctl`
 /// do, and records the result for `halflingctl niri status`.
+///
+/// Whoever writes last may have read the config first, and would leave an
+/// older state behind for good. So the config is read again afterwards.
 pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> Report {
     let report = match &paths.niri {
-        Some(dir) => generate(loaded, dir, request, &validate_with_niri),
+        Some(dir) => generate_latest(
+            loaded,
+            &|| halfling_config::load(paths),
+            dir,
+            request,
+            &validate_with_niri,
+        ),
         None => Report {
             outcome: Outcome::Failed {
                 error: "neither XDG_CONFIG_HOME nor HOME is set".into(),
@@ -52,6 +65,34 @@ pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> 
     report
 }
 
+fn generate_latest(
+    loaded: &Loaded,
+    reload: &dyn Fn() -> Loaded,
+    dir: &Path,
+    request: Request,
+    validate: &dyn Fn(&Path) -> Validation,
+) -> Report {
+    let mut report = generate(loaded, dir, request, validate);
+    if request.dry_run {
+        return report;
+    }
+    let mut used = loaded.clone();
+    for _ in 1..ROUNDS {
+        let now = reload();
+        // A rejected file changes nothing about what is in place.
+        if now.config == used.config || !now.errors.is_empty() {
+            break;
+        }
+        let again = generate(&now, dir, request, validate);
+        report = Report {
+            outcome: again.outcome,
+            backup: report.backup.or(again.backup),
+        };
+        used = now;
+    }
+    report
+}
+
 fn unexpected(response: &niri_ipc::Response) -> io::Error {
     io::Error::other(format!("unexpected reply from niri: {response:?}"))
 }
@@ -59,7 +100,7 @@ fn unexpected(response: &niri_ipc::Response) -> io::Error {
 /// The `screenshot-path` of the user's `user.kdl` in niri's directory `dir`,
 /// which wins over halfling's: `Some(None)` is `null`, saving nothing. `None`
 /// if it sets none, or if the file is left out for an error.
-pub fn user_screenshot_path(dir: &std::path::Path) -> Option<Option<String>> {
+pub fn user_screenshot_path(dir: &Path) -> Option<Option<String>> {
     // Included only by an entry of halfling's, and not by one that skips it.
     if entry_owner(dir) != Entry::Ours || user_skipped(dir) {
         return None;

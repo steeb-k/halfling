@@ -771,3 +771,23 @@ fn a_rejected_window_rule_costs_only_itself() {
     assert_eq!(validate_with_niri(&dir.path(ENTRY)), Validation::Valid);
     dir.assert_no_stage_left();
 }
+
+#[test]
+fn an_edit_made_while_generating_is_not_lost() {
+    let dir = Dir::new("latest");
+    let old = load("[niri.layout]\ngaps = 11\n");
+    let new = load("[niri.layout]\ngaps = 22\n");
+    let report = crate::generate_latest(
+        &old,
+        &|| new.clone(),
+        &dir.niri(),
+        Request::default(),
+        &accept,
+    );
+    assert!(report.outcome.is_success(), "{report:?}");
+    let mut all = String::new();
+    for entry in fs::read_dir(dir.niri().join("halfling")).unwrap() {
+        all += &fs::read_to_string(entry.unwrap().path()).unwrap();
+    }
+    assert!(all.contains("gaps 22") && !all.contains("gaps 11"), "{all}");
+}
