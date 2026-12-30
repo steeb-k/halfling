@@ -28,6 +28,10 @@ use crate::settle::Settle;
 use crate::shell;
 use crate::store::Store;
 
+/// What the page was last drawn from: the patches, the lock group and whether
+/// it works with gestures off.
+type Shown = (Option<bool>, bool, bool, Gestures);
+
 /// The two ways round.
 const LAYOUTS: [GestureLayout; 2] = [GestureLayout::ThreeWindow, GestureLayout::FourWindow];
 
@@ -796,7 +800,3 @@ mod tests {
         assert_eq!(for_app("foot", &[app]).name, "foot 2");
     }
 }
-
-/// What the page was last drawn from: the patches, the lock group and whether
-/// it works with gestures off.
-type Shown = (Option<bool>, bool, bool, Gestures);
