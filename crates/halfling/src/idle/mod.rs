@@ -49,6 +49,10 @@ pub struct Policy {
     held: bool,
     /// The locked wait is over, whether or not the screen is locked yet.
     locked_wait_over: bool,
+    /// The screen is being locked because nobody was there. The shorter wait
+    /// is for a screen somebody locked and walked away from; after this one
+    /// the displays go off at their own time.
+    locked_by_idling: bool,
     displays_off: bool,
 }
 
@@ -84,7 +88,10 @@ impl Policy {
             return Vec::new();
         }
         match kind {
-            Kind::Lock if !locked => vec![Do::Lock],
+            Kind::Lock if !locked => {
+                self.locked_by_idling = true;
+                vec![Do::Lock]
+            }
             Kind::Lock => Vec::new(),
             Kind::DisplayOff => self.off(),
             Kind::LockedDisplayOff => {
@@ -98,6 +105,7 @@ impl Policy {
     /// Somebody is there.
     pub fn resumed(&mut self) -> Vec<Do> {
         self.locked_wait_over = false;
+        self.locked_by_idling = false;
         if std::mem::take(&mut self.displays_off) {
             vec![Do::DisplaysOn]
         } else {
@@ -107,7 +115,7 @@ impl Policy {
 
     /// The screen was locked, by hand or otherwise.
     pub fn locked(&mut self) -> Vec<Do> {
-        if self.locked_wait_over && !self.awake() {
+        if self.locked_wait_over && !self.locked_by_idling && !self.awake() {
             self.off()
         } else {
             Vec::new()
@@ -139,8 +147,31 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_wait_for_nothing() {
-        assert!(plan(&Idle::default()).is_empty());
+    fn the_defaults_lock_and_then_turn_the_displays_off() {
+        assert_eq!(
+            plan(&Idle::default()),
+            [
+                (Kind::Lock, 300),
+                (Kind::DisplayOff, 600),
+                (Kind::LockedDisplayOff, 30)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_idle_lock_leaves_the_displays_on_until_their_own_time() {
+        let mut policy = Policy::default();
+        // With the defaults, in the order they run out.
+        assert!(policy.idled(Kind::LockedDisplayOff, false).is_empty());
+        assert_eq!(policy.idled(Kind::Lock, false), [Do::Lock]);
+        assert!(policy.locked().is_empty());
+        assert_eq!(policy.idled(Kind::DisplayOff, true), [Do::DisplaysOff]);
+        // After input, a locked screen goes dark soon again.
+        assert_eq!(policy.resumed(), [Do::DisplaysOn]);
+        assert_eq!(
+            policy.idled(Kind::LockedDisplayOff, true),
+            [Do::DisplaysOff]
+        );
     }
 
     #[test]

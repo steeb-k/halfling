@@ -295,9 +295,10 @@ pub struct Idle {
 impl Default for Idle {
     fn default() -> Self {
         Self {
-            // Off for now. To turn them on by default, set the times here.
-            lock_after: 0,
-            display_off_after: 0,
+            // Lock after five minutes, displays off after ten. Suspending is
+            // left to the user.
+            lock_after: 300,
+            display_off_after: 600,
             suspend_after: 0,
             lock_before_sleep: true,
             locked_display_off_after: 30,

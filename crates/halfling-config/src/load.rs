@@ -377,7 +377,14 @@ mod tests {
         assert_eq!(defaults.session.lock_command, "halfling-lock");
         assert_eq!(
             (defaults.idle.lock_after, defaults.idle.display_off_after),
-            (0, 0)
+            (300, 600)
+        );
+        assert_eq!(
+            (
+                defaults.idle.suspend_after,
+                defaults.idle.locked_display_off_after
+            ),
+            (0, 30)
         );
         assert!(defaults.idle.lock_before_sleep);
         assert_eq!(defaults.lock.fingerprint_max_attempts, 5);
