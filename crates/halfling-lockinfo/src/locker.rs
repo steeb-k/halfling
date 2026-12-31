@@ -88,22 +88,29 @@ fn watched_arguments(command: &str, unit: &str, set: impl Fn(&str) -> bool) -> V
     arguments
 }
 
-/// Runs a custom lock command. `failed` is called, from another thread, if it
-/// cannot be started or ends with a failure, whenever that is.
-pub fn start_watched(command: &str, unit: &str, failed: impl FnOnce(String) + Send + 'static) {
+/// Runs a custom lock command. `ended` is called, from another thread, when it
+/// and all it started have ended, whenever that is, or if it cannot be started:
+/// with what went wrong, or `None`.
+pub fn start_watched(
+    command: &str,
+    unit: &str,
+    ended: impl FnOnce(Option<String>) + Send + 'static,
+) {
     let mut run = Command::new("systemd-run");
     run.args(watched_arguments(command, unit, |name| {
         std::env::var_os(name).is_some()
     }));
-    watch(run, failed);
+    watch(run, ended);
 }
 
-fn watch(mut run: Command, failed: impl FnOnce(String) + Send + 'static) {
+fn watch(mut run: Command, ended: impl FnOnce(Option<String>) + Send + 'static) {
     run.stdin(Stdio::null());
-    thread::spawn(move || match run.status() {
-        Ok(status) if status.success() => {}
-        Ok(status) => failed(format!("ended with {status}")),
-        Err(error) => failed(format!("could not be started: {error}")),
+    thread::spawn(move || {
+        ended(match run.status() {
+            Ok(status) if status.success() => None,
+            Ok(status) => Some(format!("ended with {status}")),
+            Err(error) => Some(format!("could not be started: {error}")),
+        });
     });
 }
 
@@ -162,8 +169,7 @@ mod tests {
         watch(command, move |why| {
             let _ = sender.send(why);
         });
-        // The sender is dropped without a word by a command that succeeds.
-        receiver.recv_timeout(Duration::from_secs(10)).ok()
+        receiver.recv_timeout(Duration::from_secs(10)).unwrap()
     }
 
     #[test]

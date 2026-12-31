@@ -19,6 +19,9 @@ const HINT_AFTER: Duration = Duration::from_secs(2);
 /// What of the limit before a sleep is kept for halfling's locker when a custom
 /// one fails: it takes 0.3 s at rest and up to 2.5 s under extreme load.
 const RESERVE: Duration = Duration::from_millis(2500);
+/// How long the session has to stay locked after the custom command that locked
+/// it has ended: after an unlock, logind's word is a moment late.
+const ORPHANED: Duration = Duration::from_secs(1);
 /// How long after a fallback halfling's locker is waited for, to tell the user.
 const TELL_WITHIN: Duration = Duration::from_secs(60);
 
@@ -65,12 +68,19 @@ pub enum Event {
         id: u64,
         hint: bool,
     },
+    /// The same, for one that ended well.
+    Ended {
+        id: u64,
+        hint: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
     Failed,
     TooSlow,
+    /// It locked and is gone, and the session is still locked.
+    Gone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +150,10 @@ pub struct Machine {
     asked: Option<Instant>,
     custom: Option<Custom>,
     attempts: u64,
+    /// The attempt that locked the session, until it has ended.
+    holder: Option<u64>,
+    /// One that has ended with the session locked, and when.
+    orphaned: Option<(u64, Instant)>,
     /// A fallback, of which the user is still to be told.
     fell_back: Option<Instant>,
 }
@@ -153,6 +167,8 @@ impl Machine {
             asked: None,
             custom: None,
             attempts: 0,
+            holder: None,
+            orphaned: None,
             fell_back: None,
         }
     }
@@ -173,7 +189,10 @@ impl Machine {
 
     /// Something is being waited for: look often, at `LockedHint` too.
     pub fn watching(&self) -> bool {
-        self.waiting() || self.custom.is_some() || self.fell_back.is_some()
+        self.waiting()
+            || self.custom.is_some()
+            || self.orphaned.is_some()
+            || self.fell_back.is_some()
     }
 
     /// Halfling's locker was started in place of a custom one a moment ago:
@@ -186,6 +205,7 @@ impl Machine {
     fn attempt(&mut self, now: Instant, within: Duration) -> Action {
         self.attempts += 1;
         self.fell_back = None;
+        self.orphaned = None;
         let id = self.attempts;
         self.custom = Some(Custom {
             id,
@@ -194,7 +214,7 @@ impl Machine {
         Action::StartCustom { id }
     }
 
-    fn fall_back(&mut self, custom: Custom, why: Why, now: Instant) -> Action {
+    fn fall_back(&mut self, id: u64, why: Why, now: Instant) -> Action {
         self.custom = None;
         self.fell_back = Some(now);
         if let Some(sleep) = self.sleep.as_mut() {
@@ -204,7 +224,7 @@ impl Machine {
             sleep.last_start = Some(now);
             sleep.starts = 1;
         }
-        Action::Fallback { id: custom.id, why }
+        Action::Fallback { id, why }
     }
 
     pub fn handle(&mut self, event: Event, seen: Seen, now: Instant) -> Vec<Action> {
@@ -232,19 +252,31 @@ impl Machine {
             Event::Sleeping { lock, custom } => self.sleeps(lock, custom, seen, now),
             Event::Resumed => self.resumed(seen, now),
             Event::Tick => self.tick(seen, now),
-            Event::Failed { id, hint } => match self.custom {
-                Some(custom) if custom.id == id => {
-                    if seen.confirmed() || hint {
-                        // Locked all the same: a second start of a locker that
-                        // was up already, say.
-                        self.custom = None;
-                        Vec::new()
-                    } else {
-                        vec![self.fall_back(custom, Why::Failed, now)]
-                    }
+            Event::Failed { id, hint } => {
+                let trying = self.custom.is_some_and(|custom| custom.id == id);
+                if trying && !seen.confirmed() && !hint {
+                    return vec![self.fall_back(id, Why::Failed, now)];
                 }
-                _ => Vec::new(),
-            },
+                if trying {
+                    // Locked all the same: a second start of a locker that was
+                    // up already, say.
+                    self.custom = None;
+                }
+                self.ended(id, hint, now);
+                Vec::new()
+            }
+            Event::Ended { id, hint } => {
+                self.ended(id, hint, now);
+                Vec::new()
+            }
+        }
+    }
+
+    /// The command of the attempt `id` has ended, with all it started.
+    fn ended(&mut self, id: u64, hint: bool, now: Instant) {
+        if self.holder == Some(id) {
+            self.holder = None;
+            self.orphaned = hint.then_some((id, now));
         }
     }
 
@@ -325,8 +357,19 @@ impl Machine {
         if let Some(custom) = self.custom {
             if seen.confirmed() || by_word {
                 self.custom = None;
+                if by_word {
+                    self.holder.get_or_insert(custom.id);
+                }
             } else if now >= custom.until {
-                actions.push(self.fall_back(custom, Why::TooSlow, now));
+                actions.push(self.fall_back(custom.id, Why::TooSlow, now));
+            }
+        }
+        if let Some((id, at)) = self.orphaned {
+            if !by_word {
+                self.orphaned = None;
+            } else if now.saturating_duration_since(at) >= ORPHANED {
+                self.orphaned = None;
+                actions.push(self.fall_back(id, Why::Gone, now));
             }
         }
 

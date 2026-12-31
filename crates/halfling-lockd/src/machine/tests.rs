@@ -562,6 +562,58 @@ fn an_old_attempt_s_end_means_nothing() {
 }
 
 #[test]
+fn a_custom_locker_that_dies_with_the_session_locked_is_replaced() {
+    for failed in [true, false] {
+        let mut world = World::custom(Command::Locks(ms(100)), UP);
+        world.ask();
+        world.pass(ms(3000));
+        let id = world.running.take().unwrap().0;
+        world.start = world.now;
+        let hint = true;
+        world.event(if failed {
+            Event::Failed { id, hint }
+        } else {
+            Event::Ended { id, hint }
+        });
+        assert!(world.machine.watching());
+        world.pass(ms(2000));
+        assert_eq!(world.fallbacks, [(Why::Gone, ORPHANED)]);
+        assert_eq!((world.customs, world.starts, world.told), (1, 1, 1));
+        assert!(!world.machine.watching());
+    }
+}
+
+#[test]
+fn a_custom_locker_that_ends_after_unlocking_is_not_replaced() {
+    let mut world = World::custom(Command::Locks(ms(100)), UP);
+    world.ask();
+    world.pass(ms(3000));
+    let id = world.running.take().unwrap().0;
+    // logind hears of the unlock a moment after the locker has ended.
+    world.event(Event::Ended { id, hint: true });
+    world.pass(ms(200));
+    world.seen.hint = false;
+    world.pass(ms(5000));
+    assert!(world.fallbacks.is_empty());
+    assert_eq!(world.starts, 0);
+}
+
+#[test]
+fn a_refused_second_start_does_not_replace_the_locker_that_is_up() {
+    let mut world = World::custom(Command::Locks(ms(100)), UP);
+    world.ask();
+    world.pass(ms(1000));
+    let first = world.running.take().unwrap();
+    world.ask();
+    world.pass(ms(100));
+    let id = world.running.take().unwrap().0;
+    assert_ne!(id, first.0);
+    world.event(Event::Failed { id, hint: true });
+    world.pass(ms(5000));
+    assert!(world.fallbacks.is_empty());
+}
+
+#[test]
 fn a_custom_command_has_less_than_the_limit_before_a_sleep() {
     assert_eq!(share(LIMIT), ms(2000));
     assert_eq!(share(Duration::from_secs(10)), ms(7500));

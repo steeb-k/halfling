@@ -40,8 +40,9 @@ enum Msg {
     Event(Event),
     /// logind's `Lock` signal, or a request on the socket.
     Asked,
-    /// The custom lock command of an attempt could not be started or failed.
-    CustomFailed(u64, String),
+    /// The custom lock command of an attempt could not be started or has ended,
+    /// with how it failed if it did.
+    CustomEnded(u64, Option<String>),
     /// `PrepareForSleep(true)`, or found preparing at the start.
     Sleeping,
     Tick,
@@ -107,12 +108,20 @@ impl Daemon {
                 let custom = custom(&config());
                 self.step(Event::Asked { custom });
             }
-            Msg::CustomFailed(id, how) => {
-                self.failure.replace(how);
+            Msg::CustomEnded(id, how) => {
+                let failed = how.is_some();
+                if let Some(how) = how {
+                    self.failure.replace(how);
+                }
                 // Asked now: it may have locked, or been locked already.
                 let sender = self.sender.clone();
                 logind::locked_hint(&self.bus, self.uid, move |hint| {
-                    let _ = sender.unbounded_send(Msg::Event(Event::Failed { id, hint }));
+                    let _ = sender.unbounded_send(Msg::Hint(hint));
+                    let _ = sender.unbounded_send(Msg::Event(if failed {
+                        Event::Failed { id, hint }
+                    } else {
+                        Event::Ended { id, hint }
+                    }));
                 });
             }
             Msg::Sleeping => {
@@ -191,13 +200,14 @@ impl Daemon {
                     self.hint.set(false);
                     let sender = self.sender.clone();
                     locker::start_watched(&config().session.lock_command, &unit(id), move |how| {
-                        let _ = sender.unbounded_send(Msg::CustomFailed(id, how));
+                        let _ = sender.unbounded_send(Msg::CustomEnded(id, how));
                     });
                 }
                 Action::Fallback { id, why } => {
                     let how = match why {
                         Why::Failed => self.failure.borrow().clone(),
                         Why::TooSlow => "did not lock the session in time".into(),
+                        Why::Gone => "is gone with the session still locked".into(),
                     };
                     log::error!(
                         "the custom lock command {how}; using halfling's lock screen instead"
