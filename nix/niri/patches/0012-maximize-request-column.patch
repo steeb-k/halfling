@@ -1,0 +1,771 @@
+`maximize-request-fills-column`, a config option. A window's request to be maximized (a double click
+on its title bar, its maximize button) then toggles the full width of its column, the state
+`maximize-column` toggles, so that the gaps, border and focus ring stay. The window is not told that
+it is maximized and goes on asking the same way; an unmaximize request only undoes it. A request
+made before the window opens fills the column too. A floating window joins the scrolling layout for
+it and floats again on the next request. Fullscreen, `maximize-window-to-edges` and
+`open-maximized-to-edges` are as before.
+
+Why: a maximize request covers the whole working area, without gaps or border.
+
+Used by: crates/halfling-niri/src/render.rs, from `niri.window.maximize_keeps_border`.
+
+Present at run time: the feature "maximize-request-column".
+
+diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
+index e4b85e8d..074dbf36 100644
+--- a/niri-config/src/lib.rs
++++ b/niri-config/src/lib.rs
+@@ -74,6 +74,9 @@ pub struct Config {
+     pub spawn_sh_at_startup: Vec<SpawnShAtStartup>,
+     pub layout: Layout,
+     pub prefer_no_csd: bool,
++    /// A window's request to be maximized toggles its column's full width, as `maximize-column`
++    /// does, rather than maximizing it to the edges.
++    pub maximize_request_fills_column: bool,
+     pub cursor: Cursor,
+     pub screenshot_path: ScreenshotPath,
+     pub clipboard: Clipboard,
+@@ -243,6 +246,11 @@ where
+                     config.borrow_mut().prefer_no_csd = Flag::decode_node(node, ctx)?.0
+                 }
+ 
++                "maximize-request-fills-column" => {
++                    config.borrow_mut().maximize_request_fills_column =
++                        Flag::decode_node(node, ctx)?.0
++                }
++
+                 "screenshot-path" => {
+                     let part = knuffel::Decode::decode_node(node, ctx)?;
+                     config.borrow_mut().screenshot_path = part;
+@@ -2000,6 +2008,7 @@ mod tests {
+                 },
+             },
+             prefer_no_csd: true,
++            maximize_request_fills_column: false,
+             cursor: Cursor {
+                 xcursor_theme: "breeze_cursors",
+                 xcursor_size: 16,
+diff --git a/src/handlers/compositor.rs b/src/handlers/compositor.rs
+index 379e824a..1a9672dc 100644
+--- a/src/handlers/compositor.rs
++++ b/src/handlers/compositor.rs
+@@ -191,6 +191,17 @@ impl CompositorHandler for State {
+                         })
+                         .map(|(mapped, _)| mapped.window.clone());
+ 
++                    // The state told for a filling column is not one the layout is to act on.
++                    if !is_pending_maximized
++                        && self.niri.config.borrow().maximize_request_fills_column
++                    {
++                        toplevel.with_pending_state(|state| {
++                            state.states.unset(
++                                smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Maximized,
++                            );
++                        });
++                    }
++
+                     // The mapped pre-commit hook deals with dma-bufs on its own.
+                     self.remove_default_dmabuf_pre_commit_hook(surface);
+                     let hook = add_mapped_toplevel_pre_commit_hook(toplevel);
+diff --git a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
+index d553e3b0..c52a012d 100644
+--- a/src/handlers/xdg_shell.rs
++++ b/src/handlers/xdg_shell.rs
+@@ -481,7 +481,11 @@ impl XdgShellHandler for State {
+             mapped.set_needs_configure();
+ 
+             let window = mapped.window.clone();
+-            self.niri.layout.set_maximized(&window, true);
++            if self.niri.config.borrow().maximize_request_fills_column {
++                self.niri.layout.client_maximize(&window);
++            } else {
++                self.niri.layout.set_maximized(&window, true);
++            }
+         } else if let Some(unmapped) = self.niri.unmapped_windows.get_mut(toplevel.wl_surface()) {
+             match &mut unmapped.state {
+                 InitialConfigureState::NotConfigured {
+@@ -495,6 +499,10 @@ impl XdgShellHandler for State {
+                     rules,
+                     output,
+                     is_pending_maximized,
++                    floating_width,
++                    floating_height,
++                    height,
++                    is_full_width,
+                     ..
+                 } => {
+                     // Figure out the monitor following a similar logic to initial configure.
+@@ -529,7 +537,43 @@ impl XdgShellHandler for State {
+                         .map(|mon| mon.active_workspace_ref())
+                         .or_else(|| self.niri.layout.active_workspace());
+ 
+-                    if let Some(ws) = ws {
++                    let fills = self.niri.config.borrow().maximize_request_fills_column;
++                    if let Some(ws) = ws.filter(|_| fills) {
++                        // Idempotent: a window may ask more than once before it opens.
++                        let is_floating = rules.compute_open_floating(&toplevel);
++                        let fullscreen = toplevel.with_pending_state(|state| {
++                            state.states.contains(xdg_toplevel::State::Fullscreen)
++                        });
++                        if !is_floating {
++                            *is_full_width = rules.open_maximized.unwrap_or(true);
++                        }
++                        if !fullscreen {
++                            toplevel.with_pending_state(|state| {
++                                state.states.unset(xdg_toplevel::State::Maximized);
++                            });
++                            let width = if is_floating {
++                                *floating_width
++                            } else {
++                                is_full_width.then_some(PresetSize::Proportion(1.))
++                            };
++                            let height = if is_floating {
++                                *floating_height
++                            } else {
++                                *height
++                            };
++                            ws.configure_new_window(
++                                &unmapped.window,
++                                width,
++                                height,
++                                is_floating,
++                                rules,
++                            );
++                            // Told until it opens; see where it is mapped.
++                            toplevel.with_pending_state(|state| {
++                                state.states.set(xdg_toplevel::State::Maximized);
++                            });
++                        }
++                    } else if let Some(ws) = ws {
+                         // If the window is pending fullscreen, then this will do nothing. But
+                         // that's expected: the window remains fullscreen, and we simply remember
+                         // that it is now pending maximized.
+@@ -563,7 +607,11 @@ impl XdgShellHandler for State {
+             mapped.set_needs_configure();
+ 
+             let window = mapped.window.clone();
+-            self.niri.layout.set_maximized(&window, false);
++            if self.niri.config.borrow().maximize_request_fills_column {
++                self.niri.layout.client_unmaximize(&window);
++            } else {
++                self.niri.layout.set_maximized(&window, false);
++            }
+         } else if let Some(unmapped) = self.niri.unmapped_windows.get_mut(toplevel.wl_surface()) {
+             match &mut unmapped.state {
+                 InitialConfigureState::NotConfigured {
+@@ -635,6 +683,9 @@ impl XdgShellHandler for State {
+                         // window remains fullscreen, and we simply remember that it is no
+                         // longer pending maximized.
+                         *is_pending_maximized = false;
++                        if self.niri.config.borrow().maximize_request_fills_column {
++                            *is_full_width = rules.open_maximized.unwrap_or(false);
++                        }
+                         toplevel.with_pending_state(|state| {
+                             state.states.unset(xdg_toplevel::State::Maximized);
+                         });
+@@ -1172,9 +1223,17 @@ impl State {
+         let mut floating_width = None;
+         let mut height = None;
+         let mut floating_height = None;
+-        let is_full_width = rules.open_maximized.unwrap_or(false);
++        let mut is_full_width = rules.open_maximized.unwrap_or(false);
+         let is_floating = rules.compute_open_floating(toplevel);
+ 
++        // Where a window's maximize request fills the column, one made before it opens does that
++        // too. Only a window rule maximizes it to the edges.
++        let fills = config.maximize_request_fills_column;
++        let wants_fill = fills && *wants_maximized && rules.open_maximized_to_edges != Some(true);
++        if wants_fill && !is_floating {
++            is_full_width = rules.open_maximized.unwrap_or(true);
++        }
++
+         // Tell the surface the preferred size and bounds for its likely output.
+         let ws = rules
+             .open_on_workspace
+@@ -1188,8 +1247,9 @@ impl State {
+         let mut is_pending_maximized = false;
+         if let Some(ws) = ws {
+             // Set a fullscreen and maximized state based on window request and window rule.
+-            is_pending_maximized = (*wants_maximized && rules.open_maximized_to_edges.is_none())
+-                || rules.open_maximized_to_edges == Some(true);
++            is_pending_maximized =
++                (*wants_maximized && !fills && rules.open_maximized_to_edges.is_none())
++                    || rules.open_maximized_to_edges == Some(true);
+ 
+             if (wants_fullscreen.is_some() && rules.open_fullscreen.is_none())
+                 || rules.open_fullscreen == Some(true)
+@@ -1223,6 +1283,17 @@ impl State {
+                 is_floating,
+                 &rules,
+             );
++
++            // Told after the size is worked out, which is the column's and not the edges'. A
++            // window that asked before it opened may already draw itself as maximized; it learns
++            // otherwise from a change of state once it has opened.
++            if wants_fill {
++                toplevel.with_pending_state(|state| {
++                    if !state.states.contains(xdg_toplevel::State::Fullscreen) {
++                        state.states.set(xdg_toplevel::State::Maximized);
++                    }
++                });
++            }
+         }
+ 
+         // Set the tiled state for the initial configure.
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index 0e3a49c7..6299cdee 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -51,6 +51,7 @@ const FEATURES: &[&str] = &[
+     "swipe-progress",
+     "swipe-lock",
+     "swipe-lock-only",
++    "maximize-request-column",
+ ];
+ 
+ pub struct IpcServer {
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index a9533d66..d2f39e4b 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -3763,6 +3763,38 @@ impl<W: LayoutElement> Layout<W> {
+         }
+     }
+ 
++    /// A window's own maximize request, where it fills the column.
++    pub fn client_maximize(&mut self, id: &W::Id) {
++        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
++            if move_.tile.window().id() == id {
++                return;
++            }
++        }
++
++        for ws in self.workspaces_mut() {
++            if ws.has_window(id) {
++                ws.client_maximize(id);
++                return;
++            }
++        }
++    }
++
++    /// A window's own unmaximize request, where maximizing fills the column.
++    pub fn client_unmaximize(&mut self, id: &W::Id) {
++        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
++            if move_.tile.window().id() == id {
++                return;
++            }
++        }
++
++        for ws in self.workspaces_mut() {
++            if ws.has_window(id) {
++                ws.client_unmaximize(id);
++                return;
++            }
++        }
++    }
++
+     pub fn toggle_maximized(&mut self, id: &W::Id) {
+         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+             if move_.tile.window().id() == id {
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index 045722b5..84f640b5 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -2958,6 +2958,32 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         true
+     }
+ 
++    /// Sets the full width of the column with this window, as `toggle_full_width()` does for the
++    /// active one.
++    pub fn set_full_width(&mut self, window: &W::Id, full_width: bool) {
++        let col_idx = self
++            .columns
++            .iter()
++            .position(|col| col.contains(window))
++            .unwrap();
++
++        let col = &mut self.columns[col_idx];
++        if col.is_full_width == full_width {
++            return;
++        }
++
++        cancel_resize_for_column(&mut self.interactive_resize, col);
++        col.toggle_full_width_flag();
++        self.data[col_idx].update(col);
++    }
++
++    /// Whether the column with this window is at full width.
++    pub fn is_full_width(&self, window: &W::Id) -> bool {
++        self.columns
++            .iter()
++            .any(|col| col.is_full_width && col.contains(window))
++    }
++
+     pub fn set_maximized(&mut self, window: &W::Id, maximize: bool) -> bool {
+         let mut col_idx = self
+             .columns
+@@ -5051,6 +5077,12 @@ impl<W: LayoutElement> Column<W> {
+         self.update_tile_sizes(true);
+     }
+ 
++    /// Flips the full width alone, leaving a maximized state for after fullscreen as it is.
++    fn toggle_full_width_flag(&mut self) {
++        self.is_full_width = !self.is_full_width;
++        self.update_tile_sizes(true);
++    }
++
+     fn set_column_width(&mut self, change: SizeChange, tile_idx: Option<usize>, animate: bool) {
+         let current = if self.is_full_width || self.is_pending_maximized {
+             ColumnWidth::Proportion(1.)
+diff --git a/src/layout/tests.rs b/src/layout/tests.rs
+index 6f7ded77..cad7f370 100644
+--- a/src/layout/tests.rs
++++ b/src/layout/tests.rs
+@@ -631,6 +631,14 @@ enum Op {
+         id: Option<usize>,
+     },
+     MaximizeColumn,
++    ClientMaximize {
++        #[proptest(strategy = "1..=5usize")]
++        id: usize,
++    },
++    ClientUnmaximize {
++        #[proptest(strategy = "1..=5usize")]
++        id: usize,
++    },
+     MaximizeWindowToEdges {
+         #[proptest(strategy = "proptest::option::of(1..=5usize)")]
+         id: Option<usize>,
+@@ -1423,6 +1431,16 @@ impl Op {
+                 layout.toggle_window_height(id.as_ref(), false);
+             }
+             Op::MaximizeColumn => layout.toggle_full_width(),
++            Op::ClientMaximize { id } => {
++                if layout.has_window(&id) {
++                    layout.client_maximize(&id);
++                }
++            }
++            Op::ClientUnmaximize { id } => {
++                if layout.has_window(&id) {
++                    layout.client_unmaximize(&id);
++                }
++            }
+             Op::MaximizeWindowToEdges { id } => {
+                 let id = id.or_else(|| layout.focus().map(|win| *win.id()));
+                 let Some(id) = id else {
+diff --git a/src/layout/tile.rs b/src/layout/tile.rs
+index 2ff84fa2..3b37634c 100644
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -62,6 +62,10 @@ pub struct Tile<W: LayoutElement> {
+     /// Whether the tile should float upon unfullscreening.
+     pub(super) restore_to_floating: bool,
+ 
++    /// Whether to float the window again when its own maximize request is undone, because that
++    /// request took it out of the floating layout.
++    pub(super) unfill_to_floating: bool,
++
+     /// The size that the window should assume when going floating.
+     ///
+     /// This is generally the last size the window had when it was floating. It can be unknown if
+@@ -201,6 +205,7 @@ impl<W: LayoutElement> Tile<W> {
+             sizing_mode,
+             fullscreen_backdrop: SolidColorBuffer::new((0., 0.), fullscreen_backdrop_color),
+             restore_to_floating: false,
++            unfill_to_floating: false,
+             floating_window_size: None,
+             floating_pos: None,
+             floating_preset_width_idx: None,
+diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
+index 571b9150..54e25b6e 100644
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -1389,6 +1389,82 @@ impl<W: LayoutElement> Workspace<W> {
+         }
+     }
+ 
++    /// A window's own maximize request, where it fills the column: toggles the full width of the
++    /// column, which is what `toggle_full_width()` toggles.
++    ///
++    /// The window is never told that it is maximized, so it asks the same way to undo it. A
++    /// floating window joins the scrolling layout for it. Nothing undoes a fullscreen window's
++    /// width, and a window maximized to the edges stays so.
++    pub fn client_maximize(&mut self, window: &W::Id) {
++        if self.floating.has_window(window) {
++            self.toggle_window_floating(Some(window));
++            self.scrolling.set_full_width(window, true);
++            self.set_unfill_to_floating(window, true);
++            return;
++        }
++
++        let col = self
++            .scrolling
++            .columns()
++            .find(|col| col.contains(window))
++            .unwrap();
++        if col.is_pending_fullscreen() {
++            self.scrolling.set_full_width(window, true);
++        } else if col.is_pending_maximized() {
++            // Already more than it asked for.
++        } else if self.scrolling.is_full_width(window) {
++            self.client_unfill(window);
++        } else {
++            self.set_unfill_to_floating(window, false);
++            self.scrolling.set_full_width(window, true);
++        }
++    }
++
++    /// A window's own unmaximize request, where maximizing fills the column.
++    pub fn client_unmaximize(&mut self, window: &W::Id) {
++        if self.floating.has_window(window) {
++            return;
++        }
++
++        let col = self
++            .scrolling
++            .columns()
++            .find(|col| col.contains(window))
++            .unwrap();
++        if col.is_pending_maximized() {
++            // Maximized to the edges by the compositor, which the window was told of.
++            self.set_maximized(window, false);
++        } else if !col.is_pending_fullscreen() {
++            self.client_unfill(window);
++        }
++    }
++
++    fn client_unfill(&mut self, window: &W::Id) {
++        if !self.scrolling.is_full_width(window) {
++            return;
++        }
++        self.scrolling.set_full_width(window, false);
++
++        let floats = self
++            .scrolling
++            .tiles_mut()
++            .find(|tile| tile.window().id() == window)
++            .is_some_and(|tile| std::mem::take(&mut tile.unfill_to_floating));
++        if floats {
++            self.toggle_window_floating(Some(window));
++        }
++    }
++
++    fn set_unfill_to_floating(&mut self, window: &W::Id, floats: bool) {
++        if let Some(tile) = self
++            .scrolling
++            .tiles_mut()
++            .find(|tile| tile.window().id() == window)
++        {
++            tile.unfill_to_floating = floats;
++        }
++    }
++
+     pub fn toggle_maximized(&mut self, window: &W::Id) {
+         let mut current = false;
+ 
+diff --git a/src/tests/maximize_request.rs b/src/tests/maximize_request.rs
+new file mode 100644
+index 00000000..ab5366e6
+--- /dev/null
++++ b/src/tests/maximize_request.rs
+@@ -0,0 +1,287 @@
++//! A window's maximize request under `maximize-request-fills-column`.
++
++use std::cell::RefCell;
++use std::collections::HashSet;
++
++use niri_config::Config;
++use smithay::utils::Size;
++use wayland_client::protocol::wl_surface::WlSurface;
++
++use super::client::ClientId;
++use super::*;
++
++fn config(fills: bool) -> Config {
++    Config {
++        maximize_request_fills_column: fills,
++        ..Default::default()
++    }
++}
++
++thread_local! {
++    static ACKED: RefCell<HashSet<u32>> = RefCell::default();
++}
++
++/// Answers each new configure.
++fn settle(f: &mut Fixture, id: ClientId, surface: &WlSurface) {
++    for _ in 0..3 {
++        f.double_roundtrip(id);
++        let window = f.client(id).window(surface);
++        let (serial, configure) = window.configures_received.last().unwrap();
++        let (serial, size) = (*serial, configure.size);
++        if !ACKED.with_borrow_mut(|acked| acked.insert(serial)) {
++            continue;
++        }
++        if size.0 > 0 && size.1 > 0 {
++            window.set_size(size.0 as u16, size.1 as u16);
++        }
++        window.ack_last_and_commit();
++        f.double_roundtrip(id);
++    }
++}
++
++fn open(f: &mut Fixture, id: ClientId, before: impl FnOnce(&super::client::Window)) -> WlSurface {
++    let window = f.client(id).create_window();
++    let surface = window.surface.clone();
++    before(window);
++    window.commit();
++    f.roundtrip(id);
++
++    let window = f.client(id).window(&surface);
++    window.attach_new_buffer();
++    window.set_size(100, 100);
++    ACKED.with_borrow_mut(|acked| acked.insert(window.configures_received.last().unwrap().0));
++    window.ack_last_and_commit();
++    settle(f, id, &surface);
++    surface
++}
++
++fn set_up(config: Config) -> (Fixture, ClientId) {
++    let mut f = Fixture::with_config(config);
++    f.add_output(1, (1920, 1080));
++    let id = f.add_client();
++    (f, id)
++}
++
++/// The size last asked of the window, and whether it was told it is maximized or fullscreen.
++fn told(f: &mut Fixture, id: ClientId, surface: &WlSurface) -> (Size<i32, ()>, String) {
++    let window = f.client(id).window(surface);
++    let last = &window.configures_received.last().unwrap().1;
++    let states = format!("{:?}", last.states);
++    (Size::from(last.size), states)
++}
++
++fn is_maximized(states: &str) -> bool {
++    states.contains("Maximized")
++}
++
++fn maximize(f: &mut Fixture, id: ClientId, surface: &WlSurface, maximize: bool) {
++    let window = f.client(id).window(surface);
++    if maximize {
++        window.set_maximized();
++    } else {
++        window.unset_maximized();
++    }
++    settle(f, id, surface);
++}
++
++fn floating(f: &mut Fixture) -> bool {
++    let ws = f.niri().layout.active_workspace().unwrap();
++    let window = ws.windows().next().unwrap().window.clone();
++    ws.is_floating(&window)
++}
++
++#[test]
++fn request_fills_the_column_and_the_next_one_restores_it() {
++    let (mut f, id) = set_up(config(true));
++    let surface = open(&mut f, id, |_| ());
++    let (narrow, _) = told(&mut f, id, &surface);
++
++    maximize(&mut f, id, &surface, true);
++    let (filled, states) = told(&mut f, id, &surface);
++    assert!(!is_maximized(&states), "{states}");
++
++    // The same size as maximize-column gives.
++    maximize(&mut f, id, &surface, true);
++    assert_eq!(told(&mut f, id, &surface).0, narrow);
++    f.niri().layout.toggle_full_width();
++    settle(&mut f, id, &surface);
++    assert_eq!(told(&mut f, id, &surface).0, filled);
++    assert!(
++        filled.w < 1920 && filled.h < 1080,
++        "{filled:?} keeps the gaps"
++    );
++
++    // maximize-column undone by the window, and the other way around.
++    maximize(&mut f, id, &surface, true);
++    assert_eq!(told(&mut f, id, &surface).0, narrow);
++    maximize(&mut f, id, &surface, true);
++    f.niri().layout.toggle_full_width();
++    settle(&mut f, id, &surface);
++    assert_eq!(told(&mut f, id, &surface).0, narrow);
++}
++
++#[test]
++fn unmaximize_request_only_narrows() {
++    let (mut f, id) = set_up(config(true));
++    let surface = open(&mut f, id, |_| ());
++    let (narrow, _) = told(&mut f, id, &surface);
++
++    maximize(&mut f, id, &surface, false);
++    assert_eq!(told(&mut f, id, &surface).0, narrow);
++
++    maximize(&mut f, id, &surface, true);
++    maximize(&mut f, id, &surface, false);
++    assert_eq!(told(&mut f, id, &surface).0, narrow);
++}
++
++#[test]
++fn without_the_option_the_request_maximizes_to_edges() {
++    let (mut f, id) = set_up(config(false));
++    let surface = open(&mut f, id, |_| ());
++
++    maximize(&mut f, id, &surface, true);
++    let (size, states) = told(&mut f, id, &surface);
++    assert_eq!(size, Size::from((1920, 1080)));
++    assert!(is_maximized(&states), "{states}");
++}
++
++#[test]
++fn compositor_maximize_to_edges_is_unchanged() {
++    let (mut f, id) = set_up(config(true));
++    let surface = open(&mut f, id, |_| ());
++    let (narrow, _) = told(&mut f, id, &surface);
++    let window = f.niri().layout.windows().next().unwrap().1.window.clone();
++
++    f.niri().layout.set_maximized(&window, true);
++    settle(&mut f, id, &surface);
++    let (size, states) = told(&mut f, id, &surface);
++    assert_eq!(size, Size::from((1920, 1080)));
++    assert!(is_maximized(&states), "{states}");
++
++    // Told that it is maximized, the window can undo it.
++    maximize(&mut f, id, &surface, false);
++    let (size, states) = told(&mut f, id, &surface);
++    assert_eq!(size, narrow);
++    assert!(!is_maximized(&states), "{states}");
++}
++
++#[test]
++fn fullscreen_window_stays_fullscreen() {
++    let (mut f, id) = set_up(config(true));
++    let surface = open(&mut f, id, |_| ());
++
++    f.client(id).window(&surface).set_fullscreen(None);
++    settle(&mut f, id, &surface);
++    for request in [true, true, false] {
++        maximize(&mut f, id, &surface, request);
++        let (size, states) = told(&mut f, id, &surface);
++        assert_eq!(size, Size::from((1920, 1080)));
++        assert!(states.contains("Fullscreen"), "{states}");
++    }
++}
++
++#[test]
++fn filled_window_goes_fullscreen_and_back() {
++    let (mut f, id) = set_up(config(true));
++    let surface = open(&mut f, id, |_| ());
++
++    maximize(&mut f, id, &surface, true);
++    let (filled, _) = told(&mut f, id, &surface);
++
++    f.client(id).window(&surface).set_fullscreen(None);
++    settle(&mut f, id, &surface);
++    assert_eq!(told(&mut f, id, &surface).0, Size::from((1920, 1080)));
++
++    f.client(id).window(&surface).unset_fullscreen();
++    settle(&mut f, id, &surface);
++    let (size, states) = told(&mut f, id, &surface);
++    assert_eq!(size, filled);
++    assert!(!is_maximized(&states), "{states}");
++}
++
++#[test]
++fn request_before_opening_fills_the_column() {
++    let (mut f, id) = set_up(config(true));
++    let surface = open(&mut f, id, |window| window.set_maximized());
++
++    // Told so at first, at the column's size, and then told otherwise.
++    let window = f.client(id).window(&surface);
++    let first = &window.configures_received[0].1;
++    let first_states = format!("{:?}", first.states);
++    let first_size = Size::<i32, ()>::from(first.size);
++    assert!(is_maximized(&first_states), "{first_states}");
++    let (size, states) = told(&mut f, id, &surface);
++    assert_eq!(size, first_size);
++    assert!(!is_maximized(&states), "{states}");
++    assert!(size.w < 1920 && size.w > 1800, "{size:?}");
++
++    // The next request restores the default width.
++    maximize(&mut f, id, &surface, true);
++    assert!(told(&mut f, id, &surface).0.w < size.w);
++}
++
++#[test]
++fn request_after_the_first_configure_fills_the_column() {
++    let (mut f, id) = set_up(config(true));
++    let window = f.client(id).create_window();
++    let surface = window.surface.clone();
++    window.commit();
++    f.roundtrip(id);
++
++    let window = f.client(id).window(&surface);
++    window.set_maximized();
++    window.set_maximized();
++    f.double_roundtrip(id);
++    let window = f.client(id).window(&surface);
++    window.attach_new_buffer();
++    window.set_size(100, 100);
++    ACKED.with_borrow_mut(|acked| acked.insert(window.configures_received.last().unwrap().0));
++    window.ack_last_and_commit();
++    settle(&mut f, id, &surface);
++
++    let (size, states) = told(&mut f, id, &surface);
++    assert!(size.w < 1920 && size.w > 1800, "{size:?}");
++    assert!(!is_maximized(&states), "{states}");
++}
++
++#[test]
++fn floating_window_fills_in_the_tiling_and_floats_again() {
++    let (mut f, id) = set_up(config(true));
++    let surface = open(&mut f, id, |_| ());
++    f.niri().layout.toggle_window_floating(None);
++    settle(&mut f, id, &surface);
++    assert!(floating(&mut f));
++
++    maximize(&mut f, id, &surface, true);
++    assert!(!floating(&mut f));
++    let (size, states) = told(&mut f, id, &surface);
++    assert!(size.w < 1920 && size.w > 1800, "{size:?}");
++    assert!(!is_maximized(&states), "{states}");
++
++    maximize(&mut f, id, &surface, true);
++    assert!(floating(&mut f));
++}
++
++#[test]
++fn every_window_of_a_shared_column_stays_in_it() {
++    let (mut f, id) = set_up(config(true));
++    let first = open(&mut f, id, |_| ());
++    let second = open(&mut f, id, |_| ());
++    f.niri().layout.consume_or_expel_window_left(None);
++    settle(&mut f, id, &second);
++    settle(&mut f, id, &first);
++    let narrow = told(&mut f, id, &first).0;
++
++    maximize(&mut f, id, &second, true);
++    settle(&mut f, id, &first);
++    let filled = told(&mut f, id, &first).0;
++    assert!(filled.w > narrow.w);
++    assert_eq!(filled, told(&mut f, id, &second).0);
++
++    // A tabbed column alike.
++    maximize(&mut f, id, &second, true);
++    f.niri().layout.toggle_column_tabbed_display();
++    settle(&mut f, id, &second);
++    maximize(&mut f, id, &second, true);
++    assert_eq!(told(&mut f, id, &second).0.w, filled.w);
++}
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index a52db0c8..8a635102 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -11,6 +11,7 @@ mod floating;
+ mod fullscreen;
+ mod key_repeat;
+ mod layer_shell;
++mod maximize_request;
+ mod pointer_warping;
+ mod remove_output;
+ mod screenshot;
