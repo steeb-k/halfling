@@ -68,7 +68,8 @@ impl Shell {
         let wanted = waits_for_typing(
             self.config.launcher.overview_search,
             self.snapshot.overview,
-            self.session_lock.locked,
+            // What is typed at a password prompt is not to appear in a search.
+            self.session_lock.locked || self.snapshot.password_prompt,
             self.open_panel(),
         );
         let output = wanted
@@ -222,8 +223,8 @@ fn leaves_overview(started: &Started) -> bool {
 }
 
 /// Whether the launcher is to wait for typing.
-fn waits_for_typing(set: bool, overview: bool, locked: bool, open: Option<Panel>) -> bool {
-    set && overview && !locked && open.is_none()
+fn waits_for_typing(set: bool, overview: bool, barred: bool, open: Option<Panel>) -> bool {
+    set && overview && !barred && open.is_none()
 }
 
 #[cfg(test)]

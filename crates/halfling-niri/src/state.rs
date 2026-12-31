@@ -14,6 +14,17 @@ pub struct Snapshot {
     pub windows: BTreeSet<u64>,
     /// Whether the overview is open.
     pub overview: bool,
+    /// The window in front on the focused workspace asks for a password.
+    pub password_prompt: bool,
+}
+
+/// Whether windows of this application ask for passwords: polkit's agents, the
+/// keyring's and GnuPG's.
+fn asks_for_passwords(app_id: &str) -> bool {
+    let id = app_id.to_ascii_lowercase();
+    ["polkit", "policykit", "pinentry", "gcr-prompter"]
+        .iter()
+        .any(|part| id.contains(part))
 }
 
 impl Snapshot {
@@ -73,6 +84,13 @@ impl Tracker {
         for ws in workspaces {
             // Without an output there is no bar to show it on.
             let Some(output) = &ws.output else { continue };
+            if ws.is_focused {
+                snapshot.password_prompt = ws
+                    .active_window_id
+                    .and_then(|id| self.state.windows.windows.get(&id))
+                    .and_then(|window| window.app_id.as_deref())
+                    .is_some_and(asks_for_passwords);
+            }
             let output = snapshot.outputs.entry(output.clone()).or_default();
             if ws.is_active {
                 // The window may not be known yet: niri can announce it as
@@ -188,6 +206,30 @@ mod tests {
                 &format!(r#"{{"OverviewOpenedOrClosed":{{"is_open":{open}}}}}"#),
             );
             assert_eq!(tracker.snapshot().overview, open);
+        }
+    }
+
+    #[test]
+    fn a_password_prompt_in_front_is_known() {
+        let mut tracker = two_outputs();
+        apply(
+            &mut tracker,
+            r#"{"WorkspaceActivated":{"id":3,"focused":true}}"#,
+        );
+        assert!(!tracker.snapshot().password_prompt);
+        for (id, asks) in [
+            ("polkit-gnome-authentication-agent-1", true),
+            ("org.kde.polkit-kde-authentication-agent-1", true),
+            ("gcr-prompter", true),
+            ("Pinentry-gtk", true),
+            ("kitty", false),
+        ] {
+            let prompt = window(10, "Authenticate", 3).replace(r#""app""#, &format!("{id:?}"));
+            apply(
+                &mut tracker,
+                &format!(r#"{{"WindowOpenedOrChanged":{{"window":{prompt}}}}}"#),
+            );
+            assert_eq!(tracker.snapshot().password_prompt, asks, "{id}");
         }
     }
 
