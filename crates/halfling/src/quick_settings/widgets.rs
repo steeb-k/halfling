@@ -3,11 +3,12 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gtk::accessible::Property;
+use gtk::accessible::{Property, State};
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 
+use super::lists::List;
 use super::model::Pill;
 use super::{PanelMsg, TARGET, send};
 use crate::app::Msg;
@@ -21,17 +22,20 @@ pub fn icon_button(icon: &str, name: &str) -> gtk::Button {
     button
 }
 
-/// An icon, a name and the state: a toggle, a button, or (where there is
-/// nothing to switch) only a display.
+/// An icon, a name and the state, in a toggle or a button. Beside it, or in it
+/// where there is nothing to toggle, there may be an arrow that opens a list.
 pub struct PillButton {
     pub widget: gtk::Widget,
+    main: gtk::Button,
+    /// What opens the list, and the arrow drawn on it.
+    opener: Option<(gtk::Button, gtk::Image)>,
     icon: gtk::Image,
     title: gtk::Label,
     subtitle: gtk::Label,
 }
 
 impl PillButton {
-    fn new(widget: impl IsA<gtk::Widget>, set_child: impl FnOnce(&gtk::Box)) -> Self {
+    fn new(main: gtk::Button) -> Self {
         let icon = gtk::Image::new();
         let line = |class: Option<&str>| {
             let label = gtk::Label::new(None);
@@ -53,10 +57,12 @@ impl PillButton {
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         content.append(&icon);
         content.append(&words);
-        set_child(&content);
-        widget.add_css_class("qs-pill");
+        main.set_child(Some(&content));
+        main.add_css_class("qs-pill");
         Self {
-            widget: widget.upcast(),
+            widget: main.clone().upcast(),
+            main,
+            opener: None,
             icon,
             title,
             subtitle,
@@ -64,59 +70,99 @@ impl PillButton {
     }
 
     pub fn toggle() -> Self {
-        let button = gtk::ToggleButton::new();
-        Self::new(button.clone(), |child| button.set_child(Some(child)))
+        Self::new(gtk::ToggleButton::new().upcast())
     }
 
     pub fn button() -> Self {
-        let button = gtk::Button::new();
-        Self::new(button.clone(), |child| button.set_child(Some(child)))
+        Self::new(gtk::Button::new())
     }
 
-    pub fn fixed() -> Self {
-        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        frame.add_css_class("qs-fixed");
-        Self::new(frame.clone(), |child| {
-            child.set_hexpand(true);
-            frame.append(child);
-        })
+    /// A toggle with a button of its own for `list`.
+    pub fn split(list: List) -> Self {
+        let mut pill = Self::toggle();
+        let image = gtk::Image::new();
+        let arrow = gtk::Button::new();
+        arrow.set_child(Some(&image));
+        arrow.set_size_request(TARGET, TARGET);
+        arrow.set_tooltip_text(Some(list.title()));
+        arrow.update_property(&[Property::Label(list.title())]);
+        arrow.add_css_class("qs-arrow");
+        pill.main.add_css_class("qs-split");
+        pill.main.set_hexpand(true);
+        let both = gtk::Box::new(gtk::Orientation::Horizontal, 1);
+        both.append(&pill.main);
+        both.append(&arrow);
+        pill.widget = both.upcast();
+        pill.opener = Some((arrow, image));
+        pill.show_open(false);
+        pill
+    }
+
+    /// A button that only opens a list.
+    pub fn opener() -> Self {
+        let mut pill = Self::button();
+        let image = gtk::Image::new();
+        if let Some(content) = pill.main.child().and_downcast::<gtk::Box>() {
+            content.append(&image);
+        }
+        pill.opener = Some((pill.main.clone(), image));
+        pill.show_open(false);
+        pill
     }
 
     pub fn show(&self, pill: &Pill) {
         self.icon.set_icon_name(Some(&pill.icon));
         self.title.set_label(pill.title);
         self.subtitle.set_label(&pill.subtitle);
-        if let Some(toggle) = self.widget.downcast_ref::<gtk::ToggleButton>() {
+        if let Some(toggle) = self.main.downcast_ref::<gtk::ToggleButton>() {
             // Always, as a click that came to nothing has flipped it.
             toggle.set_active(pill.on);
         }
         // libadwaita's accent, for whatever is on.
-        if pill.on && self.widget.is::<gtk::Button>() {
-            self.widget.add_css_class("suggested-action");
-        } else {
-            self.widget.remove_css_class("suggested-action");
+        let arrow = self.opener.as_ref().map(|(button, _)| button);
+        for button in std::iter::once(&self.main).chain(arrow) {
+            if pill.on {
+                button.add_css_class("suggested-action");
+            } else {
+                button.remove_css_class("suggested-action");
+            }
         }
-        if self.widget.is::<gtk::Button>() {
-            self.widget.update_property(&[
-                Property::Label(pill.title),
-                Property::Description(&pill.subtitle),
-            ]);
+        self.main.update_property(&[
+            Property::Label(pill.title),
+            Property::Description(&pill.subtitle),
+        ]);
+    }
+
+    /// Whether its list is open.
+    pub fn show_open(&self, open: bool) {
+        if let Some((button, image)) = &self.opener {
+            image.set_icon_name(Some(if open {
+                "pan-up-symbolic"
+            } else {
+                "pan-down-symbolic"
+            }));
+            button.update_state(&[State::Expanded(Some(open))]);
         }
     }
 
     /// Sends what the switch was turned to.
     pub fn on_toggle(&self, shell: &relm4::Sender<Msg>, message: fn(bool) -> PanelMsg) {
-        if let Some(toggle) = self.widget.downcast_ref::<gtk::ToggleButton>() {
+        if let Some(toggle) = self.main.downcast_ref::<gtk::ToggleButton>() {
             let shell = shell.clone();
             toggle.connect_clicked(move |toggle| send(&shell, message(toggle.is_active())));
         }
     }
 
     pub fn on_click(&self, shell: &relm4::Sender<Msg>, message: PanelMsg) {
-        // A toggle is a button too.
-        if let Some(button) = self.widget.downcast_ref::<gtk::Button>() {
+        let shell = shell.clone();
+        self.main
+            .connect_clicked(move |_| send(&shell, message.clone()));
+    }
+
+    pub fn on_open(&self, shell: &relm4::Sender<Msg>, list: List) {
+        if let Some((button, _)) = &self.opener {
             let shell = shell.clone();
-            button.connect_clicked(move |_| send(&shell, message));
+            button.connect_clicked(move |_| send(&shell, PanelMsg::List(list)));
         }
     }
 }

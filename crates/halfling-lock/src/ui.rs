@@ -259,7 +259,7 @@ impl Ui {
         battery.append(&battery_icon);
         battery.append(&battery_label);
         battery.set_visible(false);
-        let suspend = gtk::Button::from_icon_name("weather-clear-night-symbolic");
+        let suspend = gtk::Button::from_icon_name("system-shutdown-symbolic");
         suspend.add_css_class("circular");
         suspend.set_tooltip_text(None);
         suspend.update_property(&[gtk::accessible::Property::Label("Suspend")]);

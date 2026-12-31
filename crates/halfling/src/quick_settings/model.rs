@@ -63,7 +63,7 @@ pub fn wifi(state: &network::State) -> Option<Pill> {
     pill(icon, "Wi-Fi", subtitle, state.wifi_enabled)
 }
 
-/// The network without a switch, where there is no Wi-Fi.
+/// The network where there is no Wi-Fi: nothing to switch, only settings.
 pub fn wired(state: &network::State) -> Option<Pill> {
     use halfling_services::network::Kind;
     if !state.available || state.wifi_present {
@@ -121,17 +121,22 @@ pub fn hotspot(saved: Option<&network::hotspot::Saved>) -> Option<Pill> {
     pill("network-wireless-hotspot-symbolic", "Hotspot", subtitle, on)
 }
 
+/// A power profile's icon and name.
+pub fn profile(name: &str) -> (&'static str, &str) {
+    match name {
+        "power-saver" => ("power-profile-power-saver-symbolic", "Power Saver"),
+        "balanced" => ("power-profile-balanced-symbolic", "Balanced"),
+        "performance" => ("power-profile-performance-symbolic", "Performance"),
+        other => ("power-profile-balanced-symbolic", other),
+    }
+}
+
 pub fn power_mode(state: &power_profile::State) -> Option<Pill> {
     if !state.available {
         return None;
     }
     let active = state.active.as_deref()?;
-    let (icon, name) = match active {
-        "power-saver" => ("power-profile-power-saver-symbolic", "Power Saver"),
-        "balanced" => ("power-profile-balanced-symbolic", "Balanced"),
-        "performance" => ("power-profile-performance-symbolic", "Performance"),
-        other => ("power-profile-balanced-symbolic", other),
-    };
+    let (icon, name) = profile(active);
     // Lit, as in GNOME, when it is not the everyday one.
     pill(icon, "Power Mode", name, active != "balanced")
 }

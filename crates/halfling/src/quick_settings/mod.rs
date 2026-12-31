@@ -2,24 +2,32 @@
 //! button, after GNOME's. It only shows state and sends what was asked for to
 //! the shell, which gives it the result.
 
+mod choices;
+mod lists;
 mod model;
 mod power;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::accessible::Property;
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use halfling_config::Config;
+use halfling_ipc::SettingsPage;
 use halfling_screen::prompt::{self, Question};
 use halfling_screen::streams::StreamList;
 use halfling_services::Secret;
-use halfling_services::{Subscription, airplane, audio, brightness, network};
+use halfling_services::{
+    Subscription, airplane, audio, bluetooth, brightness, network, power_profile,
+};
 use relm4::adw;
 
+pub use choices::{NetworkPick, pick_network};
+pub use lists::List;
 pub use model::{StatusClick, corner};
 
 use crate::app::Msg;
@@ -28,6 +36,7 @@ use crate::bar::Update;
 use crate::bar::status::{battery_indicator, volume_icon};
 use crate::layer::{self, Edge, KeyboardMode, Layer, Zone};
 use crate::session::SessionAction;
+use lists::Lists;
 use model::Pill;
 use power::PowerSection;
 use widgets::{PillButton, SliderRow, icon_button};
@@ -36,12 +45,12 @@ const NAMESPACE: &str = "halfling-quick-settings";
 /// Between the surface and the screen edges or bar; the card has its own margin
 /// for its shadow.
 const MARGIN: i32 = 4;
-const WIDTH: i32 = 340;
+const WIDTH: i32 = 380;
 /// The least a button is wide and tall, for a finger.
 const TARGET: i32 = 44;
 
 /// What the panel asks of the shell.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum PanelMsg {
     /// 0 to 1.5.
     Volume(f64),
@@ -53,13 +62,16 @@ pub enum PanelMsg {
     Airplane(bool),
     /// Start or stop the saved hotspot.
     Hotspot,
-    CycleProfile,
+    /// Open or close the list under a switch.
+    List(List),
+    /// The row with this key was pressed.
+    Pick(List, String),
     DarkStyle,
     DoNotDisturb(bool),
     KeepAwake(bool),
     Session(SessionAction),
-    /// Open the settings application.
-    Settings,
+    /// Open the settings application, at a page.
+    Settings(Option<SettingsPage>),
     /// The keyboard focus went elsewhere.
     FocusLost,
     Close,
@@ -79,6 +91,15 @@ const AIRPLANE: usize = 7;
 const HOTSPOT: usize = 8;
 /// How many there are.
 const PILLS: usize = 9;
+
+/// The switch a list belongs to.
+fn pill_of(list: List) -> usize {
+    match list {
+        List::Networks => WIFI,
+        List::Devices => BLUETOOTH,
+        List::PowerModes => POWER_MODE,
+    }
+}
 
 pub struct QuickSettings {
     window: gtk::Window,
@@ -101,6 +122,11 @@ pub struct QuickSettings {
     scroller: gtk::ScrolledWindow,
     brightness: SliderRow,
     grid: gtk::Grid,
+    /// What a switch opens under it.
+    lists: Lists,
+    /// The row of the grid it is in.
+    list_row: Cell<Option<i32>>,
+    power_profile: power_profile::State,
     pills: Rc<[PillButton; PILLS]>,
     /// Which switches the grid holds now.
     placed: Cell<[bool; PILLS]>,
@@ -236,7 +262,7 @@ impl QuickSettings {
         header.append(&spacer);
         let settings = icon_button("emblem-system-symbolic", "Settings");
         let to_shell = shell.clone();
-        settings.connect_clicked(move |_| send(&to_shell, PanelMsg::Settings));
+        settings.connect_clicked(move |_| send(&to_shell, PanelMsg::Settings(None)));
         header.append(&settings);
         let lock = icon_button("system-lock-screen-symbolic", "Lock");
         let to_shell = shell.clone();
@@ -280,10 +306,10 @@ impl QuickSettings {
         grid.set_row_spacing(8);
         grid.set_column_spacing(8);
         let pills: Rc<[PillButton; PILLS]> = Rc::new([
-            PillButton::toggle(),
-            PillButton::fixed(),
-            PillButton::toggle(),
+            PillButton::split(List::Networks),
             PillButton::button(),
+            PillButton::split(List::Devices),
+            PillButton::opener(),
             PillButton::toggle(),
             PillButton::toggle(),
             PillButton::toggle(),
@@ -292,7 +318,11 @@ impl QuickSettings {
         ]);
         pills[WIFI].on_toggle(shell, PanelMsg::Wifi);
         pills[BLUETOOTH].on_toggle(shell, PanelMsg::Bluetooth);
-        pills[POWER_MODE].on_click(shell, PanelMsg::CycleProfile);
+        pills[WIRED].on_click(shell, PanelMsg::Settings(Some(SettingsPage::Network)));
+        for list in List::ALL {
+            pills[pill_of(list)].on_open(shell, list);
+        }
+        let lists = Lists::new(shell);
         pills[DARK].on_click(shell, PanelMsg::DarkStyle);
         pills[DND].on_toggle(shell, PanelMsg::DoNotDisturb);
         pills[KEEP_AWAKE].on_toggle(shell, PanelMsg::KeepAwake);
@@ -321,6 +351,30 @@ impl QuickSettings {
         scroller.add_css_class("qs-card");
         scroller.set_overflow(gtk::Overflow::Hidden);
         window.set_child(Some(&scroller));
+        // What was just opened is brought into view, on a screen too low.
+        let (view, inside) = (scroller.downgrade(), surface.downgrade());
+        lists.widget.connect_child_revealed_notify(move |list| {
+            if !list.is_child_revealed() {
+                return;
+            }
+            let (list, view, inside) = (list.downgrade(), view.clone(), inside.clone());
+            // Once it has its size.
+            glib::timeout_add_local_once(Duration::from_millis(50), move || {
+                let (Some(list), Some(view), Some(inside)) =
+                    (list.upgrade(), view.upgrade(), inside.upgrade())
+                else {
+                    return;
+                };
+                if let Some(bounds) = list.compute_bounds(&inside) {
+                    let at = view.vadjustment();
+                    let top = f64::from(bounds.y());
+                    let bottom = top + f64::from(bounds.height());
+                    if bottom > at.value() + at.page_size() {
+                        at.set_value((bottom - at.page_size()).min(top));
+                    }
+                }
+            });
+        });
         window.set_application(Some(&relm4::main_application()));
 
         let keys = gtk::EventControllerKey::new();
@@ -372,6 +426,9 @@ impl QuickSettings {
             bar: 32,
             brightness,
             grid,
+            lists,
+            list_row: Cell::default(),
+            power_profile: power_profile::State::default(),
             pills,
             placed: Cell::default(),
             shown: RefCell::default(),
@@ -452,6 +509,7 @@ impl QuickSettings {
             self.message.set_visible(false);
             self.had_focus.set(false);
             self.applications.close();
+            self.close_list();
             if let Some(height) = tallest(self.bar) {
                 self.scroller.set_max_content_height(height);
             }
@@ -479,6 +537,7 @@ impl QuickSettings {
         self.window.set_visible(false);
         self.power.close();
         self.applications.close();
+        self.close_list();
         self.volume.reset();
         self.brightness.reset();
     }
@@ -503,6 +562,11 @@ impl QuickSettings {
             self.question.append(&prompt::card(question, chosen));
         }
         self.question.set_visible(question.is_some());
+        // It may have come of a press further down.
+        if question.is_some() && self.visible() {
+            self.scroller.vadjustment().set_value(0.0);
+            self.question.child_focus(gtk::DirectionType::TabForward);
+        }
     }
 
     /// Says why a switch did nothing, until the panel is opened again.
@@ -536,7 +600,12 @@ impl QuickSettings {
                 self.set_pill(WIRED, model::wired(state));
             }
             Update::Bluetooth(state) => self.set_pill(BLUETOOTH, model::bluetooth(state)),
-            Update::PowerProfile(state) => self.set_pill(POWER_MODE, model::power_mode(state)),
+            Update::PowerProfile(state) => {
+                self.power_profile = state.clone();
+                self.set_pill(POWER_MODE, model::power_mode(state));
+                self.lists
+                    .show(List::PowerModes, choices::power_modes(state));
+            }
             Update::Notifications(indicator) => {
                 self.set_pill(DND, Some(model::do_not_disturb(indicator.do_not_disturb)));
             }
@@ -572,6 +641,57 @@ impl QuickSettings {
         }
     }
 
+    /// The list that is open.
+    pub fn list(&self) -> Option<List> {
+        self.lists.current()
+    }
+
+    /// Opens `list` under its switch, or closes it if it is open.
+    pub fn toggle_list(&self, list: List) {
+        let was = self.lists.current();
+        self.close_list();
+        if was == Some(list) {
+            return;
+        }
+        // First, as moving it would cut the sliding short.
+        self.place_list(list);
+        self.lists.open(list);
+        self.pills[pill_of(list)].show_open(true);
+        self.lists
+            .show(List::PowerModes, choices::power_modes(&self.power_profile));
+    }
+
+    fn close_list(&self) {
+        if let Some(list) = self.lists.current() {
+            self.pills[pill_of(list)].show_open(false);
+            self.lists.close();
+        }
+    }
+
+    pub fn show_networks(&self, snapshot: &network::Snapshot) {
+        self.lists.show(List::Networks, choices::networks(snapshot));
+    }
+
+    pub fn show_devices(&self, snapshot: &bluetooth::Snapshot) {
+        self.lists.show(List::Devices, choices::devices(snapshot));
+    }
+
+    /// Puts the list in the row left free under its switch.
+    fn place_list(&self, list: List) {
+        let before = self.placed.get()[..pill_of(list)]
+            .iter()
+            .filter(|placed| **placed)
+            .count();
+        let row = i32::try_from(before / 2).unwrap_or(0) * 2 + 1;
+        if self.list_row.replace(Some(row)) == Some(row) {
+            return;
+        }
+        if self.lists.widget.parent().is_some() {
+            self.grid.remove(&self.lists.widget);
+        }
+        self.grid.attach(&self.lists.widget, 0, row, 2, 1);
+    }
+
     /// Shows or removes one switch.
     fn set_pill(&self, at: usize, pill: Option<Pill>) {
         if let Some(pill) = &pill {
@@ -591,8 +711,16 @@ impl QuickSettings {
         }
         let present = self.pills.iter().zip(shown).filter(|(_, shown)| *shown);
         for (index, (pill, _)) in (0_i32..).zip(present) {
-            self.grid.attach(&pill.widget, index % 2, index / 2, 1, 1);
+            // Every other row is for the list.
+            self.grid
+                .attach(&pill.widget, index % 2, index / 2 * 2, 1, 1);
         }
         self.placed.set(shown);
+        match self.lists.current() {
+            // Its switch is gone.
+            Some(list) if !shown[pill_of(list)] => self.close_list(),
+            Some(list) => self.place_list(list),
+            None => {}
+        }
     }
 }

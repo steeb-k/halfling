@@ -63,6 +63,16 @@ impl Question {
         }
     }
 
+    /// For joining the network called `name`, with what was wrong with the
+    /// password typed before.
+    pub fn password(name: &str, problem: Option<&str>) -> Self {
+        let body = match problem {
+            Some(problem) => format!("{problem}."),
+            None => "Enter the network's password.".into(),
+        };
+        Self::of(name.into(), body, Input::Password, "Connect")
+    }
+
     /// For what NetworkManager wants typed.
     pub fn secret(request: &SecretRequest) -> Self {
         let body = match &request.kind {

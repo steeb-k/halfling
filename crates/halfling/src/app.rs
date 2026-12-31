@@ -51,7 +51,7 @@ use crate::launcher::{Launcher, LauncherMsg};
 use crate::notifications::{NotificationCenter, NotificationMsg, Popups};
 use crate::osd::{self, Osd};
 use crate::panels::{self, Panel};
-use crate::quick_settings::{PanelMsg, QuickSettings, StatusClick};
+use crate::quick_settings::{List, PanelMsg, QuickSettings, StatusClick};
 use crate::rule_picker::{ListMsg, RulePicker};
 use crate::server::Server;
 use crate::session::{self, RealSystem, SessionAction};
@@ -195,7 +195,7 @@ pub struct Shell {
     power: halfling_services::power::Power,
     system_state: system::State,
     system_subscriptions: Option<(Subscription, Subscription, Subscription)>,
-    radio_subscriptions: Option<(Subscription, Subscription)>,
+    radio_subscriptions: Option<(Subscription, Subscription, Subscription)>,
     osd: Osd,
     panel: QuickSettings,
     status_click: StatusClick,
@@ -809,6 +809,7 @@ impl Shell {
 
     /// Carries out what a control in the panel asked for.
     fn panel_asked(&mut self, message: PanelMsg) {
+        let slider = matches!(message, PanelMsg::Volume(_) | PanelMsg::Brightness(_));
         let services = &self.services;
         let result = match message {
             PanelMsg::Volume(volume) => {
@@ -840,7 +841,23 @@ impl Shell {
                 self.show_radios();
                 return;
             }
-            PanelMsg::CycleProfile => services.power_profile.cycle().map(drop),
+            PanelMsg::List(list) => {
+                self.toggle_list(list);
+                return;
+            }
+            PanelMsg::Pick(List::Networks, key) => {
+                self.pick_network(&key);
+                return;
+            }
+            PanelMsg::Pick(List::Devices, key) => {
+                let bluetooth = &services.bluetooth;
+                let devices = bluetooth.details().devices;
+                if let Some(device) = devices.iter().find(|device| device.path == key) {
+                    bluetooth.connect_device(&key, !device.connected);
+                }
+                return;
+            }
+            PanelMsg::Pick(List::PowerModes, key) => services.power_profile.set(&key),
             PanelMsg::DarkStyle => {
                 if let Err(message) = self.toggle_dark_style() {
                     log::warn!("{message}");
@@ -860,10 +877,10 @@ impl Shell {
                 self.session(action);
                 return;
             }
-            PanelMsg::Settings => {
+            PanelMsg::Settings(page) => {
                 self.panel.hide();
                 if let Response::Error { message } | Response::Unavailable { message } =
-                    self.open_settings(None, &[])
+                    self.open_settings(page, &[])
                 {
                     log::warn!("{message}");
                 }
@@ -892,7 +909,6 @@ impl Shell {
         }
         // A switch that was clicked has flipped itself, whatever came of it.
         // Sliders are left to the service's own updates, unless refused.
-        let slider = matches!(message, PanelMsg::Volume(_) | PanelMsg::Brightness(_));
         if !slider || result.is_err() {
             self.refresh_panel();
         }

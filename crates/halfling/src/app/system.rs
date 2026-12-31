@@ -12,11 +12,13 @@ use halfling_screen::prompt::{self, Look, Question, choice};
 use halfling_services::Secret;
 use halfling_services::bluetooth::{Ask, PairingRequest};
 use halfling_services::network::hotspot::{self, Plan, Settings};
+use halfling_services::network::{Credentials, WifiNetwork};
 use halfling_services::notifications::{DEFAULT, Post, Slot};
 use halfling_services::power::{Logind, Snapshot};
 use relm4::gtk;
 
 use super::{Msg, Shell};
+use crate::quick_settings::{List, NetworkPick, pick_network};
 use crate::session::{self, SessionAction};
 
 #[derive(Debug)]
@@ -29,7 +31,7 @@ pub enum SystemMsg {
     Notified(u64, String),
     /// Batteries, the lid and the rest.
     Power(Box<Snapshot>),
-    /// Airplane mode or the hotspot changed.
+    /// Airplane mode, a network or a Bluetooth device changed.
     Radios,
     /// logind handed over the keys and the lid, or would not.
     Inhibitor(String, Option<OwnedFd>),
@@ -40,6 +42,8 @@ pub enum SystemMsg {
 pub enum About {
     Secret(u64),
     Pairing(PairingRequest),
+    /// The password of a network picked in quick settings.
+    Joining(u64),
     Power,
 }
 
@@ -51,14 +55,27 @@ impl About {
             Self::Power => 0,
             Self::Secret(id) => id * 2 + 1,
             Self::Pairing(request) => request.id * 2 + 2,
+            // Counted down from the top, where no request gets to.
+            Self::Joining(id) => u64::MAX - id,
         }
     }
+}
+
+/// A network that waits for its password to be typed.
+struct Joining {
+    id: u64,
+    network: WifiNetwork,
+    /// What was wrong with the last one typed.
+    problem: Option<String>,
 }
 
 #[derive(Default)]
 pub struct State {
     /// The power button was pressed and nothing is chosen yet.
     pub asking_power: bool,
+    joining: Option<Joining>,
+    /// How many have been asked, so that no two questions are taken for one.
+    joined: u64,
     pub lid_closed: Option<bool>,
     pub logind: Logind,
     pub on_battery: bool,
@@ -206,7 +223,13 @@ impl Shell {
         let hotspot = self.services.network.subscribe_details(move |_| {
             let _ = input.send(Msg::System(SystemMsg::Radios));
         });
-        self.radio_subscriptions = Some((airplane, hotspot));
+        // For the list of devices.
+        self.services.bluetooth.watch_details();
+        let input = self.input.clone();
+        let devices = self.services.bluetooth.subscribe_details(move |_| {
+            let _ = input.send(Msg::System(SystemMsg::Radios));
+        });
+        self.radio_subscriptions = Some((airplane, hotspot, devices));
     }
 
     /// The question that is waiting, the oldest of the most pressing kind.
@@ -216,6 +239,12 @@ impl Shell {
         }
         if let Some(request) = self.services.network.secret_requests().first() {
             return Some((About::Secret(request.id), Question::secret(request)));
+        }
+        if let Some(joining) = &self.system_state.joining {
+            return Some((
+                About::Joining(joining.id),
+                Question::password(&joining.network.name, joining.problem.as_deref()),
+            ));
         }
         let request = self
             .services
@@ -234,6 +263,7 @@ impl Shell {
         if !self.panel.visible() {
             // Closed without a choice: it is not asked about later.
             self.system_state.asking_power = false;
+            self.system_state.joining = None;
         }
         let waiting = self.waiting();
         let key = waiting.as_ref().map_or(0, |(about, _)| about.key());
@@ -319,6 +349,7 @@ impl Shell {
                     self.services.network.answer_secret(request, typed);
                 }
             }
+            About::Joining(_) => self.join(id == prompt::YES, typed),
             About::Pairing(request) => {
                 let bluetooth = &self.services.bluetooth;
                 match prompt::pairing_answer(&request, id, typed) {
@@ -335,9 +366,80 @@ impl Shell {
     }
 
     pub(super) fn show_radios(&self) {
-        let details = self.services.network.details().details;
-        self.panel
-            .show_radios(&self.services.airplane.state(), details.hotspot.as_ref());
+        let snapshot = self.services.network.details();
+        self.panel.show_radios(
+            &self.services.airplane.state(),
+            snapshot.details.hotspot.as_ref(),
+        );
+        match self.panel.list() {
+            Some(List::Networks) => self.panel.show_networks(&snapshot),
+            Some(List::Devices) => self.panel.show_devices(&self.services.bluetooth.details()),
+            Some(List::PowerModes) | None => {}
+        }
+    }
+
+    /// Opens or closes a list of the panel.
+    pub(super) fn toggle_list(&mut self, list: List) {
+        self.panel.toggle_list(list);
+        match self.panel.list() {
+            Some(List::Networks) => self.services.network.scan(),
+            Some(_) => {}
+            // What went wrong has been read.
+            None if list == List::Networks => self.services.network.dismiss_error(),
+            None => self.services.bluetooth.dismiss_error(),
+        }
+        self.show_radios();
+    }
+
+    /// Carries out a press on a network in the panel's list.
+    pub(super) fn pick_network(&mut self, key: &str) {
+        let network = &self.services.network;
+        self.system_state.joining = None;
+        let result = match pick_network(&network.details(), key) {
+            NetworkPick::Nothing => Ok(()),
+            NetworkPick::Connect(picked) => network.connect(&picked, &Credentials::None),
+            NetworkPick::Cancel => {
+                network.cancel_connect();
+                Ok(())
+            }
+            NetworkPick::Deactivate(active) => network.deactivate(&active),
+            NetworkPick::AskPassword(picked) => {
+                self.system_state.joined += 1;
+                self.system_state.joining = Some(Joining {
+                    id: self.system_state.joined,
+                    network: picked,
+                    problem: None,
+                });
+                Ok(())
+            }
+            NetworkPick::Settings => {
+                self.panel.hide();
+                if let Response::Error { message } | Response::Unavailable { message } =
+                    self.open_settings(Some(SettingsPage::Network), &[])
+                {
+                    log::warn!("{message}");
+                }
+                Ok(())
+            }
+        };
+        if let Err(error) = result {
+            log::warn!("{error}");
+            self.panel.show_message(&error.to_string());
+        }
+        self.show_question();
+    }
+
+    /// Connects with the password typed, or gives up.
+    fn join(&mut self, go_on: bool, typed: Option<Secret>) {
+        let Some(mut joining) = self.system_state.joining.take().filter(|_| go_on) else {
+            return;
+        };
+        let credentials = typed.map_or(Credentials::None, Credentials::Password);
+        let network = &self.services.network;
+        if let Err(error) = network.connect(&joining.network, &credentials) {
+            joining.problem = Some(error.to_string());
+            self.system_state.joining = Some(joining);
+        }
     }
 
     /// The panel's hotspot switch: stops it, or starts it where that leaves
