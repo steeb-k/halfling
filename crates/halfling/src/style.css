@@ -233,9 +233,9 @@ window.halfling-launcher {
 }
 
 /* Waiting for typing in the overview: not to be seen, but not nothing, which
-   GTK would not map. */
+   GTK would not map: one faint pixel in the corner. */
 window.halfling-launcher.standby {
-    background: rgb(0 0 0 / 0.4%);
+    background: linear-gradient(rgb(0 0 0 / 0.4%), rgb(0 0 0 / 0.4%)) no-repeat 0 0 / 1px 1px;
 }
 
 .halfling-launcher .launcher-content {
