@@ -8,6 +8,7 @@ pub mod accent;
 pub mod backdrop;
 mod confirm;
 mod entry;
+pub mod generated;
 mod indicator;
 pub mod logo;
 pub mod picture;

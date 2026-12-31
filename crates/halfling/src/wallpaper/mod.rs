@@ -17,14 +17,15 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
-use halfling_config::Wallpaper;
 use halfling_config::capture::Dirs;
 use halfling_config::wallpaper::Choice;
-use halfling_screen::backdrop;
+use halfling_config::{Accent, Wallpaper};
+use halfling_screen::backdrop::{self, LoginSource};
+use halfling_screen::generated::{self, constants::BACKGROUND};
 use halfling_screen::picture::{Canvas, Stamp, Unusable};
 
 pub use worker::Done;
-use worker::{Copies, Job, Key, Overdue, Rendered, Worker};
+use worker::{Copies, Job, Key, LoginCopy, Overdue, Rendered, Worker};
 
 use crate::app::{Msg, WallpaperMsg};
 use crate::layer::{self, KeyboardMode, Layer, Zone};
@@ -39,7 +40,10 @@ pub struct Wanted<'a> {
     pub config: &'a Wallpaper,
     pub dark: bool,
     pub dirs: &'a Dirs,
-    pub packaged: Option<PathBuf>,
+    /// The generated wallpaper takes the accent, and keeps its logo out of
+    /// what a bar takes of the right and bottom edges.
+    pub accent: Accent,
+    pub reserved: (u32, u32),
     /// Whether a change may fade.
     pub animate: bool,
     /// Whether the lock and login screens are to get this; not a preview.
@@ -202,7 +206,17 @@ fn pixels(monitor: &gdk::Monitor) -> (u32, u32) {
     (side(geometry.width()), side(geometry.height()))
 }
 
-fn key(choice: Choice, size: (u32, u32)) -> Key {
+fn key(choice: Choice, size: (u32, u32), scale: f64, wanted: &Wanted) -> Key {
+    if let Some(seed) = choice.generated {
+        let spec = generated::Spec::new(size, scale, seed, wanted.accent);
+        return Key {
+            path: None,
+            fit: Default::default(),
+            color: BACKGROUND,
+            size,
+            generated: Some(spec.reserving(wanted.reserved)),
+        };
+    }
     let plain = choice.picture.is_none();
     Key {
         // For a color alone neither matters.
@@ -214,6 +228,7 @@ fn key(choice: Choice, size: (u32, u32)) -> Key {
         },
         color: choice.color,
         path: choice.picture,
+        generated: None,
     }
 }
 
@@ -288,13 +303,10 @@ impl Desktop {
         self.surfaces = kept;
         for monitor in monitors {
             let connector = monitor.connector();
-            let choice = wanted.config.choice(
-                connector.as_deref(),
-                wanted.dark,
-                wanted.dirs,
-                wanted.packaged.as_deref(),
-            );
-            let key = key(choice, pixels(&monitor));
+            let choice = wanted
+                .config
+                .choice(connector.as_deref(), wanted.dark, wanted.dirs);
+            let key = key(choice, pixels(&monitor), monitor.scale(), wanted);
             match self.surfaces.iter_mut().find(|s| s.monitor == monitor) {
                 Some(surface) => surface.wanted = key,
                 None => {
@@ -335,6 +347,7 @@ impl Desktop {
                     size: (1, 1),
                     fit: Default::default(),
                     color: surface.wanted.color,
+                    generated: None,
                 }
             } else {
                 surface.wanted.clone()
@@ -342,10 +355,11 @@ impl Desktop {
             if surface.shown.as_ref() == Some(&target) && !surface.stale {
                 continue;
             }
-            let texture = match (&target.path, self.drawn.get(&target)) {
-                (_, Some(drawn)) => drawn.texture.clone(),
-                (None, None) => Canvas::plain(1, 1, target.color).texture(),
-                (Some(_), None) => continue,
+            let drawing = target.path.is_some() || target.generated.is_some();
+            let texture = match self.drawn.get(&target) {
+                Some(drawn) => drawn.texture.clone(),
+                None if !drawing => Canvas::plain(1, 1, target.color).texture(),
+                None => continue,
             };
             surface.show(target, &texture, self.animate);
         }
@@ -496,12 +510,11 @@ impl Desktop {
             .iter()
             .filter_map(|s| {
                 let connector = s.monitor.connector()?.to_string();
-                // Only a picture is copied: a color or a failure leaves the
-                // screens as they are without one.
+                // A color or a failure has nothing to copy.
                 let drawn = self
                     .drawn
                     .get(&s.wanted)
-                    .filter(|_| s.wanted.path.is_some());
+                    .filter(|_| s.wanted.path.is_some() || s.wanted.generated.is_some());
                 Some((connector, drawn.map(|d| (s.wanted.clone(), d.stamp))))
             })
             .collect();
@@ -509,8 +522,9 @@ impl Desktop {
         if self.published.as_ref() == Some(&shown) {
             return;
         }
+        // Only a picture is copied: the screens draw the generated one.
         let soft = |entry: &Option<(Key, Option<Stamp>)>| -> Option<Canvas> {
-            let (key, _) = entry.as_ref()?;
+            let (key, _) = entry.as_ref().filter(|(key, _)| key.path.is_some())?;
             Some(self.drawn.get(key)?.soft.clone())
         };
         let outputs = &shown.2;
@@ -531,11 +545,19 @@ impl Desktop {
             files.push((backdrop::LOCK_FILE.into(), all));
             (dir, files)
         });
+        // The login screen shows what the first output does.
+        let copy = match outputs.first().filter(|_| self.use_on_login) {
+            None => LoginCopy::Nothing,
+            Some((_, entry)) => match entry.as_ref().and_then(|(key, _)| key.generated) {
+                Some(spec) => LoginCopy::Source(LoginSource::Generated(spec.seed)),
+                None => first.map_or(LoginCopy::Source(LoginSource::Plain), LoginCopy::Picture),
+            },
+        };
         let user = glib::user_name();
         let login = user
             .to_str()
             .and_then(backdrop::login_directory)
-            .map(|dir| (dir, first.filter(|_| self.use_on_login)));
+            .map(|dir| (dir, copy));
         self.worker.send(Job::Publish(Copies { lock, login }));
         self.published = Some(shown);
     }

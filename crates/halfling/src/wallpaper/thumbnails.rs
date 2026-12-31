@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use gtk::gdk::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk::{gdk, gio, glib};
-use halfling_config::wallpaper::Fit;
+use halfling_config::Accent;
+use halfling_config::wallpaper::{Fit, GENERATED};
+use halfling_screen::generated;
 use halfling_screen::picture::{self, Limits};
 use halfling_services::wallpaper::cache;
 
@@ -42,6 +44,16 @@ pub fn directory() -> Option<PathBuf> {
     let cache =
         absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|home| home.join(".cache")))?;
     Some(cache.join("halfling/wallpapers"))
+}
+
+/// The logical width the tile of the generated wallpaper is a small picture
+/// of.
+const SCREEN: f64 = 1280.0;
+
+/// The generated wallpaper's tile: drawn anew each time, never kept on disk.
+pub fn generated_spec(seed: u32, accent: Accent) -> generated::Spec {
+    let scale = f64::from(PIXELS.0) / SCREEN;
+    generated::Spec::new(PIXELS, scale, seed, accent)
 }
 
 /// Blocks: the small picture of `path`, from the cache or made now. The flag
@@ -107,6 +119,8 @@ type OnScreen = Box<dyn Fn(&Path) -> bool>;
 
 #[derive(Default)]
 struct Inner {
+    /// What the generated wallpaper's tile is drawn from.
+    generated: Option<generated::Spec>,
     /// `None` for what is no picture.
     made: HashMap<PathBuf, Option<gdk::Texture>>,
     /// The order they were made in, the oldest first.
@@ -137,9 +151,27 @@ impl Thumbnails {
         inner.on_screen = Some(Rc::new(Box::new(on_screen)));
     }
 
+    /// The arrangement and accent of the generated wallpaper's tile. Drawn at
+    /// once: it is a few milliseconds' work.
+    pub fn set_generated(&self, spec: generated::Spec) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.generated.replace(spec) != Some(spec) {
+            inner.made.remove(Path::new(GENERATED));
+            inner.order.retain(|path| path != Path::new(GENERATED));
+        }
+    }
+
     /// The small picture if there is one already; else it is made.
     pub fn get(&self, path: &Path) -> Option<Option<gdk::Texture>> {
         let mut inner = self.inner.borrow_mut();
+        if path == Path::new(GENERATED) {
+            let spec = inner.generated?;
+            let made = inner
+                .made
+                .entry(path.to_owned())
+                .or_insert_with(|| generated::render(&spec).map(|canvas| canvas.texture()));
+            return Some(made.clone());
+        }
         if let Some(made) = inner.made.get(path) {
             return Some(made.clone());
         }

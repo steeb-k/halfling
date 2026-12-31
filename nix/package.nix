@@ -31,8 +31,8 @@ let
     patches = (old.patches or [ ]) ++ [ ./wf-recorder.patch ];
   });
 
-  # What gdk-pixbuf reads besides its own formats: the default wallpaper is SVG,
-  # and many wallpapers are WebP.
+  # What gdk-pixbuf reads besides its own formats: the logo is SVG, and
+  # many wallpapers are WebP.
   pixbufLoaders = gnome._gdkPixbufCacheBuilder_DO_NOT_USE {
     extraLoaders = [
       librsvg
@@ -136,12 +136,6 @@ rustPlatform.buildRustPackage {
     done
     substituteInPlace $out/lib/systemd/system/halfling-greeter-recover.service \
       --replace-fail @libexecdir@ $out/libexec
-
-    # The wallpaper shown until one is chosen, listed as GNOME's are.
-    install -Dm644 -t $out/share/backgrounds/halfling data/wallpapers/*.svg
-    install -Dm644 -t $out/share/gnome-background-properties data/wallpapers/halfling.xml
-    substituteInPlace $out/share/gnome-background-properties/halfling.xml \
-      --replace-fail @datadir@ $out/share
 
     # The application icon, and the logo files.
     mkdir -p $out/share/icons

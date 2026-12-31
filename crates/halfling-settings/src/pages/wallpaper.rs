@@ -6,12 +6,15 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio};
-use halfling_config::Config;
 use halfling_config::capture::Dirs;
 use halfling_config::edit;
-use halfling_config::wallpaper::{Choice, packaged_directory, same_on_all};
+use halfling_config::wallpaper::{
+    Choice, DEFAULT_SEED, GENERATED, Pick, SEEDS, Selection, another_seed, same_on_all,
+};
+use halfling_config::{Accent, Config};
 use halfling_ipc::wallpaper::WallpaperAction;
 use halfling_ipc::{Request, Response};
+use halfling_screen::generated;
 use halfling_screen::picture::{self, Canvas};
 
 use crate::bind::{Group, Kind, Options, Setting};
@@ -48,7 +51,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["wallpaper", "path"],
         title: "Picture",
-        subtitle: "A path; empty is halfling's own, none is the color alone",
+        subtitle: "A path; generated or empty is halfling's own, none is the color alone",
         kind: Kind::Text {
             get: |config| config.wallpaper.path.clone(),
         },
@@ -59,6 +62,17 @@ pub const SETTINGS: &[Setting] = &[
         subtitle: "Empty is the same picture",
         kind: Kind::Text {
             get: |config| config.wallpaper.path_dark.clone(),
+        },
+    },
+    Setting {
+        key: &["wallpaper", "seed"],
+        title: "Arrangement",
+        subtitle: "Of halfling's own wallpaper; 3 is the default",
+        kind: Kind::Number {
+            min: 0,
+            max: SEEDS - 1,
+            step: 1,
+            get: |config| config.wallpaper.seed,
         },
     },
     Setting {
@@ -80,7 +94,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["wallpaper", "use_on_lock"],
         title: "On the lock screen",
-        subtitle: "Blurred",
+        subtitle: "A picture is blurred there, halfling's own is not",
         kind: Kind::Switch {
             get: |config| config.wallpaper.use_on_lock,
         },
@@ -88,7 +102,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["wallpaper", "use_on_login"],
         title: "On the login screen",
-        subtitle: "Leaves a blurred copy that the login screen can read",
+        subtitle: "Leaves what the login screen needs where it can read it",
         kind: Kind::Switch {
             get: |config| config.wallpaper.use_on_login,
         },
@@ -102,7 +116,7 @@ struct Preview {
 }
 
 /// What the previews were drawn from.
-type Drawn = Vec<(String, Choice, (u32, u32))>;
+type Drawn = Vec<(String, Choice, ((u32, u32), f64), Accent)>;
 
 struct Inner {
     store: Rc<Store>,
@@ -112,6 +126,9 @@ struct Inner {
     drawn: RefCell<Drawn>,
     /// Which drawing the next answer belongs to.
     number: Cell<u64>,
+    /// halfling's own wallpaper: its thumbnail, and what that was drawn from.
+    own: gtk::Picture,
+    own_drawn: Cell<Option<generated::Spec>>,
     syncing: Cell<bool>,
     written: Rc<dyn Fn()>,
 }
@@ -122,8 +139,11 @@ pub struct Page {
     inner: Rc<Inner>,
 }
 
-/// Each display's name and size in pixels.
-fn displays() -> Vec<(String, (u32, u32))> {
+/// A display's size in pixels, and its scale.
+type Screen = ((u32, u32), f64);
+
+/// Each display's name and screen.
+fn displays() -> Vec<(String, Screen)> {
     let Some(display) = gdk::Display::default() else {
         return Vec::new();
     };
@@ -136,10 +156,10 @@ fn displays() -> Vec<(String, (u32, u32))> {
             let side =
                 |logical: i32| (f64::from(logical) * monitor.scale()).round().max(1.0) as u32;
             let size = (side(geometry.width()), side(geometry.height()));
-            Some((monitor.connector()?.to_string(), size))
+            Some((monitor.connector()?.to_string(), (size, monitor.scale())))
         })
         .collect();
-    found.sort();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
     found
 }
 
@@ -153,26 +173,33 @@ fn preview_size((width, height): (u32, u32)) -> ((u32, u32), f64) {
     ((side(width), side(height)), zoom)
 }
 
-fn wanted(config: &Config, displays: Vec<(String, (u32, u32))>) -> Drawn {
+fn wanted(config: &Config, displays: Vec<(String, Screen)>) -> Drawn {
     let dark = adw::StyleManager::default().is_dark();
     let dirs = Dirs::from_env();
-    let packaged = packaged_directory();
+    let accent = config.appearance.accent;
     displays
         .into_iter()
-        .map(|(name, size)| {
-            let choice = config
-                .wallpaper
-                .choice(Some(&name), dark, &dirs, packaged.as_deref());
-            (name, choice, size)
+        .map(|(name, screen)| {
+            let choice = config.wallpaper.choice(Some(&name), dark, &dirs);
+            (name, choice, screen, accent)
         })
         .collect()
 }
 
 /// Blocks: the preview for a screen of this size, and why the picture is not
 /// in it.
-fn preview(choice: &Choice, screen: (u32, u32)) -> (Canvas, Option<String>) {
+fn preview(
+    choice: &Choice,
+    (screen, scale): ((u32, u32), f64),
+    accent: Accent,
+) -> (Canvas, Option<String>) {
     let (size, zoom) = preview_size(screen);
     let plain = || Canvas::plain(size.0, size.1, choice.color);
+    if let Some(seed) = choice.generated {
+        // The same logical size as the display's, drawn small.
+        let spec = generated::Spec::new(size, scale * zoom, seed, accent);
+        return (generated::render(&spec).unwrap_or_else(plain), None);
+    }
     let Some(path) = &choice.picture else {
         return (plain(), None);
     };
@@ -184,11 +211,10 @@ fn preview(choice: &Choice, screen: (u32, u32)) -> (Canvas, Option<String>) {
 
 /// What a display's row says under its name.
 fn describe(choice: &Choice) -> String {
+    if choice.generated.is_some() {
+        return "halfling".into();
+    }
     match &choice.picture {
-        // Its path says nothing to anybody.
-        Some(path) if packaged_directory().is_some_and(|own| path.starts_with(own)) => {
-            "The one that comes with halfling".into()
-        }
         Some(path) => path.display().to_string(),
         None => "The color alone".into(),
     }
@@ -202,6 +228,7 @@ impl Inner {
         self.same.set_active(!own);
         self.same.set_sensitive(own);
         self.syncing.set(false);
+        self.draw_own(&config);
 
         let wanted = wanted(&config, displays());
         if *self.drawn.borrow() == wanted {
@@ -232,12 +259,51 @@ impl Inner {
                     previews.push(Preview { row, picture });
                 }
             }
-            for (preview, (_, choice, _)) in previews.iter().zip(&wanted) {
+            for (preview, (_, choice, ..)) in previews.iter().zip(&wanted) {
                 preview.row.set_subtitle(&describe(choice));
             }
         }
         self.drawn.replace(wanted.clone());
         self.draw(wanted);
+    }
+
+    fn draw_own(&self, config: &Config) {
+        // As a 1280 by 800 display would have it, drawn small.
+        let spec = generated::Spec::new(
+            (256, 160),
+            0.2,
+            config.wallpaper.seed,
+            config.appearance.accent,
+        );
+        if self.own_drawn.replace(Some(spec)) != Some(spec)
+            && let Some(canvas) = generated::render(&spec)
+        {
+            self.own.set_paintable(Some(&canvas.texture()));
+        }
+    }
+
+    /// Shows halfling's own wallpaper on all displays, in the arrangement given.
+    fn choose_own(self: &Rc<Self>, seed: impl FnOnce(u32) -> u32) {
+        let config = self.store.loaded().config.wallpaper.clone();
+        let selection = Selection {
+            pick: Some(Pick::Both(GENERATED.into())),
+            seed: Some(seed(config.seed)),
+            ..Selection::default()
+        };
+        self.apply(&selection.edits(&config));
+    }
+
+    fn apply(self: &Rc<Self>, edits: &[edit::Edit]) {
+        match edit::apply(self.store.paths(), edits) {
+            Ok(_) => {
+                self.store.refresh();
+                (self.written)();
+            }
+            Err(error) => self
+                .displays
+                .set_description(Some(&gtk::glib::markup_escape_text(&error.to_string()))),
+        }
+        self.refresh();
     }
 
     /// Reads and draws the previews on another thread.
@@ -249,7 +315,7 @@ impl Inner {
             move || {
                 wanted
                     .iter()
-                    .map(|(_, choice, screen)| preview(choice, *screen))
+                    .map(|(_, choice, screen, accent)| preview(choice, *screen, *accent))
                     .collect()
             },
             move |drawn: Vec<(Canvas, Option<String>)>| {
@@ -327,6 +393,32 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
     same.set_subtitle("Turning this on drops what displays have of their own");
     displays.add(&same);
 
+    let halfling = adw::PreferencesGroup::new();
+    let own_row = adw::ActionRow::new();
+    own_row.set_title("halfling");
+    own_row.set_subtitle("Drawn for each display, in the accent color");
+    let own = gtk::Picture::new();
+    own.set_content_fit(gtk::ContentFit::Contain);
+    own.set_can_shrink(true);
+    own.set_size_request(PREVIEW.1 * 4 / 5, PREVIEW.0 * 4 / 5);
+    own.set_valign(gtk::Align::Center);
+    own.set_margin_top(6);
+    own.set_margin_bottom(6);
+    own.set_alternative_text(Some("halfling's own wallpaper"));
+    own_row.add_prefix(&own);
+    let use_it = gtk::Button::with_label("Use");
+    use_it.set_valign(gtk::Align::Center);
+    own_row.add_suffix(&use_it);
+    halfling.add(&own_row);
+    let arrangements = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    arrangements.set_halign(gtk::Align::Center);
+    arrangements.set_margin_top(12);
+    let another = gtk::Button::with_label("New arrangement");
+    let shipped = gtk::Button::with_label("Default arrangement");
+    arrangements.append(&another);
+    arrangements.append(&shipped);
+    halfling.add(&arrangements);
+
     let group = Group::new(store, "Wallpaper", written.clone());
     group.add_all(SETTINGS);
 
@@ -337,9 +429,25 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
         previews: RefCell::default(),
         drawn: RefCell::default(),
         number: Cell::default(),
+        own,
+        own_drawn: Cell::default(),
         syncing: Cell::default(),
         written,
     });
+    type Seed = fn(u32) -> u32;
+    let buttons: [(&gtk::Button, Seed); 3] = [
+        (&use_it, |now| now),
+        (&another, |now| another_seed(now, gtk::glib::random_int())),
+        (&shipped, |_| DEFAULT_SEED),
+    ];
+    for (button, seed) in buttons {
+        let weak = Rc::downgrade(&inner);
+        button.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.choose_own(seed);
+            }
+        });
+    }
     let weak = Rc::downgrade(&inner);
     same.connect_active_notify(move |same| {
         let Some(inner) = weak.upgrade() else { return };
@@ -347,16 +455,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
             return;
         }
         let edits = same_on_all(&inner.store.loaded().config.wallpaper);
-        match edit::apply(inner.store.paths(), &edits) {
-            Ok(_) => {
-                inner.store.refresh();
-                (inner.written)();
-            }
-            Err(error) => inner
-                .displays
-                .set_description(Some(&gtk::glib::markup_escape_text(&error.to_string()))),
-        }
-        inner.refresh();
+        inner.apply(&edits);
     });
 
     // Displays come and go, and the style changes, while the page is up.
@@ -378,6 +477,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
     });
 
     let widget = adw::PreferencesPage::new();
+    widget.add(&halfling);
     widget.add(&displays);
     widget.add(&group.widget);
     Page {

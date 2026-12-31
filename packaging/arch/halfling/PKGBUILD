@@ -134,12 +134,9 @@ package() {
     data/pam/halfling-lock data/pam/halfling-lock-fingerprint data/pam/halfling-lock-face \
     data/pam/halfling-greeter-fingerprint data/pam/halfling-greeter-face
 
-  # Wallpaper, launcher entry
-  install -Dm644 -t "$pkgdir/usr/share/backgrounds/halfling" data/wallpapers/*.svg
-  install -Dm644 -t "$pkgdir/usr/share/gnome-background-properties" data/wallpapers/halfling.xml
+  # Launcher entry
   install -Dm644 -t "$pkgdir/usr/share/applications" data/dev.halfling.Settings.desktop
-  _fill "$pkgdir/usr/share/gnome-background-properties/halfling.xml" \
-    "$pkgdir/usr/share/applications/dev.halfling.Settings.desktop"
+  _fill "$pkgdir/usr/share/applications/dev.halfling.Settings.desktop"
 
   # The application icon, and the logo files.
   local icon

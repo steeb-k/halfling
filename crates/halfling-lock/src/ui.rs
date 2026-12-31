@@ -11,11 +11,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 
 use halfling_auth::secret::Secret;
+use halfling_config::Accent;
+use halfling_config::capture::Dirs;
+use halfling_config::wallpaper::reserved;
+use halfling_config::{Bar, Wallpaper};
 use halfling_lockinfo::user::User;
 use halfling_screen::backdrop::{self, Backdrop};
+use halfling_screen::generated;
 use halfling_screen::picture::Canvas;
 use halfling_screen::power::{Confirmable, PowerMenu};
 use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, speaks_up, take_secret};
@@ -153,8 +158,8 @@ impl Screen {
 
 pub struct Ui {
     user: User,
-    /// Where the shell leaves the wallpaper's copies; `None` if not wanted.
-    wallpapers: Option<PathBuf>,
+    /// `None` if the wallpaper is not wanted here.
+    wallpapers: Option<Wallpapers>,
     send: Box<dyn Fn(Input)>,
     screens: RefCell<Vec<Rc<Screen>>>,
     view: RefCell<View>,
@@ -162,6 +167,69 @@ pub struct Ui {
     last_input: Cell<Instant>,
     /// Puts the volume away again.
     volume_timer: RefCell<Option<glib::SourceId>>,
+}
+
+/// What the lock screen needs to know of the wallpaper.
+pub struct Wallpapers {
+    /// Where the shell leaves the pictures' blurred copies.
+    pub copies: Option<PathBuf>,
+    pub config: Wallpaper,
+    pub accent: Accent,
+    pub bar: Bar,
+    pub dark: bool,
+}
+
+impl Wallpapers {
+    /// Whether halfling's own is on any output, which the whole screen takes
+    /// the dark style for.
+    pub fn any_generated(&self) -> bool {
+        let dirs = Dirs::from_env();
+        std::iter::once(None)
+            .chain(self.config.outputs.keys().map(|name| Some(name.as_str())))
+            .any(|output| {
+                self.config
+                    .choice(output, self.dark, &dirs)
+                    .generated
+                    .is_some()
+            })
+    }
+
+    /// How halfling's own is drawn on `monitor`, if that is what it shows.
+    fn spec(&self, monitor: &gdk::Monitor) -> Option<generated::Spec> {
+        let connector = monitor.connector();
+        let choice = self
+            .config
+            .choice(connector.as_deref(), self.dark, &Dirs::from_env());
+        let geometry = monitor.geometry();
+        let size = (geometry.width(), geometry.height());
+        let size = generated::physical(size, monitor.scale());
+        let spec = generated::Spec::new(size, monitor.scale(), choice.generated?, self.accent);
+        // As on the desktop, the bar's room and all.
+        Some(
+            spec.reserving(reserved(&self.bar, self.bar.enabled))
+                .clear_of_the_prompt(),
+        )
+    }
+}
+
+/// Draws off the main loop and puts it up, again when the output's size or
+/// scale changes.
+fn draw_generated(wallpapers: &Wallpapers, monitor: &gdk::Monitor, backdrop: &Backdrop) {
+    let Some(spec) = wallpapers.spec(monitor) else {
+        return;
+    };
+    let root = backdrop.root.downgrade();
+    let backdrop = backdrop.clone();
+    glib::spawn_future_local(async move {
+        let drawn = gio::spawn_blocking(move || generated::render(&spec)).await;
+        match drawn.ok().flatten() {
+            Some(canvas) if root.upgrade().is_some() => {
+                backdrop.show_generated(&canvas.texture());
+            }
+            Some(_) => {}
+            None => log::warn!("cannot draw the wallpaper"),
+        }
+    });
 }
 
 /// The picture AccountsService or the home directory has of the user.
@@ -172,7 +240,7 @@ fn picture(user: &User) -> Option<gdk::Texture> {
 impl Ui {
     pub fn new(
         user: User,
-        wallpapers: Option<PathBuf>,
+        wallpapers: Option<Wallpapers>,
         send: impl Fn(Input) + 'static,
     ) -> Rc<Self> {
         Rc::new(Self {
@@ -189,7 +257,7 @@ impl Ui {
 
     /// The copy of the wallpaper for this output, or for all.
     fn wallpaper(&self, connector: Option<&str>) -> Option<Canvas> {
-        let dir = self.wallpapers.as_ref()?;
+        let dir = self.wallpapers.as_ref()?.copies.as_ref()?;
         connector
             .and_then(backdrop::lock_file)
             .and_then(|name| backdrop::read(&dir.join(name), None))
@@ -197,7 +265,8 @@ impl Ui {
     }
 
     /// A window for one output, not yet realized.
-    pub fn window(self: &Rc<Self>, connector: Option<&str>) -> gtk::Window {
+    pub fn window(self: &Rc<Self>, monitor: &gdk::Monitor) -> gtk::Window {
+        let connector = monitor.connector();
         let window = gtk::Window::new();
         window.add_css_class("halfling-lock");
         window.set_title(Some("Screen locked"));
@@ -311,7 +380,31 @@ impl Ui {
         volume.append(&volume_level);
         overlay.add_overlay(&volume);
         // Small, and read without a decoder: the lock does not wait for it.
-        match self.wallpaper(connector) {
+        let own = self
+            .wallpapers
+            .as_ref()
+            .filter(|wallpapers| wallpapers.spec(monitor).is_some());
+        match self.wallpaper(connector.as_deref()) {
+            _ if own.is_some() => {
+                let backdrop = Backdrop::new();
+                window.add_css_class("halfling-generated");
+                window.set_child(Some(&backdrop.behind(&overlay)));
+                if let Some(wallpapers) = own {
+                    draw_generated(wallpapers, monitor, &backdrop);
+                }
+                for property in ["geometry", "scale"] {
+                    let (ui, backdrop) = (Rc::downgrade(self), backdrop.clone());
+                    let window = window.downgrade();
+                    monitor.connect_notify_local(Some(property), move |monitor, _| {
+                        if window.upgrade().is_some()
+                            && let Some(ui) = ui.upgrade()
+                            && let Some(wallpapers) = &ui.wallpapers
+                        {
+                            draw_generated(wallpapers, monitor, &backdrop);
+                        }
+                    });
+                }
+            }
             Some(canvas) => {
                 let backdrop = Backdrop::new();
                 backdrop.show(Some(&canvas));

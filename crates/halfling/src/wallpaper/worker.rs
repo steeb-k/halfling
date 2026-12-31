@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gtk::gdk;
 use halfling_config::wallpaper::Fit;
-use halfling_screen::backdrop;
+use halfling_screen::backdrop::{self, LoginSource};
+use halfling_screen::generated;
 use halfling_screen::picture::{self, Canvas, Stamp, Unusable};
 
 /// The longest a job may take before the others go on without it: a vector
@@ -34,6 +35,8 @@ pub struct Key {
     pub color: [u8; 3],
     /// In the output's pixels.
     pub size: (u32, u32),
+    /// halfling's own wallpaper, in place of a file.
+    pub generated: Option<generated::Spec>,
 }
 
 /// What the screens are to show now, so that a drawing asked for by a preview
@@ -73,7 +76,16 @@ pub struct Copies {
     /// copy in it is removed.
     pub lock: Option<(PathBuf, LockFiles)>,
     /// The login screen's directory, which the system has to have made.
-    pub login: Option<(PathBuf, Option<Canvas>)>,
+    pub login: Option<(PathBuf, LoginCopy)>,
+}
+
+/// What the login screen is to find.
+pub enum LoginCopy {
+    Picture(Canvas),
+    /// Nothing to copy: a line says what it is to show.
+    Source(LoginSource),
+    /// Neither: the system's own.
+    Nothing,
 }
 
 pub enum Job {
@@ -103,6 +115,17 @@ impl fmt::Debug for Done {
 }
 
 fn render(key: &Key) -> Result<Rendered, (Unusable, Option<Stamp>)> {
+    if let Some(spec) = &key.generated {
+        let started = Instant::now();
+        let canvas = generated::render(spec).ok_or((Unusable::Broken, None))?;
+        log::debug!("drew {spec:?} in {:?}", started.elapsed());
+        return Ok(Rendered {
+            texture: canvas.texture(),
+            // The lock and login screens draw their own.
+            soft: Canvas::plain(1, 1, key.color),
+            stamp: None,
+        });
+    }
     let Some(path) = &key.path else {
         let canvas = Canvas::plain(1, 1, key.color);
         return Ok(Rendered {
@@ -135,11 +158,17 @@ fn publish(copies: Copies) {
             }
         }
     }
-    if let Some((dir, canvas)) = copies.login {
-        let result = match canvas {
+    if let Some((dir, copy)) = copies.login {
+        let picture = dir.join(backdrop::LOGIN_FILE);
+        let source = dir.join(backdrop::LOGIN_SOURCE);
+        let result = match copy {
             // Readable by the directory's group, which is the login screen's.
-            Some(canvas) => backdrop::write(&dir, backdrop::LOGIN_FILE, &canvas, 0o640),
-            None => remove(&dir.join(backdrop::LOGIN_FILE)),
+            LoginCopy::Picture(canvas) => remove(&source)
+                .and_then(|()| backdrop::write(&dir, backdrop::LOGIN_FILE, &canvas, 0o640)),
+            LoginCopy::Source(said) => {
+                remove(&picture).and_then(|()| backdrop::write_source(&dir, said))
+            }
+            LoginCopy::Nothing => remove(&picture).and_then(|()| remove(&source)),
         };
         match result {
             Ok(()) => {}
@@ -333,6 +362,7 @@ mod tests {
             fit: Fit::Fill,
             color: [0; 3],
             size: (8, 8),
+            generated: None,
         };
         let wanted = Wanted::default();
         wanted.set([key("/nonexistent/last")].into_iter());

@@ -118,6 +118,7 @@ fn sample() -> Config {
             enabled: true,
             path: d.wallpaper.path,
             path_dark: d.wallpaper.path_dark,
+            seed: 3,
             fit: d.wallpaper.fit,
             color: d.wallpaper.color,
             in_overview_backdrop: true,

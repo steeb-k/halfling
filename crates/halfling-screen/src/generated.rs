@@ -1,0 +1,582 @@
+//! halfling's own wallpaper, the "bar field": rows of short rounded bars like
+//! code seen from far away, mostly dark gray with a few in the accent, fading
+//! out toward the top left, and the logo in the bottom right corner.
+//!
+//! A port of the owner's generator (`data/wallpaper/reference/`), laid out in
+//! the output's logical pixels and drawn at its physical ones: a larger or
+//! denser screen shows more bars, not larger ones. Needs no display. The same
+//! [`Spec`] always draws the same picture.
+
+use gtk::cairo;
+use gtk::gdk::prelude::GdkCairoContextExt as _;
+use halfling_config::Accent;
+use halfling_config::logo::{self, Lockup, Scheme};
+
+use crate::picture::Canvas;
+
+/// The values the look is made of, with the reference script's names, in
+/// logical pixels.
+pub mod constants {
+    pub const BACKGROUND: [u8; 3] = [0x0b, 0x0c, 0x0f];
+    /// Bar grays, picked at random per bar.
+    pub const GRAYS: [[u8; 3]; 3] = [[0x1b, 0x1e, 0x24], [0x22, 0x26, 0x2d], [0x2a, 0x2f, 0x37]];
+
+    pub const BAR_HEIGHT: f64 = 12.0;
+    /// Distance from one row's top to the next.
+    pub const ROW_PITCH: f64 = 26.0;
+    /// Horizontal gap between bars in a row.
+    pub const BAR_GAP: f64 = 12.0;
+    pub const BAR_WIDTHS: [f64; 5] = [40.0, 70.0, 110.0, 160.0, 220.0];
+    pub const BAR_RADIUS: f64 = 4.0;
+    pub const TOP_PADDING: f64 = 40.0;
+    pub const BOTTOM_PADDING: f64 = 20.0;
+    pub const SIDE_PADDING: f64 = 60.0;
+    pub const ROW_INDENTS: [f64; 4] = [0.0, 0.0, 40.0, 80.0];
+    /// Chance that a slot in a row actually gets a bar.
+    pub const FILL_PROBABILITY: f64 = 0.8;
+    /// Chance that a row stops early after any bar.
+    pub const ROW_BREAK_PROBABILITY: f64 = 0.12;
+    /// Share of bars drawn in the accent color.
+    pub const ACCENT_PROBABILITY: f64 = 0.07;
+    /// Below zero darkens with black, above lightens with white.
+    pub const ACCENT_TONE_RANGE: (f64, f64) = (-0.6, 0.25);
+
+    pub const LOGO_WIDTH: f64 = 300.0;
+    pub const LOGO_MARGIN_RIGHT: f64 = 90.0;
+    pub const LOGO_MARGIN_BOTTOM: f64 = 80.0;
+    /// Bars keep this far away from the logo.
+    pub const LOGO_CLEAR_X: f64 = 50.0;
+    pub const LOGO_CLEAR_Y: f64 = 40.0;
+    /// On a small output the logo takes no more of the width than this.
+    pub const LOGO_MOST_WIDTH: f64 = 0.4;
+}
+
+use constants::*;
+
+/// The arrangement the owner ships.
+pub use halfling_config::wallpaper::DEFAULT_SEED;
+
+/// Wide enough for the lock and login screens' column of clock and prompt.
+const COLUMN: f64 = 400.0;
+/// The height their corner buttons take.
+const CORNER: u16 = 48;
+const SMALLEST_LOGO: f64 = 88.0;
+
+/// Everything a drawing depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Spec {
+    /// The output's physical pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The output's scale in 120ths, as Wayland gives fractional ones.
+    pub scale: u32,
+    pub seed: u32,
+    pub accent: [u8; 3],
+    /// Logical pixels taken from the right and bottom edges by a bar; the
+    /// logo's margins are measured inside of them.
+    pub right: u16,
+    pub bottom: u16,
+    /// The widest the logo gets, in logical pixels; zero for no limit.
+    pub logo_limit: u16,
+}
+
+impl Spec {
+    pub fn new(size: (u32, u32), scale: f64, seed: u32, accent: Accent) -> Self {
+        Self {
+            width: size.0.max(1),
+            height: size.1.max(1),
+            scale: (scale * 120.0).round().max(1.0) as u32,
+            seed,
+            accent: accent.rgb(),
+            right: 0,
+            bottom: 0,
+            logo_limit: 0,
+        }
+    }
+
+    /// With the logo measured from inside a bar at these edges.
+    pub fn reserving(mut self, (right, bottom): (u32, u32)) -> Self {
+        self.right = u16::try_from(right).unwrap_or(u16::MAX);
+        self.bottom = u16::try_from(bottom).unwrap_or(u16::MAX);
+        self
+    }
+
+    /// For the lock and login screens: where the output is too narrow for the
+    /// logo to stand beside the clock and the prompt, it is made smaller and
+    /// lifted over the corner's buttons.
+    pub fn clear_of_the_prompt(mut self) -> Self {
+        let width = f64::from(self.width) / self.factor();
+        let beside = (width - COLUMN) / 2.0;
+        let share = 1.0 + LOGO_MARGIN_RIGHT / LOGO_WIDTH;
+        let widest = (beside / share).max(SMALLEST_LOGO);
+        if widest < LOGO_WIDTH.min(width * LOGO_MOST_WIDTH) {
+            self.logo_limit = widest as u16;
+            self.bottom = self.bottom.max(CORNER);
+        }
+        self
+    }
+
+    fn factor(&self) -> f64 {
+        f64::from(self.scale) / 120.0
+    }
+}
+
+/// A rectangle in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stripe {
+    pub at: Rect,
+    pub color: [u8; 3],
+    pub opacity: f64,
+    pub accented: bool,
+}
+
+/// What is to be drawn, in logical pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    pub bars: Vec<Stripe>,
+    pub logo: Rect,
+    /// No bar reaches to the right of its left edge and below its top.
+    pub clear: (f64, f64),
+}
+
+/// The random sequence the owner's script draws from (Python's `random`: the
+/// Mersenne Twister, seeded with a whole number), so that an arrangement is the
+/// same one here as there.
+struct Random {
+    state: [u32; 624],
+    at: usize,
+}
+
+impl Random {
+    fn new(seed: u32) -> Self {
+        let mut state = [0u32; 624];
+        state[0] = 19_650_218;
+        for i in 1..624 {
+            let last = state[i - 1] ^ (state[i - 1] >> 30);
+            state[i] = 1_812_433_253u32.wrapping_mul(last).wrapping_add(i as u32);
+        }
+        // The reference's seeding by an array, here of the one number.
+        let mut i = 1;
+        let mix = |state: &mut [u32; 624], i: &mut usize, by: u32, add: u32| {
+            let last = state[*i - 1] ^ (state[*i - 1] >> 30);
+            state[*i] = (state[*i] ^ last.wrapping_mul(by)).wrapping_add(add);
+            *i += 1;
+            if *i >= 624 {
+                state[0] = state[623];
+                *i = 1;
+            }
+        };
+        for _ in 0..624 {
+            mix(&mut state, &mut i, 1_664_525, seed);
+        }
+        for _ in 0..623 {
+            let back = (i as u32).wrapping_neg();
+            mix(&mut state, &mut i, 1_566_083_941, back);
+        }
+        state[0] = 0x8000_0000;
+        Self { state, at: 624 }
+    }
+
+    fn next(&mut self) -> u32 {
+        if self.at >= 624 {
+            for i in 0..624 {
+                let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7fff_ffff);
+                let turned = (y >> 1) ^ ((y & 1) * 0x9908_b0df);
+                self.state[i] = self.state[(i + 397) % 624] ^ turned;
+            }
+            self.at = 0;
+        }
+        let mut y = self.state[self.at];
+        self.at += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^ (y >> 18)
+    }
+
+    /// From zero up to one.
+    fn unit(&mut self) -> f64 {
+        let (high, low) = (self.next() >> 5, self.next() >> 6);
+        (f64::from(high) * 67_108_864.0 + f64::from(low)) / 9_007_199_254_740_992.0
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        let bits = usize::BITS - items.len().leading_zeros();
+        loop {
+            let index = (self.next() >> (32 - bits)) as usize;
+            if let Some(item) = items.get(index) {
+                return *item;
+            }
+        }
+    }
+}
+
+/// The accent under white or black at the tone's opacity.
+pub fn accent_tone(accent: [u8; 3], tone: f64) -> [u8; 3] {
+    if tone.abs() <= 0.08 {
+        return accent;
+    }
+    let over = if tone > 0.0 { 255.0 } else { 0.0 };
+    accent.map(|c| (f64::from(c) + (over - f64::from(c)) * tone.abs()).round() as u8)
+}
+
+/// Where the logo goes on a screen of this logical size, and how far bars stay
+/// from it.
+fn logo_place(spec: &Spec, width: f64, height: f64) -> (Rect, (f64, f64)) {
+    let mut wide = LOGO_WIDTH.min(width * LOGO_MOST_WIDTH);
+    if spec.logo_limit > 0 {
+        wide = wide.min(f64::from(spec.logo_limit));
+    }
+    let shrunk = wide / LOGO_WIDTH;
+    let svg = logo::source(Lockup::Horizontal, Scheme::OnDark);
+    let (across, down) = logo::size(svg).unwrap_or((4.0, 1.0));
+    let high = wide * down / across;
+    let at = Rect {
+        x: width - f64::from(spec.right) - LOGO_MARGIN_RIGHT * shrunk - wide,
+        y: height - f64::from(spec.bottom) - LOGO_MARGIN_BOTTOM * shrunk - high,
+        width: wide,
+        height: high,
+    };
+    let clear = (at.x - LOGO_CLEAR_X * shrunk, at.y - LOGO_CLEAR_Y * shrunk);
+    (at, clear)
+}
+
+pub fn layout(spec: &Spec) -> Layout {
+    let (width, height) = (
+        f64::from(spec.width) / spec.factor(),
+        f64::from(spec.height) / spec.factor(),
+    );
+    let (logo, clear) = logo_place(spec, width, height);
+    let mut random = Random::new(spec.seed);
+    let (left, right) = (SIDE_PADDING, width - SIDE_PADDING);
+    let mut bars = Vec::new();
+    let mut y = TOP_PADDING;
+    while y < height - BOTTOM_PADDING {
+        let mut x = left + random.pick(&ROW_INDENTS);
+        while x < right - 30.0 {
+            let wide = random.pick(&BAR_WIDTHS).min(right - x).round();
+            // The fade: nothing at the top left, full toward the bottom right,
+            // in proportion to the screen.
+            let diagonal = (x / width) * 0.6 + (y / height) * 0.4;
+            let opacity = ((diagonal - 0.15) * 1.5).clamp(0.0, 1.0);
+            let near_logo = x + wide > clear.0 && y + BAR_HEIGHT > clear.1;
+            if !near_logo && random.unit() < FILL_PROBABILITY && opacity > 0.03 {
+                let accented = random.unit() < ACCENT_PROBABILITY;
+                let color = if accented {
+                    let (from, to) = ACCENT_TONE_RANGE;
+                    accent_tone(spec.accent, from + random.unit() * (to - from))
+                } else {
+                    random.pick(&GRAYS)
+                };
+                let at = Rect {
+                    x,
+                    y,
+                    width: wide,
+                    height: BAR_HEIGHT,
+                };
+                bars.push(Stripe {
+                    at,
+                    color,
+                    opacity,
+                    accented,
+                });
+            }
+            x += wide + BAR_GAP;
+            if random.unit() < ROW_BREAK_PROBABILITY {
+                break;
+            }
+        }
+        y += ROW_PITCH;
+    }
+    Layout { bars, logo, clear }
+}
+
+/// A bar's left, top, width and height on the physical pixel grid: edges on
+/// whole pixels, and every bar equally high.
+pub fn snapped(at: Rect, factor: f64) -> (i32, i32, i32, i32) {
+    let on = |value: f64| (value * factor).round() as i32;
+    let (left, top) = (on(at.x), on(at.y));
+    let width = (on(at.x + at.width) - left).max(1);
+    (left, top, width, on(at.height).max(1))
+}
+
+fn rounded(cr: &cairo::Context, (x, y, w, h): (i32, i32, i32, i32), radius: f64) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let (x, y, w, h) = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+fn paint(cr: &cairo::Context, spec: &Spec, layout: &Layout) -> Option<()> {
+    let color = |[r, g, b]: [u8; 3], alpha: f64| {
+        let part = |c: u8| f64::from(c) / 255.0;
+        cr.set_source_rgba(part(r), part(g), part(b), alpha);
+    };
+    color(BACKGROUND, 1.0);
+    cr.paint().ok()?;
+    let factor = spec.factor();
+    for bar in &layout.bars {
+        color(bar.color, bar.opacity);
+        rounded(cr, snapped(bar.at, factor), BAR_RADIUS * factor);
+        cr.fill().ok()?;
+    }
+    let (left, top, width, _) = snapped(layout.logo, factor);
+    let svg = logo::source(Lockup::Horizontal, Scheme::OnDark);
+    let svg = logo::recolor(svg, Scheme::OnDark, Accent::Custom(spec.accent)).ok()?;
+    let drawn = crate::logo::rasterize(&svg, width as u32)?;
+    cr.set_source_pixbuf(&drawn, f64::from(left), f64::from(top));
+    cr.paint().ok()
+}
+
+/// A surface's physical pixels, from its logical size and its scale.
+pub fn physical((width, height): (i32, i32), scale: f64) -> (u32, u32) {
+    let side = |logical: i32| (f64::from(logical) * scale).round().max(1.0) as u32;
+    (side(width), side(height))
+}
+
+/// Draws it. `None` without an SVG loader for the logo, or without the memory.
+pub fn render(spec: &Spec) -> Option<Canvas> {
+    let (width, height) = (
+        i32::try_from(spec.width).ok()?,
+        i32::try_from(spec.height).ok()?,
+    );
+    let mut surface = cairo::ImageSurface::create(cairo::Format::Rgb24, width, height).ok()?;
+    {
+        let cr = cairo::Context::new(&surface).ok()?;
+        paint(&cr, spec, &layout(spec))?;
+    }
+    surface.flush();
+    let stride = usize::try_from(surface.stride()).ok()?;
+    let pixels = surface.data().ok()?;
+    let row = spec.width as usize;
+    let mut data = vec![0; row * spec.height as usize * 3];
+    for (from, to) in pixels.chunks(stride).zip(data.chunks_mut(row * 3)) {
+        for (pixel, rgb) in from
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(to.as_chunks_mut::<3>().0)
+        {
+            let [b, g, r, _] = u32::from_ne_bytes(*pixel).to_le_bytes();
+            *rgb = [r, g, b];
+        }
+    }
+    Some(Canvas {
+        width: spec.width,
+        height: spec.height,
+        data,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use gtk::gdk::gdk_pixbuf::{Colorspace, Pixbuf};
+
+    use super::*;
+
+    fn spec(width: u32, height: u32, scale: f64) -> Spec {
+        Spec::new((width, height), scale, DEFAULT_SEED, Accent::default())
+    }
+
+    fn rows(layout: &Layout) -> usize {
+        let mut rows: Vec<i64> = layout.bars.iter().map(|b| b.at.y as i64).collect();
+        rows.dedup();
+        rows.len()
+    }
+
+    #[test]
+    fn the_same_spec_gives_the_same_picture_and_a_seed_another() {
+        let one = spec(1920, 1080, 1.0);
+        assert_eq!(layout(&one), layout(&one));
+        assert_eq!(render(&spec(320, 200, 1.0)), render(&spec(320, 200, 1.0)));
+        let other = Spec { seed: 4, ..one };
+        assert_ne!(layout(&one).bars, layout(&other).bars);
+        // The accent changes colors alone.
+        let blue = Spec {
+            accent: [0, 0, 255],
+            ..one
+        };
+        let at = |spec: &Spec| layout(spec).bars.iter().map(|b| b.at).collect::<Vec<_>>();
+        assert_eq!(at(&one), at(&blue));
+    }
+
+    #[test]
+    fn density_follows_logical_size_and_not_scale() {
+        // The same logical size at three scales.
+        let one = layout(&spec(1920, 1080, 1.0));
+        assert_eq!(layout(&spec(3840, 2160, 2.0)), one);
+        assert_eq!(layout(&spec(2400, 1350, 1.25)), one);
+        let larger = layout(&spec(2560, 1440, 1.0));
+        let smaller = layout(&spec(1280, 800, 2.0));
+        assert!(rows(&larger) > rows(&one) && rows(&one) > rows(&smaller));
+        assert!(larger.bars.len() > one.bars.len());
+        assert!(one.bars.len() > smaller.bars.len());
+        assert!(one.bars.iter().all(|b| b.at.height == BAR_HEIGHT));
+        // At 1920x1080 the units are the reference's.
+        assert_eq!((one.logo.width, one.logo.x), (300.0, 1530.0));
+    }
+
+    #[test]
+    fn edges_are_on_whole_pixels() {
+        let at = Rect {
+            x: 61.0,
+            y: 40.0,
+            width: 110.0,
+            height: BAR_HEIGHT,
+        };
+        assert_eq!(snapped(at, 1.0), (61, 40, 110, 12));
+        assert_eq!(snapped(at, 1.25), (76, 50, 138, 15));
+        assert_eq!(snapped(at, 2.0), (122, 80, 220, 24));
+        // A straight edge is one color to its last pixel.
+        let spec = spec(1500, 900, 1.25);
+        let canvas = render(&spec).unwrap();
+        let layout = layout(&spec);
+        let bars = layout.bars.iter();
+        let bar = bars.max_by(|a, b| a.opacity.total_cmp(&b.opacity)).unwrap();
+        let (x, y, w, h) = snapped(bar.at, 1.25);
+        let pixel = |x: i32, y: i32| {
+            let at = (y as usize * canvas.width as usize + x as usize) * 3;
+            canvas.data[at..at + 3].to_vec()
+        };
+        let inside = pixel(x + w / 2, y + h / 2);
+        assert_eq!(pixel(x + w / 2, y), inside);
+        assert_eq!(pixel(x + w / 2, y + h - 1), inside);
+        assert_eq!(pixel(x, y + h / 2), inside);
+        assert_eq!(pixel(x + w / 2, y - 1), BACKGROUND);
+        assert_eq!(pixel(x - 1, y + h / 2), BACKGROUND);
+    }
+
+    fn sizes() -> Vec<Spec> {
+        [
+            (1280, 800, 2.0),
+            (1280, 800, 1.0),
+            (1920, 1200, 1.25),
+            (1920, 1080, 1.0),
+            (2560, 1440, 1.0),
+            (3840, 2160, 2.0),
+            (3440, 1440, 1.0),
+            (1080, 1920, 1.0),
+            (400, 300, 1.0),
+        ]
+        .into_iter()
+        .map(|(w, h, s)| spec(w, h, s))
+        .collect()
+    }
+
+    #[test]
+    fn the_logo_is_bottom_right_and_no_bar_is_near_it() {
+        for plain in sizes() {
+            for reserved in [(0, 0), (32, 0), (0, 32), (32, 32), (48, 64)] {
+                let spec = plain.reserving(reserved);
+                let layout = layout(&spec);
+                let width = f64::from(spec.width) / spec.factor();
+                let height = f64::from(spec.height) / spec.factor();
+                let logo = layout.logo;
+                let shrunk = logo.width / LOGO_WIDTH;
+                assert!(logo.width <= width * LOGO_MOST_WIDTH + 1e-9, "{spec:?}");
+                assert!(logo.width == LOGO_WIDTH || width < 750.0, "{spec:?}");
+                let right = width - f64::from(reserved.0) - (logo.x + logo.width);
+                let below = height - f64::from(reserved.1) - (logo.y + logo.height);
+                assert!((right - LOGO_MARGIN_RIGHT * shrunk).abs() < 1e-9);
+                assert!((below - LOGO_MARGIN_BOTTOM * shrunk).abs() < 1e-9);
+                assert!(logo.x >= 0.0 && logo.y >= 0.0, "{spec:?}");
+                for bar in &layout.bars {
+                    let at = bar.at;
+                    assert!(
+                        at.x + at.width <= layout.clear.0 || at.y + at.height <= layout.clear.1,
+                        "{spec:?} {at:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_lock_screens_logo_keeps_to_the_side() {
+        // Wide enough: the same picture as the desktop's.
+        let wide = spec(1920, 1080, 1.0);
+        assert_eq!(wide.clear_of_the_prompt(), wide);
+        for narrow in [spec(1280, 800, 2.0), spec(1024, 768, 1.0)] {
+            let kept = narrow.clear_of_the_prompt();
+            let width = f64::from(kept.width) / kept.factor();
+            let logo = layout(&kept).logo;
+            assert!(logo.width >= SMALLEST_LOGO && logo.width < LOGO_WIDTH);
+            assert!(logo.x >= width / 2.0 + COLUMN / 2.0 - 1.0, "{logo:?}");
+        }
+    }
+
+    #[test]
+    fn the_sequence_is_the_scripts() {
+        // random.Random(3).random(), twice.
+        let mut random = Random::new(3);
+        assert_eq!(random.unit(), 0.23796462709189137);
+        assert_eq!(random.unit(), 0.5442292252959519);
+    }
+
+    #[test]
+    fn accent_tones() {
+        let amber = Accent::default().rgb();
+        assert_eq!(accent_tone(amber, 0.05), amber);
+        assert_eq!(accent_tone([100, 100, 100], 0.2), [131, 131, 131]);
+        assert_eq!(accent_tone([100, 100, 100], -0.5), [50, 50, 50]);
+        let layout = layout(&spec(3840, 2160, 1.0));
+        let share =
+            layout.bars.iter().filter(|b| b.accented).count() as f64 / layout.bars.len() as f64;
+        assert!((0.04..0.11).contains(&share), "{share}");
+        for bar in &layout.bars {
+            assert_eq!(!bar.accented, GRAYS.contains(&bar.color));
+        }
+    }
+
+    /// One small drawing, kept beside the test. `HALFLING_UPDATE_GOLDEN=1`
+    /// draws it anew.
+    #[test]
+    fn the_small_picture_is_as_kept() {
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/wallpaper-480x300.png");
+        let drawn = render(&spec(480, 300, 1.0)).unwrap();
+        if std::env::var_os("HALFLING_UPDATE_GOLDEN").is_some() {
+            std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
+            let pixbuf = Pixbuf::from_mut_slice(
+                drawn.data.clone(),
+                Colorspace::Rgb,
+                false,
+                8,
+                480,
+                300,
+                480 * 3,
+            );
+            pixbuf.savev(&golden, "png", &[]).unwrap();
+        }
+        let kept = Pixbuf::from_file(&golden).unwrap();
+        assert_eq!((kept.width(), kept.height()), (480, 300));
+        let kept = kept.read_pixel_bytes();
+        // Curved edges may differ by a little from one library to the next.
+        let far = drawn
+            .data
+            .iter()
+            .zip(kept.iter())
+            .filter(|(a, b)| a.abs_diff(**b) > 3)
+            .count();
+        assert!(
+            far < drawn.data.len() / 500,
+            "{far} of {}",
+            drawn.data.len()
+        );
+    }
+}

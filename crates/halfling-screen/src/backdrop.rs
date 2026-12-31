@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use gtk::prelude::*;
 use halfling_config::Accent;
+use halfling_config::wallpaper::SEEDS;
 
 use crate::picture::Canvas;
 
@@ -34,6 +35,8 @@ pub const LOGIN_DIRECTORY_ENV: &str = "HALFLING_LOGIN_WALLPAPER_DIR";
 pub const LOGIN_ACCENT: &str = "accent";
 /// The file in a user's directory there.
 pub const LOGIN_FILE: &str = "login.halfwall";
+/// What the login screen shows where there is no copy to read: a line of text.
+pub const LOGIN_SOURCE: &str = "source";
 /// The lock screen's file for an output without one of its own.
 pub const LOCK_FILE: &str = "default.halfwall";
 
@@ -206,8 +209,48 @@ fn put(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
     written
 }
 
-/// The accent a user's shell left, read with the same care as the copy.
-pub fn read_accent(path: &Path, owner: Option<u32>) -> Option<Accent> {
+/// What a user's shell says the login screen is to show instead of a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginSource {
+    /// halfling's own wallpaper, in this arrangement.
+    Generated(u32),
+    /// A color alone: the plain screen.
+    Plain,
+}
+
+impl LoginSource {
+    fn text(self) -> String {
+        match self {
+            Self::Generated(seed) => format!("generated {seed}"),
+            Self::Plain => "plain".into(),
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.split_once(' ') {
+            None if text == "plain" => Some(Self::Plain),
+            Some(("generated", seed)) => seed
+                .parse()
+                .ok()
+                .filter(|seed| *seed < SEEDS)
+                .map(Self::Generated),
+            _ => None,
+        }
+    }
+}
+
+/// Leaves what the login screen is to show, as carefully as the copy.
+pub fn write_source(dir: &Path, source: LoginSource) -> io::Result<()> {
+    put(dir, LOGIN_SOURCE, source.text().as_bytes(), 0o640)
+}
+
+/// Read with the same care as the copy.
+pub fn read_source(path: &Path, owner: Option<u32>) -> Option<LoginSource> {
+    LoginSource::parse(read_word(path, owner)?.trim())
+}
+
+/// The first bytes of an ordinary file of `owner`, not reached through a link.
+fn read_word(path: &Path, owner: Option<u32>) -> Option<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -218,8 +261,13 @@ pub fn read_accent(path: &Path, owner: Option<u32>) -> Option<Accent> {
         return None;
     }
     let mut text = String::new();
-    file.take(16).read_to_string(&mut text).ok()?;
-    Accent::parse(text.trim()).ok()
+    file.take(32).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// The accent a user's shell left, read with the same care as the copy.
+pub fn read_accent(path: &Path, owner: Option<u32>) -> Option<Accent> {
+    Accent::parse(read_word(path, owner)?.trim()).ok()
 }
 
 /// The copy at `path`, if it is one: an ordinary file, not reached through a
@@ -246,6 +294,7 @@ pub fn read(path: &Path, owner: Option<u32>) -> Option<Canvas> {
 pub struct Backdrop {
     pub root: gtk::Overlay,
     picture: gtk::Picture,
+    dim: gtk::Box,
 }
 
 impl Backdrop {
@@ -255,22 +304,43 @@ impl Backdrop {
         picture.set_can_shrink(true);
         let dim = gtk::Box::new(gtk::Orientation::Vertical, 0);
         dim.add_css_class("halfling-dim");
-        if adw::StyleManager::default().is_dark() {
-            dim.add_css_class("dark-style");
-        }
+        let follow = |dim: &gtk::Box, dark: bool| {
+            if dark {
+                dim.add_css_class("dark-style");
+            } else {
+                dim.remove_css_class("dark-style");
+            }
+        };
+        let style = adw::StyleManager::default();
+        follow(&dim, style.is_dark());
+        let weak = dim.downgrade();
+        style.connect_dark_notify(move |style| {
+            if let Some(dim) = weak.upgrade() {
+                follow(&dim, style.is_dark());
+            }
+        });
         let root = gtk::Overlay::new();
         root.set_child(Some(&picture));
         root.add_overlay(&dim);
         root.set_accessible_role(gtk::AccessibleRole::Presentation);
         root.set_visible(false);
-        Self { root, picture }
+        Self { root, picture, dim }
     }
 
     /// Shows `canvas`, or nothing.
     pub fn show(&self, canvas: Option<&Canvas>) {
+        self.dim.set_visible(true);
         self.picture
             .set_paintable(canvas.map(Canvas::texture).as_ref());
         self.root.set_visible(canvas.is_some());
+    }
+
+    /// Shows halfling's own wallpaper: as drawn, neither blurred nor dimmed,
+    /// which it is dark enough to do without.
+    pub fn show_generated(&self, texture: &gtk::gdk::Texture) {
+        self.dim.set_visible(false);
+        self.picture.set_paintable(Some(texture));
+        self.root.set_visible(true);
     }
 
     /// Puts `content` over a backdrop, and both in a widget to be the window's
@@ -372,6 +442,32 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[test]
+    fn the_login_screens_line_is_read_with_care() {
+        let dir = Temp::new("source");
+        let path = dir.0.join(LOGIN_SOURCE);
+        for source in [LoginSource::Generated(3), LoginSource::Plain] {
+            write_source(&dir.0, source).unwrap();
+            let uid = fs::metadata(&path).unwrap().uid();
+            assert_eq!(read_source(&path, Some(uid)), Some(source));
+            assert_eq!(read_source(&path, Some(uid + 1)), None);
+        }
+        for bad in [
+            "",
+            "generated",
+            "generated -1",
+            "generated 1000000",
+            "plain x",
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert_eq!(read_source(&path, None), None, "{bad:?}");
+        }
+        let link = dir.0.join("link");
+        write_source(&dir.0, LoginSource::Plain).unwrap();
+        symlink(&path, &link).unwrap();
+        assert_eq!(read_source(&link, None), None);
     }
 
     #[test]

@@ -10,8 +10,8 @@ use gtk::{gdk, gio, glib};
 use halfling_config::capture::Dirs;
 use halfling_config::edit;
 use halfling_config::wallpaper::{
-    DEFAULT_DIRECTORIES, Fit, NO_PICTURE, Pick, Selection, packaged_directory, parse_color,
-    string_array,
+    DEFAULT_DIRECTORIES, Fit, GENERATED, NO_PICTURE, Pick, Selection, packaged_directory,
+    parse_color, reserved, string_array,
 };
 use halfling_ipc::Response;
 use halfling_ipc::wallpaper::{WallpaperAction, WallpaperShown, WallpaperStatus, WallpaperStep};
@@ -148,7 +148,8 @@ impl Shell {
             config: &config,
             dark: adw::StyleManager::default().is_dark(),
             dirs: &Dirs::from_env(),
-            packaged: packaged_directory(),
+            accent: self.config.appearance.accent,
+            reserved: reserved(&self.config.bar, self.bar_visible()),
             animate: !self.session_lock.is_locked(),
             publish: self.wallpaper.preview.is_none(),
         });
@@ -169,7 +170,6 @@ impl Shell {
         self.close_others(Panel::Wallpapers);
         let config = self.config.wallpaper.clone();
         let dirs = Dirs::from_env();
-        let packaged = packaged_directory();
         let places = places(&config.directories);
         self.wallpaper.browser.show(Opening {
             config,
@@ -177,7 +177,7 @@ impl Shell {
             outputs: connectors(),
             places,
             dirs,
-            packaged,
+            accent: self.config.appearance.accent,
         });
         // Critical popups stay above it.
         self.popups.raise();
@@ -351,13 +351,13 @@ impl Shell {
         let config = &self.config.wallpaper;
         let dark = adw::StyleManager::default().is_dark();
         let dirs = Dirs::from_env();
-        let packaged = packaged_directory();
         let outputs = connectors()
             .into_iter()
             .map(|output| {
-                let choice = config.choice(Some(&output), dark, &dirs, packaged.as_deref());
+                let choice = config.choice(Some(&output), dark, &dirs);
+                let generated = choice.generated.map(|_| GENERATED.to_owned());
                 WallpaperShown {
-                    path: choice.picture.map(|path| path.display().to_string()),
+                    path: generated.or(choice.picture.map(|path| path.display().to_string())),
                     fit: choice.fit.name().into(),
                     color: {
                         let [r, g, b] = choice.color;
@@ -459,6 +459,7 @@ impl Shell {
                             }),
                             fit,
                             color: None,
+                            seed: None,
                         });
                     message(&input, WallpaperMsg::Chosen(chosen, reply, false));
                 });
@@ -475,7 +476,6 @@ impl Shell {
                     shown.as_deref(),
                     adw::StyleManager::default().is_dark(),
                     &Dirs::from_env(),
-                    packaged_directory().as_deref(),
                 );
                 let Some(current) = current.picture else {
                     return refuse(&reply, "there is no picture to go on from".into());

@@ -43,8 +43,6 @@ halfling is written for niri 26.12.
 | `data/halfling-greeter-recover.service`, `.path` | `/usr/lib/systemd/system/` | installed, not enabled |
 | `data/icons/hicolor/` | `/usr/share/icons/hicolor/` | the application icon: scalable, 16 px and symbolic |
 | `data/logo/*.svg` | `/usr/share/halfling/logo/` | the logo files |
-| `data/wallpapers/*.svg` | `/usr/share/backgrounds/halfling/` | |
-| `data/wallpapers/halfling.xml` | `/usr/share/gnome-background-properties/` | |
 | `data/dev.halfling.Settings.desktop` | `/usr/share/applications/` | |
 | `packaging/README.md` | `/usr/share/doc/halfling/` | this file |
 | `LICENSE` | `/usr/share/licenses/halfling/` | |

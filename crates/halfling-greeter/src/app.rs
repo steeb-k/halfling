@@ -14,6 +14,7 @@ use gtk::{gio, glib};
 
 use halfling_auth::greeter;
 use halfling_auth::secret::Secret;
+use halfling_config::capture::Dirs;
 use halfling_config::{Config, Origins, Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
 use halfling_greeter::accounts::{self, Account, usable_name};
 use halfling_greeter::ipc::{self, Client, Heard, Request};
@@ -23,7 +24,7 @@ use halfling_greeter::runtime::Runtime;
 use halfling_greeter::sessions::{self, HALFLING, Session};
 use halfling_greeter::workers;
 
-use crate::ui::{Input, Power, Ui};
+use crate::ui::{Input, Power, System, Ui};
 
 /// Left for `halfling-greeter-session` to see that niri ended because somebody
 /// logged in.
@@ -332,9 +333,15 @@ pub fn run() -> ExitCode {
         if listed { accounts } else { Vec::new() },
         &sessions,
         time_format(&config),
-        config.wallpaper.enabled && config.wallpaper.use_on_login,
-        config.appearance.accent,
-        config.greeter.show_logo,
+        System {
+            wallpapers: config.wallpaper.enabled && config.wallpaper.use_on_login,
+            seed: config
+                .wallpaper
+                .choice(None, true, &Dirs::from_env())
+                .generated,
+            accent: config.appearance.accent,
+            show_logo: config.greeter.show_logo,
+        },
         {
             let sender = sender.clone();
             move |input| {

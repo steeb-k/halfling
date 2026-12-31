@@ -26,7 +26,7 @@ use halfling_services::audio::{self, Audio};
 
 use crate::helper::Helper;
 use crate::machine::{Action, Event, Factor, Limits, Machine, Probe};
-use crate::ui::{Input, Surroundings, Ui};
+use crate::ui::{Input, Surroundings, Ui, Wallpapers};
 
 /// How often a reader is looked for, and the camera.
 const PROBE_FINGERPRINT: u32 = 10;
@@ -597,14 +597,23 @@ pub fn run() -> ExitCode {
     let config = halfling_config::load(&Paths::from_env()).config;
     halfling_screen::style(&config, "halfling-lock");
 
-    let wallpapers = (config.wallpaper.enabled && config.wallpaper.use_on_lock)
-        .then(|| {
-            backdrop::lock_directory(
+    let style = adw::StyleManager::default();
+    let wallpapers =
+        (config.wallpaper.enabled && config.wallpaper.use_on_lock).then(|| Wallpapers {
+            copies: backdrop::lock_directory(
                 std::env::var_os("XDG_CACHE_HOME").as_deref(),
                 std::env::var_os("HOME").as_deref(),
-            )
-        })
-        .flatten();
+            ),
+            config: config.wallpaper.clone(),
+            accent: config.appearance.accent,
+            bar: config.bar.clone(),
+            dark: style.is_dark(),
+        });
+    // halfling's own wallpaper is dark in both styles, and what stands on it
+    // has to be read.
+    if wallpapers.as_ref().is_some_and(Wallpapers::any_generated) {
+        style.set_color_scheme(adw::ColorScheme::ForceDark);
+    }
     let ui = Ui::new(user.clone(), wallpapers, {
         let sender = sender.clone();
         move |input| sender.send(Msg::Input(input))
@@ -658,7 +667,7 @@ pub fn run() -> ExitCode {
         let ui = ui.clone();
         let locker = Rc::downgrade(&locker);
         move |lock, monitor| {
-            let window = ui.window(monitor.connector().as_deref());
+            let window = ui.window(monitor);
             // The first thing to happen after the compositor was told.
             let locker = locker.clone();
             window.connect_unrealize(move |_| {

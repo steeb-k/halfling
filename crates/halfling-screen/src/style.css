@@ -40,3 +40,13 @@
     color: var(--popover-fg-color);
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
+
+/* Over halfling's own wallpaper, which is shown as it is: its near black until
+   it is drawn, and a shadow that keeps words apart from a bright bar. */
+window.halfling-generated {
+    background-color: #0b0c0f;
+}
+
+window.halfling-generated label {
+    text-shadow: 0 0 4px rgb(0 0 0 / 90%);
+}

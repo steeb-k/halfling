@@ -6,18 +6,19 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 
 use halfling_auth::greeter::Factor;
 use halfling_auth::secret::Secret;
 use halfling_config::Accent;
 use halfling_config::logo::Lockup;
 use halfling_greeter::accounts::{Account, uid_of, usable_name};
-use halfling_greeter::logo_fits;
 use halfling_greeter::machine::View;
 use halfling_greeter::sessions::Session;
+use halfling_greeter::{Behind, behind, logo_fits};
 use halfling_screen::accent::AccentStyle;
 use halfling_screen::backdrop::{self, Backdrop};
+use halfling_screen::generated;
 use halfling_screen::logo::Logo;
 use halfling_screen::power::{Confirmable, PowerMenu};
 use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, take_secret};
@@ -94,6 +95,19 @@ struct PowerSection {
     state: Cell<PowerMenu<Power>>,
 }
 
+/// What the system says of the look.
+pub struct System {
+    /// Whether wallpapers are wanted here.
+    pub wallpapers: bool,
+    /// The arrangement, where the system's wallpaper is halfling's own.
+    pub seed: Option<u32>,
+    pub accent: Accent,
+    pub show_logo: bool,
+}
+
+/// Drawings of halfling's own wallpaper kept, one for each user looked at.
+const DRAWN: usize = 4;
+
 pub struct Ui {
     send: Box<dyn Fn(Input)>,
     accounts: Vec<Account>,
@@ -103,8 +117,14 @@ pub struct Ui {
     backdrop: Option<Backdrop>,
     /// Over the system's accent, the chosen user's.
     accent: AccentStyle,
-    /// The system's accent, for the logo until a user has one.
-    system_accent: Accent,
+    system: System,
+    /// The configured style, which halfling's own wallpaper puts aside.
+    style: adw::ColorScheme,
+    /// The arrangement and accent behind the screen, where it is halfling's.
+    generated: Cell<Option<(u32, Accent)>>,
+    /// The window's size and scale, once it has them.
+    shape: Cell<Option<((i32, i32), f64)>>,
+    drawn: RefCell<Vec<(generated::Spec, gdk::Texture)>>,
     logo: Option<Logo>,
     clock: Clock,
     pages: gtk::Stack,
@@ -180,9 +200,7 @@ impl Ui {
         accounts: Vec<Account>,
         sessions: &[Session],
         time_format: &'static str,
-        wallpapers: bool,
-        system_accent: Accent,
-        show_logo: bool,
+        system: System,
         send: impl Fn(Input) + 'static,
     ) -> Rc<Self> {
         let window = gtk::Window::new();
@@ -309,8 +327,8 @@ impl Ui {
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
         // Small and low, in the corner the session and power are not in.
-        let logo = show_logo.then(|| {
-            let logo = Logo::new(Lockup::Stacked, 88, system_accent);
+        let logo = system.show_logo.then(|| {
+            let logo = Logo::new(Lockup::Stacked, 88, system.accent);
             logo.widget.set_halign(gtk::Align::Start);
             logo.widget.set_valign(gtk::Align::End);
             logo.widget.set_margin_start(32);
@@ -321,21 +339,8 @@ impl Ui {
             overlay.add_overlay(&logo.widget);
             logo
         });
-        if let Some(logo) = &logo {
-            let widget = logo.widget.downgrade();
-            window.connect_realize(move |window| {
-                let widget = widget.clone();
-                if let Some(surface) = window.surface() {
-                    surface.connect_layout(move |_, _, height| {
-                        if let Some(widget) = widget.upgrade() {
-                            widget.set_visible(logo_fits(height));
-                        }
-                    });
-                }
-            });
-        }
         // The listed user's wallpaper goes behind everything.
-        let backdrop = wallpapers.then(Backdrop::new);
+        let backdrop = system.wallpapers.then(Backdrop::new);
         match &backdrop {
             Some(backdrop) => window.set_child(Some(&backdrop.behind(&overlay))),
             None => window.set_child(Some(&overlay)),
@@ -356,7 +361,11 @@ impl Ui {
             time_format,
             window,
             backdrop,
-            system_accent,
+            system,
+            style: adw::StyleManager::default().color_scheme(),
+            generated: Cell::default(),
+            shape: Cell::default(),
+            drawn: RefCell::default(),
             logo,
             clock,
             pages,
@@ -385,6 +394,19 @@ impl Ui {
     }
 
     fn connect(self: &Rc<Self>, other: &gtk::Button, back: &gtk::Button) {
+        let ui = Rc::downgrade(self);
+        self.window.connect_realize(move |window| {
+            let ui = ui.clone();
+            if let Some(surface) = window.surface() {
+                surface.connect_layout(move |surface, width, height| {
+                    if let Some(ui) = ui.upgrade() {
+                        ui.shape.set(Some(((width, height), surface.scale())));
+                        ui.show_logo();
+                        ui.draw_generated();
+                    }
+                });
+            }
+        });
         let ui = Rc::downgrade(self);
         self.entry.connect_activate(move |entry| {
             let Some(ui) = ui.upgrade() else { return };
@@ -594,12 +616,13 @@ impl Ui {
         }
     }
 
-    pub fn present(&self, type_a_name: bool) {
+    pub fn present(self: &Rc<Self>, type_a_name: bool) {
         self.window.fullscreen();
         self.window.present();
         if type_a_name {
             self.pages.set_visible_child_name("name");
             self.typed_name.grab_focus();
+            self.show_system();
         } else {
             self.entry.grab_focus();
         }
@@ -614,40 +637,112 @@ impl Ui {
             .unwrap_or_else(|| Account::named(name))
     }
 
-    /// The copy the user's shell left, if there is one. Only for an account
-    /// that is listed: for a typed name it would tell that the name exists.
-    fn show_wallpaper(&self, name: &str) {
+    /// The listed user's wallpaper and accent, or else the system's. Only for
+    /// an account that is listed: for a typed name it would tell that the name
+    /// exists.
+    fn show_looks(self: &Rc<Self>, name: Option<&str>) {
+        let listed = name.filter(|name| self.accounts.iter().any(|a| a.name == *name));
+        let own = listed.and_then(|name| Some((backdrop::login_directory(name)?, uid_of(name)?)));
+        let accent = own.as_ref().and_then(|(directory, uid)| {
+            backdrop::read_accent(&directory.join(backdrop::LOGIN_ACCENT), Some(*uid))
+        });
+        self.accent.set(accent);
+        let accent = accent.unwrap_or(self.system.accent);
+        if let Some(logo) = &self.logo {
+            logo.set_accent(accent);
+        }
         let Some(backdrop) = &self.backdrop else {
             return;
         };
-        let listed = self.accounts.iter().any(|account| account.name == name);
-        let canvas = listed
-            .then(|| {
-                let path = backdrop::login_directory(name)?.join(backdrop::LOGIN_FILE);
-                backdrop::read(&path, Some(uid_of(name)?))
-            })
-            .flatten();
-        backdrop.show(canvas.as_ref());
+        let said = own.as_ref().and_then(|(directory, uid)| {
+            backdrop::read_source(&directory.join(backdrop::LOGIN_SOURCE), Some(*uid))
+        });
+        let copy = own.as_ref().and_then(|(directory, uid)| {
+            backdrop::read(&directory.join(backdrop::LOGIN_FILE), Some(*uid))
+        });
+        let shown = behind(said, copy.is_some(), self.system.seed);
+        let seed = match shown {
+            Behind::Generated(seed) => Some(seed),
+            Behind::Copy | Behind::Nothing => None,
+        };
+        self.generated.set(seed.map(|seed| (seed, accent)));
+        // halfling's own is dark in both styles, and what stands on it has to
+        // be read.
+        let style = adw::StyleManager::default();
+        if seed.is_some() {
+            style.set_color_scheme(adw::ColorScheme::ForceDark);
+            self.window.add_css_class("halfling-generated");
+            self.draw_generated();
+        } else {
+            style.set_color_scheme(self.style);
+            self.window.remove_css_class("halfling-generated");
+            backdrop.show(copy.filter(|_| shown == Behind::Copy).as_ref());
+        }
+        self.show_logo();
     }
 
-    /// The listed user's accent, or else the system's.
-    fn show_accent(&self, name: &str) {
-        let listed = self.accounts.iter().any(|account| account.name == name);
-        let accent = listed
-            .then(|| {
-                let path = backdrop::login_directory(name)?.join(backdrop::LOGIN_ACCENT);
-                backdrop::read_accent(&path, Some(uid_of(name)?))
-            })
-            .flatten();
-        self.accent.set(accent);
+    /// Before a user is chosen.
+    fn show_system(self: &Rc<Self>) {
+        self.show_looks(None);
+    }
+
+    /// The small logo, where there is room and the wallpaper has none.
+    fn show_logo(&self) {
         if let Some(logo) = &self.logo {
-            logo.set_accent(accent.unwrap_or(self.system_accent));
+            let fits = self
+                .shape
+                .get()
+                .is_some_and(|((_, height), _)| logo_fits(height));
+            logo.widget
+                .set_visible(fits && self.generated.get().is_none());
         }
     }
 
-    pub fn set_user(&self, account: &Account) {
-        self.show_accent(&account.name);
-        self.show_wallpaper(&account.name);
+    /// Puts halfling's own up, drawing it off the main loop if it is not at
+    /// hand.
+    fn draw_generated(self: &Rc<Self>) {
+        let (Some(spec), Some(backdrop)) = (self.spec(), &self.backdrop) else {
+            return;
+        };
+        let drawn = self.drawn.borrow();
+        if let Some((_, texture)) = drawn.iter().find(|(known, _)| *known == spec) {
+            backdrop.show_generated(texture);
+            return;
+        }
+        drop(drawn);
+        let ui = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let canvas = gio::spawn_blocking(move || generated::render(&spec)).await;
+            let Some(ui) = ui.upgrade() else { return };
+            let Some(canvas) = canvas.ok().flatten() else {
+                log::warn!("cannot draw the wallpaper");
+                return;
+            };
+            let texture = canvas.texture();
+            let mut drawn = ui.drawn.borrow_mut();
+            if drawn.len() >= DRAWN {
+                drawn.remove(0);
+            }
+            drawn.push((spec, texture.clone()));
+            drop(drawn);
+            // Another user may have been picked meanwhile.
+            if ui.spec() == Some(spec)
+                && let Some(backdrop) = &ui.backdrop
+            {
+                backdrop.show_generated(&texture);
+            }
+        });
+    }
+
+    fn spec(&self) -> Option<generated::Spec> {
+        let (seed, accent) = self.generated.get()?;
+        let (size, scale) = self.shape.get()?;
+        let size = generated::physical(size, scale);
+        Some(generated::Spec::new(size, scale, seed, accent).clear_of_the_prompt())
+    }
+
+    pub fn set_user(self: &Rc<Self>, account: &Account) {
+        self.show_looks(Some(&account.name));
         self.name.set_text(&account.real_name);
         self.avatar.set_text(Some(&account.real_name));
         self.avatar.set_custom_image(picture(account).as_ref());

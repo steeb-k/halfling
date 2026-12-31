@@ -3,14 +3,22 @@
 //! GTK, and nothing here reads a picture.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::capture::Dirs;
 use crate::edit::{Edit, Scalar};
+use crate::{Bar, Position};
 
+/// `path` for the wallpaper halfling draws itself, which an empty one means
+/// too.
+pub const GENERATED: &str = "generated";
+/// The arrangement of it that the owner ships.
+pub const DEFAULT_SEED: u32 = 3;
+/// Seeds are below this, which is short enough to type.
+pub const SEEDS: u32 = 1_000_000;
 /// `path` for no picture, only the color.
 pub const NO_PICTURE: &str = "none";
 /// In `directories`, the standard places.
@@ -82,13 +90,16 @@ impl Fit {
 pub struct Wallpaper {
     /// Off draws nothing and leaves niri's own background.
     pub enabled: bool,
-    /// The picture: an absolute path or one under `~`. Empty is the one that
-    /// comes with halfling, `none` is the color alone.
+    /// The picture: an absolute path or one under `~`. `generated`, or empty,
+    /// is the wallpaper halfling draws itself; `none` is the color alone.
     #[serde(deserialize_with = "picture_path")]
     pub path: String,
     /// The picture for the dark style, `path` if empty.
     #[serde(deserialize_with = "picture_path")]
     pub path_dark: String,
+    /// Which arrangement of the generated wallpaper.
+    #[serde(deserialize_with = "seed")]
+    pub seed: u32,
     pub fit: Fit,
     /// Behind and around the picture, `#rrggbb`. Empty follows the style.
     #[serde(deserialize_with = "color")]
@@ -98,7 +109,8 @@ pub struct Wallpaper {
     /// Where the browser looks; `default` stands for the standard places.
     #[serde(deserialize_with = "directories")]
     pub directories: Vec<String>,
-    /// Whether the lock screen shows the picture, blurred.
+    /// Whether the lock screen shows the wallpaper: a picture blurred, the
+    /// generated one as it is.
     pub use_on_lock: bool,
     /// Whether the login screen does.
     pub use_on_login: bool,
@@ -130,6 +142,7 @@ impl Default for Wallpaper {
             enabled: true,
             path: String::new(),
             path_dark: String::new(),
+            seed: DEFAULT_SEED,
             fit: Fit::Fill,
             color: String::new(),
             in_overview_backdrop: true,
@@ -144,14 +157,17 @@ impl Default for Wallpaper {
 /// What one output is to show.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Choice {
-    /// `None` for the color alone.
+    /// `None` for the color alone and for the generated wallpaper.
     pub picture: Option<PathBuf>,
+    /// The seed, where halfling draws the wallpaper itself.
+    pub generated: Option<u32>,
     pub fit: Fit,
     pub color: [u8; 3],
 }
 
-/// The pictures that come with halfling: `share/backgrounds/halfling` beside
-/// the running program.
+/// `share/backgrounds/halfling` beside the running program: what it is under is
+/// where the standard folders look for the system's backgrounds. halfling
+/// installs no picture of its own.
 pub fn packaged_directory() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(DATA_ENV) {
         return Some(PathBuf::from(dir).join("backgrounds/halfling"));
@@ -160,14 +176,24 @@ pub fn packaged_directory() -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("share/backgrounds/halfling"))
 }
 
-/// The one shown when none is chosen.
-pub fn default_picture(packaged: Option<&Path>, dark: bool) -> Option<PathBuf> {
-    let name = if dark {
-        "halfling-dark.svg"
+/// Another seed than `current`, picked by `random`.
+pub fn another_seed(current: u32, random: u32) -> u32 {
+    let seed = random % SEEDS;
+    if seed == current {
+        (seed + 1) % SEEDS
     } else {
-        "halfling.svg"
-    };
-    Some(packaged?.join(name))
+        seed
+    }
+}
+
+/// The logical pixels a bar takes from the right and the bottom edge, which
+/// the generated wallpaper's logo keeps out of.
+pub fn reserved(bar: &Bar, visible: bool) -> (u32, u32) {
+    match bar.position {
+        Position::Right if visible => (bar.size, 0),
+        Position::Bottom if visible => (0, bar.size),
+        _ => (0, 0),
+    }
 }
 
 /// A list as [`crate::edit::set`] takes one.
@@ -225,21 +251,16 @@ impl Wallpaper {
             .unwrap_or(self.fit)
     }
 
-    /// What `output` shows, `packaged` being [`packaged_directory`].
-    pub fn choice(
-        &self,
-        output: Option<&str>,
-        dark: bool,
-        dirs: &Dirs,
-        packaged: Option<&Path>,
-    ) -> Choice {
-        let picture = match self.path_for(output, dark) {
-            NO_PICTURE => None,
-            "" => default_picture(packaged, dark),
-            path => dirs.expand(path),
+    /// What `output` shows.
+    pub fn choice(&self, output: Option<&str>, dark: bool, dirs: &Dirs) -> Choice {
+        let (picture, generated) = match self.path_for(output, dark) {
+            NO_PICTURE => (None, None),
+            "" | GENERATED => (None, Some(self.seed)),
+            path => (dirs.expand(path), None),
         };
         Choice {
             picture,
+            generated,
             fit: self.fit_for(output),
             color: self.color(dark),
         }
@@ -265,17 +286,22 @@ pub struct Selection {
     pub fit: Option<Fit>,
     /// `#rrggbb`; goes with no picture.
     pub color: Option<String>,
+    /// Another arrangement of the generated wallpaper.
+    pub seed: Option<u32>,
 }
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.pick.is_none() && self.fit.is_none() && self.color.is_none()
+        self.pick.is_none() && self.fit.is_none() && self.color.is_none() && self.seed.is_none()
     }
 
     /// `config` with this change made, as [`Self::edits`] would make it.
     pub fn apply_to(&self, config: &mut Wallpaper) {
         if let Some(color) = &self.color {
             config.color = color.clone();
+        }
+        if let Some(seed) = self.seed {
+            config.seed = seed;
         }
         if let Some(name) = &self.output {
             let own = config.outputs.entry(name.clone()).or_default();
@@ -333,6 +359,9 @@ impl Selection {
         let text = |value: &str| Scalar::Text(value.to_owned());
         if let Some(color) = &self.color {
             edits.push(Edit::set(["wallpaper", "color"], text(color)));
+        }
+        if let Some(seed) = self.seed {
+            edits.push(Edit::set(["wallpaper", "seed"], Scalar::Int(seed.into())));
         }
         let (path, dark) = match &self.pick {
             Some(Pick::Both(path)) => (Some(path), Some(None)),
@@ -403,11 +432,11 @@ fn usable_path(path: &str) -> bool {
 }
 
 fn checked_path<E: serde::de::Error>(path: String) -> Result<String, E> {
-    if path.is_empty() || path == NO_PICTURE || usable_path(&path) {
+    if path.is_empty() || path == NO_PICTURE || path == GENERATED || usable_path(&path) {
         Ok(path)
     } else {
         Err(E::custom(format!(
-            "the picture {path:?} is not an absolute path, one under ~, or \"{NO_PICTURE}\""
+            "the picture {path:?} is not an absolute path, one under ~, \"{GENERATED}\" or \"{NO_PICTURE}\""
         )))
     }
 }
@@ -418,6 +447,17 @@ fn picture_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D:
 
 fn optional_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     checked_path(String::deserialize(deserializer)?).map(Some)
+}
+
+fn seed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let seed = u32::deserialize(deserializer)?;
+    if seed >= SEEDS {
+        return Err(D::Error::custom(format!(
+            "the seed {seed} is out of range (0 to {})",
+            SEEDS - 1
+        )));
+    }
+    Ok(seed)
 }
 
 fn color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -474,12 +514,57 @@ mod tests {
         assert_eq!(wallpaper.directories, ["default"]);
         assert_eq!(wallpaper.color(true), [0x22, 0x22, 0x26]);
         assert_eq!(wallpaper.color(false), [0xfa, 0xfa, 0xfb]);
-        let packaged = Path::new("/p");
-        let choice = wallpaper.choice(None, true, &dirs(), Some(packaged));
-        assert_eq!(choice.picture, Some("/p/halfling-dark.svg".into()));
-        let choice = wallpaper.choice(None, false, &dirs(), Some(packaged));
-        assert_eq!(choice.picture, Some("/p/halfling.svg".into()));
-        assert_eq!(wallpaper.choice(None, true, &dirs(), None).picture, None);
+        // Nothing said is the generated wallpaper in the shipped arrangement,
+        // in both styles.
+        assert_eq!(wallpaper.seed, 3);
+        for dark in [false, true] {
+            let choice = wallpaper.choice(None, dark, &dirs());
+            assert_eq!((choice.picture, choice.generated), (None, Some(3)));
+        }
+    }
+
+    #[test]
+    fn the_generated_wallpaper_and_its_seed() {
+        let wallpaper = config(
+            "[wallpaper]\npath = \"/a\"\nseed = 12\n[wallpaper.outputs.\"DP-1\"]\npath = \"generated\"",
+        );
+        let at = |output| wallpaper.choice(output, false, &dirs());
+        assert_eq!(at(None).generated, None);
+        assert_eq!(at(Some("DP-1")).generated, Some(12));
+        assert_eq!(at(Some("DP-1")).picture, None);
+        let selection = Selection {
+            pick: Some(Pick::Both(GENERATED.into())),
+            seed: Some(40),
+            ..Selection::default()
+        };
+        let mut chosen = wallpaper.clone();
+        selection.apply_to(&mut chosen);
+        assert_eq!(
+            chosen.choice(Some("DP-1"), true, &dirs()).generated,
+            Some(40)
+        );
+        for current in [0, 3, SEEDS - 1] {
+            for random in [current, current + SEEDS, 7, u32::MAX] {
+                let other = another_seed(current, random);
+                assert!(other != current && other < SEEDS);
+            }
+        }
+        let loaded = load_layers([(
+            PathBuf::from("/x.toml"),
+            Ok("[wallpaper]\nseed = 1000000".to_owned()),
+        )]);
+        assert_eq!(loaded.errors.len(), 1);
+    }
+
+    #[test]
+    fn a_bar_at_the_right_or_bottom_is_reserved_for() {
+        let mut bar = Bar::default();
+        assert_eq!(reserved(&bar, true), (0, 0));
+        bar.position = Position::Right;
+        assert_eq!(reserved(&bar, true), (32, 0));
+        assert_eq!(reserved(&bar, false), (0, 0));
+        bar.position = Position::Bottom;
+        assert_eq!(reserved(&bar, true), (0, 32));
     }
 
     #[test]
@@ -510,9 +595,9 @@ mod tests {
         assert_eq!(at(Some("DP-2"), true), "/two-dark.png");
         assert_eq!(wallpaper.fit_for(Some("DP-2")), Fit::Center);
         assert_eq!(wallpaper.fit_for(Some("DP-1")), Fit::Tile);
-        let choice = wallpaper.choice(Some("DP.3"), true, &dirs(), None);
+        let choice = wallpaper.choice(Some("DP.3"), true, &dirs());
         assert_eq!(choice.picture, None);
-        let choice = wallpaper.choice(None, false, &dirs(), None);
+        let choice = wallpaper.choice(None, false, &dirs());
         assert_eq!(choice.picture, Some("/home/u/light.png".into()));
     }
 
@@ -577,6 +662,7 @@ mod tests {
             pick,
             fit,
             color: None,
+            seed: None,
         };
         let steps = [
             pick(

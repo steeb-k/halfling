@@ -1392,7 +1392,9 @@ impl Shell {
             self.configure_idle();
             self.sync_tray();
             self.sync_inhibitor();
-            if old.wallpaper != self.config.wallpaper {
+            if old.wallpaper != self.config.wallpaper
+                || old.appearance.accent != self.config.appearance.accent
+            {
                 self.sync_wallpaper();
             }
             if old.bar != self.config.bar {
@@ -1487,6 +1489,8 @@ impl Shell {
                 .detach();
             self.bars.push((monitor, bar));
         }
+        // The generated wallpaper keeps its logo clear of the bar.
+        self.sync_wallpaper();
     }
 }
 
