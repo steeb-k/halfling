@@ -457,11 +457,16 @@ impl Profile {
     pub fn set_ip(&mut self, family: Family, ip: &Ip) -> Result<(), String> {
         let section = family.section();
         if ip.how == Addressing::Disabled {
-            // NetworkManager refuses addresses and servers along with it.
+            // NetworkManager refuses addresses, servers and `link-local` along
+            // with it, and would still set up the routes and rules.
             for key in [
                 "addresses",
                 "address-data",
                 "gateway",
+                "routes",
+                "route-data",
+                "routing-rules",
+                "link-local",
                 "dns",
                 "dns-data",
                 "dns-search",
@@ -711,6 +716,16 @@ mod tests {
             profile.set(section, "gateway", "10.0.0.1");
             profile.set(section, "dns-search", vec!["home".to_owned()]);
             profile.set(section, "dns-data", vec!["9.9.9.9".to_owned()]);
+            profile.set(section, "link-local", 3);
+            for key in ["routes", "route-data", "routing-rules"] {
+                profile.set(section, key, vec!["one".to_owned()]);
+            }
+            let other = match family {
+                Family::V4 => Family::V6.section(),
+                Family::V6 => Family::V4.section(),
+            };
+            profile.set(other, "route-data", vec!["one".to_owned()]);
+            let untouched = profile.0[other].clone();
             // What the rows still say does not count.
             let mut ip = Ip {
                 how: Addressing::Disabled,
@@ -720,6 +735,7 @@ mod tests {
             profile.set_ip(family, &ip).unwrap();
             assert_eq!(profile.text(section, "method"), "disabled");
             assert_eq!(profile.0[section].len(), 1);
+            assert_eq!(profile.0[other], untouched);
             ip.addresses.clear();
             assert_eq!(profile.ip(family), ip);
             profile.set(section, "method", "ignore");

@@ -562,10 +562,17 @@ fn family_rows(page: &adw::PreferencesPage, title: &str, ip: &Ip) -> impl Fn() -
     let dns = entry("DNS servers", &ip.dns.join(", "));
     let used = {
         let rows = [addresses.clone(), gateway.clone(), dns.clone()];
+        let was_off = ip.how == Addressing::Disabled;
         move |how: &adw::ComboRow| {
+            let off = how.selected() == 2;
             for row in &rows {
-                row.set_visible(how.selected() != 2);
+                row.set_visible(!off);
             }
+            how.set_subtitle(if off && !was_off {
+                "Apply removes its addresses, DNS servers and routes"
+            } else {
+                ""
+            });
         }
     };
     used(&how);
