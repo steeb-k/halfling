@@ -170,7 +170,7 @@ pub const LOOK: &[Setting] = &[
     Setting {
         key: &["terminal", "blur_strength"],
         title: "Blur strength",
-        subtitle: "Other than 5 also changes other blur that niri draws",
+        subtitle: "Applies to all blur niri draws; 5 is niri's own",
         kind: Kind::Number {
             min: 1,
             max: 10,

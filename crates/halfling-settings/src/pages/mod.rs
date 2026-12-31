@@ -307,6 +307,8 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
             about.widget.add(&group.widget);
             let mut view = View::groups(&about.widget, vec![group]);
             let shown = about.clone();
+            view.also_apply(move || shown.show_accent());
+            let shown = about.clone();
             view.also_refresh(move || shown.refresh());
             view.also_shell(move |version| about.set_shell(version.map(str::to_owned)));
             view

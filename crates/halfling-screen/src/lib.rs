@@ -9,6 +9,7 @@ pub mod backdrop;
 mod confirm;
 mod entry;
 mod indicator;
+pub mod logo;
 pub mod picture;
 pub mod power;
 pub mod prompt;

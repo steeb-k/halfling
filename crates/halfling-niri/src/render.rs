@@ -542,7 +542,7 @@ fn terminal_blur(strength: u32) -> String {
         "layer-rule",
         &[matched, block("background-effect", &["xray false".into()])],
     );
-    // Passes and offset: each step reaches further. niri's own at the default.
+    // Passes and offset: each step reaches further. The fifth is niri's own.
     const STEPS: [(u8, f64); 10] = [
         (1, 2.0),
         (2, 2.0),
@@ -555,7 +555,7 @@ fn terminal_blur(strength: u32) -> String {
         (4, 5.0),
         (5, 4.0),
     ];
-    if strength != terminal::DEFAULT_BLUR_STRENGTH {
+    if strength != terminal::NIRI_BLUR_STRENGTH {
         let (passes, offset) = STEPS[(strength.clamp(1, 10) - 1) as usize];
         text.push_str(&block(
             "blur",
@@ -688,9 +688,17 @@ pub(crate) mod tests {
             parse(&files["halfling/misc.kdl"]);
             files["halfling/misc.kdl"].clone()
         };
-        assert!(!misc(&config).contains("layer-rule"), "opaque by default");
+        let text = misc(&config);
+        // Slightly blurred by default, which niri does for all it blurs.
+        assert!(
+            text.contains("passes 2") && text.contains("offset 2.0"),
+            "{text}"
+        );
 
+        config.terminal.opacity = 100;
+        assert!(!misc(&config).contains("layer-rule"));
         config.terminal.opacity = 80;
+        config.terminal.blur_strength = 5;
         let text = misc(&config);
         assert!(text.contains("namespace=\"^halfling-terminal$\""), "{text}");
         assert!(text.contains("xray false"), "{text}");

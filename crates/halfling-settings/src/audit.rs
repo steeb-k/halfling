@@ -80,6 +80,7 @@ fn sample() -> Config {
         greeter: Greeter {
             show_user_list: true,
             default_session: "x".into(),
+            show_logo: true,
         },
         notifications: Notifications {
             position: d.notifications.position,

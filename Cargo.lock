@@ -961,6 +961,7 @@ dependencies = [
  "futures-util",
  "gio",
  "glib",
+ "halfling-config",
  "halfling-ipc",
  "log",
  "pulseaudio",

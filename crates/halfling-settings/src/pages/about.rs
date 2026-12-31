@@ -5,7 +5,9 @@ use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use halfling_config::logo::Lockup;
 use halfling_niri::{Entry, Niri, Outcome, Record};
+use halfling_screen::logo::Logo;
 
 use crate::bind::{Kind, Setting};
 use crate::shell;
@@ -20,9 +22,12 @@ pub const SETTINGS: &[Setting] = &[Setting {
     },
 }];
 
+const WEBSITE: &str = "https://github.com/steeb-k/halfling";
+
 pub struct About {
     pub widget: adw::PreferencesPage,
     store: Rc<Store>,
+    logo: Logo,
     shell: adw::ActionRow,
     niri: adw::ActionRow,
     system: adw::ActionRow,
@@ -54,10 +59,35 @@ fn group(page: &adw::PreferencesPage, title: &str) -> adw::PreferencesGroup {
 impl About {
     pub fn new(store: &Rc<Store>) -> Self {
         let widget = adw::PreferencesPage::new();
+        let accent = store.loaded().config.appearance.accent;
+        let logo = Logo::new(Lockup::Horizontal, 260, accent);
+        logo.widget.set_margin_top(12);
+        logo.widget.set_margin_bottom(12);
+        let top = adw::PreferencesGroup::new();
+        top.add(&logo.widget);
+        widget.add(&top);
         let versions = group(&widget, "Versions");
         row(&versions, "Settings version").set_subtitle(env!("CARGO_PKG_VERSION"));
         let shell = row(&versions, "Shell version");
         let niri = row(&versions, "niri version");
+        row(&versions, "License").set_subtitle("GPL-3.0-or-later");
+        let website = row(&versions, "Website");
+        website.set_subtitle(WEBSITE);
+        website.set_subtitle_selectable(false);
+        website.set_activatable(true);
+        website.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
+        website.connect_activated(|row| {
+            let window = row.root().and_downcast::<gtk::Window>();
+            gtk::UriLauncher::new(WEBSITE).launch(
+                window.as_ref(),
+                gtk::gio::Cancellable::NONE,
+                |result| {
+                    if let Err(error) = result {
+                        log::warn!("cannot open {WEBSITE}: {error}");
+                    }
+                },
+            );
+        });
         let files = group(&widget, "Config files");
         let system = row(&files, "System");
         let user = row(&files, "User");
@@ -68,6 +98,7 @@ impl About {
         let about = Self {
             widget,
             store: store.clone(),
+            logo,
             shell,
             niri,
             system,
@@ -87,7 +118,14 @@ impl About {
             .set_subtitle(version.as_deref().unwrap_or("not running"));
     }
 
+    /// The accent may have changed.
+    pub fn show_accent(&self) {
+        let accent = self.store.loaded().config.appearance.accent;
+        self.logo.set_accent(accent);
+    }
+
     pub fn refresh(&self) {
+        self.show_accent();
         let paths = self.store.paths();
         let file = |path: Option<&Path>| match path {
             Some(path) if path.exists() => path.display().to_string(),
@@ -116,7 +154,17 @@ impl About {
         if self.niri_version.borrow().is_none() {
             let (row, known) = (self.niri.clone(), self.niri_version.clone());
             shell::background(
-                || Niri::from_env().version(),
+                || {
+                    let niri = Niri::from_env();
+                    let version = niri.version()?;
+                    // Only halfling's patched niri answers with anything.
+                    let patched = niri.features()? != halfling_niri::Features::default();
+                    Ok::<_, std::io::Error>(if patched {
+                        format!("{version}, with halfling's patches")
+                    } else {
+                        format!("{version}, unpatched")
+                    })
+                },
                 move |version| match version {
                     Ok(version) => {
                         row.set_subtitle(&version);

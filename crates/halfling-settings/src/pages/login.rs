@@ -16,9 +16,10 @@ use crate::store::Store;
 use crate::swatches;
 
 /// The keys of the login screen's own.
-pub const KEYS: [&[&str]; 2] = [
+pub const KEYS: [&[&str]; 3] = [
     &["greeter", "show_user_list"],
     &["greeter", "default_session"],
+    &["greeter", "show_logo"],
 ];
 
 /// Who shows the login screen.
@@ -173,6 +174,7 @@ struct Rows {
     session: adw::ComboRow,
     sessions: Vec<String>,
     wallpaper: adw::SwitchRow,
+    logo: adw::SwitchRow,
     clock: adw::ComboRow,
     scheme: adw::ComboRow,
     accent: adw::ActionRow,
@@ -197,6 +199,7 @@ impl Rows {
         self.wallpaper
             .set_active(config.wallpaper.enabled && config.wallpaper.use_on_login);
         self.wallpaper.set_sensitive(config.wallpaper.enabled);
+        self.logo.set_active(config.greeter.show_logo);
         self.clock
             .set_selected(clock_of(&config.bar.clock.format) as u32);
         let scheme = format!("{:?}", config.appearance.color_scheme).to_lowercase();
@@ -293,6 +296,7 @@ pub fn build(store: &Rc<Store>) -> View {
             "Wallpaper of the chosen user",
             "Behind the login screen, where they allow it",
         ),
+        logo: switch("halfling logo", "Where there is room for it"),
         clock: combo(
             "Clock",
             "Also the bar's, for users who set none",
@@ -314,6 +318,7 @@ pub fn build(store: &Rc<Store>) -> View {
     group.add(&rows.list);
     group.add(&rows.session);
     group.add(&rows.wallpaper);
+    group.add(&rows.logo);
     group.add(&rows.clock);
     page.add(&group);
     let looks = adw::PreferencesGroup::new();
@@ -328,6 +333,7 @@ pub fn build(store: &Rc<Store>) -> View {
         for row in [
             rows.list.upcast_ref::<gtk::Widget>(),
             rows.session.upcast_ref(),
+            rows.logo.upcast_ref(),
             rows.clock.upcast_ref(),
             rows.scheme.upcast_ref(),
         ] {
@@ -380,6 +386,10 @@ pub fn build(store: &Rc<Store>) -> View {
             &["wallpaper", "use_on_login"],
             Scalar::Bool(row.is_active()),
         );
+    });
+    let to = write.clone();
+    rows.logo.connect_active_notify(move |row| {
+        to(&["greeter", "show_logo"], Scalar::Bool(row.is_active()));
     });
     let (to, ids) = (write.clone(), rows.sessions.clone());
     rows.session.connect_selected_notify(move |row| {

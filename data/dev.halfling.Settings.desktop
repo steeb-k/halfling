@@ -2,7 +2,7 @@
 Name=Settings
 Comment=Set up the halfling shell and the displays
 Exec=@bindir@/halfling-settings
-Icon=preferences-system-symbolic
+Icon=dev.halfling.Halfling
 Type=Application
 Categories=Settings;DesktopSettings;GTK;
 Keywords=display;monitor;scale;resolution;appearance;bar;halfling;

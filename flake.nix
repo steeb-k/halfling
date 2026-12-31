@@ -95,6 +95,13 @@
           vte-gtk4
         ];
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+        # The tests draw SVGs, the logo among them.
+        GDK_PIXBUF_MODULE_FILE = pkgs.gnome._gdkPixbufCacheBuilder_DO_NOT_USE {
+          extraLoaders = [
+            pkgs.librsvg
+            pkgs.webp-pixbuf-loader
+          ];
+        };
         # Outside NixOS there is no /run/opengl-driver, so Nix-built GTK finds no
         # GPU driver and silently draws in software. Point it at the pinned Mesa.
         shellHook = ''

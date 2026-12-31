@@ -24,6 +24,8 @@ const AMBER_ON_LIGHT: [u8; 3] = [0xb8, 0x6e, 0x00];
 /// libadwaita's light window background, the less forgiving of it and the
 /// view's white.
 const LIGHT_WINDOW: [u8; 3] = [0xfa, 0xfa, 0xfb];
+/// The tile behind the application icon.
+const TILE: [u8; 3] = [0x11, 0x13, 0x17];
 /// For text on a background.
 const TEXT: f64 = 4.5;
 /// For marks that are not text, such as a cursor.
@@ -36,6 +38,60 @@ fn darkened(rgb: [u8; 3], wanted: f64) -> [u8; 3] {
         .map(|percent| rgb.map(|c| (u32::from(c) * percent / 100) as u8))
         .find(|&color| contrast(color, LIGHT_WINDOW) >= wanted)
         .unwrap_or([0; 3])
+}
+
+/// Hue in sixths of a turn, saturation and lightness.
+fn to_hsl(rgb: [u8; 3]) -> (f64, f64, f64) {
+    let [r, g, b] = rgb.map(|c| f64::from(c) / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let (chroma, lightness) = (most - least, (most + least) / 2.0);
+    if chroma == 0.0 {
+        return (0.0, 0.0, lightness);
+    }
+    let hue = if most == r {
+        ((g - b) / chroma).rem_euclid(6.0)
+    } else if most == g {
+        (b - r) / chroma + 2.0
+    } else {
+        (r - g) / chroma + 4.0
+    };
+    (
+        hue,
+        chroma / (1.0 - (2.0 * lightness - 1.0).abs()),
+        lightness,
+    )
+}
+
+fn from_hsl((hue, saturation, lightness): (f64, f64, f64)) -> [u8; 3] {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let second = chroma * (1.0 - (hue % 2.0 - 1.0).abs());
+    let (r, g, b) = match hue as u32 {
+        0 => (chroma, second, 0.0),
+        1 => (second, chroma, 0.0),
+        2 => (0.0, chroma, second),
+        3 => (0.0, second, chroma),
+        4 => (second, 0.0, chroma),
+        _ => (chroma, 0.0, second),
+    };
+    let least = lightness - chroma / 2.0;
+    [r, g, b].map(|c| ((c + least) * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+/// `rgb` with its lightness moved toward `end` (0 or 1), hue and saturation
+/// kept, only as far as it takes to reach `wanted` against `background`.
+fn shaded(rgb: [u8; 3], end: f64, background: [u8; 3], wanted: f64) -> [u8; 3] {
+    let (hue, saturation, lightness) = to_hsl(rgb);
+    (0..=200)
+        .map(|step| {
+            let to = lightness + (end - lightness) * f64::from(step) / 200.0;
+            if step == 0 {
+                rgb
+            } else {
+                from_hsl((hue, saturation, to))
+            }
+        })
+        .find(|&color| contrast(color, background) >= wanted)
+        .unwrap_or(if end > 0.5 { [255; 3] } else { [0; 3] })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +230,33 @@ impl Accent {
         self.on_window(dark, MARK)
     }
 
+    /// For a graphic, such as the logo, on a light background: at least as
+    /// far from it as the logo's own amber is (3.8:1, past the 3:1 a graphic
+    /// needs). Amber is that file's color exactly; a color already that far is
+    /// left as it is.
+    pub fn graphic_color(self) -> [u8; 3] {
+        let rgb = self.rgb();
+        if rgb == AMBER {
+            return AMBER_ON_LIGHT;
+        }
+        shaded(
+            rgb,
+            0.0,
+            LIGHT_WINDOW,
+            contrast(AMBER_ON_LIGHT, LIGHT_WINDOW),
+        )
+    }
+
+    /// For the application icon's dark tile: as it is, unless so dark that it
+    /// would not be seen there.
+    pub fn tile_color(self) -> [u8; 3] {
+        let rgb = self.rgb();
+        if contrast(rgb, TILE) >= 1.5 {
+            return rgb;
+        }
+        shaded(rgb, 1.0, TILE, MARK)
+    }
+
     /// Tells GTK and libadwaita, in both of the ways styles name the accent.
     /// To be loaded again when the style turns dark or light. It says all of
     /// it for every accent: one sheet is laid over another on the login screen.
@@ -297,6 +380,31 @@ mod tests {
             assert!(blue.css(false).contains(said), "{said}");
             assert!(Accent::default().css(false).contains(said), "{said}");
         }
+    }
+
+    #[test]
+    fn graphics_on_light_backgrounds() {
+        assert_eq!(Accent::default().graphic_color(), AMBER_ON_LIGHT);
+        // The method that derives the others comes close to the owner's shade.
+        let target = contrast(AMBER_ON_LIGHT, LIGHT_WINDOW);
+        let derived = shaded(AMBER, 0.0, LIGHT_WINDOW, target);
+        for (a, b) in derived.into_iter().zip(AMBER_ON_LIGHT) {
+            assert!(a.abs_diff(b) <= 10, "{derived:?}");
+        }
+        let hostile = [[255; 3], [255, 255, 0], [0, 255, 255], [128, 128, 128]];
+        let all = NAMED
+            .iter()
+            .map(|(name, _)| Accent::parse(name).unwrap())
+            .chain(hostile.map(Accent::Custom));
+        for accent in all {
+            assert!(
+                contrast(accent.graphic_color(), LIGHT_WINDOW) >= 3.0,
+                "{accent:?}"
+            );
+        }
+        // Dark enough already.
+        let purple = Accent::parse("purple").unwrap();
+        assert_eq!(purple.graphic_color(), purple.rgb());
     }
 
     #[test]

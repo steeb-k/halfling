@@ -120,7 +120,8 @@ fn notification(post: Post) -> Notification {
         id: 0,
         app_name: post.app_name.to_owned(),
         app_icon: Some(post.icon.to_owned()),
-        desktop_entry: None,
+        // An icon name serves here too: halfling's own, beside its name.
+        desktop_entry: Some(halfling_config::logo::ICON_NAME.to_owned()),
         image: post.image,
         image_path: None,
         summary: markup::line(&post.summary, 512),

@@ -8,6 +8,7 @@ pub mod capture;
 pub mod edit;
 pub mod gestures;
 mod load;
+pub mod logo;
 pub mod niri;
 mod origin;
 mod paths;

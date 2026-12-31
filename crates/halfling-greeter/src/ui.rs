@@ -10,11 +10,15 @@ use gtk::{gdk, glib};
 
 use halfling_auth::greeter::Factor;
 use halfling_auth::secret::Secret;
+use halfling_config::Accent;
+use halfling_config::logo::Lockup;
 use halfling_greeter::accounts::{Account, uid_of, usable_name};
+use halfling_greeter::logo_fits;
 use halfling_greeter::machine::View;
 use halfling_greeter::sessions::Session;
 use halfling_screen::accent::AccentStyle;
 use halfling_screen::backdrop::{self, Backdrop};
+use halfling_screen::logo::Logo;
 use halfling_screen::power::{Confirmable, PowerMenu};
 use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, take_secret};
 
@@ -99,6 +103,9 @@ pub struct Ui {
     backdrop: Option<Backdrop>,
     /// Over the system's accent, the chosen user's.
     accent: AccentStyle,
+    /// The system's accent, for the logo until a user has one.
+    system_accent: Accent,
+    logo: Option<Logo>,
     clock: Clock,
     pages: gtk::Stack,
     avatar: adw::Avatar,
@@ -174,6 +181,8 @@ impl Ui {
         sessions: &[Session],
         time_format: &'static str,
         wallpapers: bool,
+        system_accent: Accent,
+        show_logo: bool,
         send: impl Fn(Input) + 'static,
     ) -> Rc<Self> {
         let window = gtk::Window::new();
@@ -299,6 +308,32 @@ impl Ui {
         page.set_child(Some(&middle));
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
+        // Small and low, in the corner the session and power are not in.
+        let logo = show_logo.then(|| {
+            let logo = Logo::new(Lockup::Stacked, 88, system_accent);
+            logo.widget.set_halign(gtk::Align::Start);
+            logo.widget.set_valign(gtk::Align::End);
+            logo.widget.set_margin_start(32);
+            logo.widget.set_margin_bottom(32);
+            logo.widget.set_can_target(false);
+            // Until the screen's height is known.
+            logo.widget.set_visible(false);
+            overlay.add_overlay(&logo.widget);
+            logo
+        });
+        if let Some(logo) = &logo {
+            let widget = logo.widget.downgrade();
+            window.connect_realize(move |window| {
+                let widget = widget.clone();
+                if let Some(surface) = window.surface() {
+                    surface.connect_layout(move |_, _, height| {
+                        if let Some(widget) = widget.upgrade() {
+                            widget.set_visible(logo_fits(height));
+                        }
+                    });
+                }
+            });
+        }
         // The listed user's wallpaper goes behind everything.
         let backdrop = wallpapers.then(Backdrop::new);
         match &backdrop {
@@ -321,6 +356,8 @@ impl Ui {
             time_format,
             window,
             backdrop,
+            system_accent,
+            logo,
             clock,
             pages,
             avatar,
@@ -603,6 +640,9 @@ impl Ui {
             })
             .flatten();
         self.accent.set(accent);
+        if let Some(logo) = &self.logo {
+            logo.set_accent(accent.unwrap_or(self.system_accent));
+        }
     }
 
     pub fn set_user(&self, account: &Account) {

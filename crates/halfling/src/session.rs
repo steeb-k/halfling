@@ -9,6 +9,7 @@ use std::thread;
 use gtk::gio;
 use gtk::gio::prelude::*;
 use gtk::glib::variant::ToVariant;
+use halfling_config::logo;
 use halfling_config::{Accent, ColorScheme};
 use halfling_lockinfo::daemon::Endpoint;
 use halfling_lockinfo::locker;
@@ -99,6 +100,28 @@ pub fn leave_accent_for_greeter(accent: Accent) {
     }
     if let Err(error) = halfling_screen::backdrop::write_accent(&dir, accent) {
         log::warn!("{}: {error}", file.display());
+    }
+}
+
+/// Leaves the application icon in the accent where other programs, and
+/// halfling's own lists, look for icons; takes it away with the default one.
+pub fn follow_accent_in_icons(accent: Accent) {
+    let var = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+    let Some(data) = logo::data_home(var("XDG_DATA_HOME"), var("HOME")) else {
+        return;
+    };
+    match logo::sync_user_icons(&data, accent) {
+        // GTK would look again within seconds; asked, it does at once.
+        Ok(true) => {
+            if let Some(display) = gtk::gdk::Display::default() {
+                let theme = gtk::IconTheme::for_display(&display);
+                let paths = theme.search_path();
+                let paths: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+                theme.set_search_path(&paths);
+            }
+        }
+        Ok(false) => {}
+        Err(error) => log::warn!("the application icon in the accent: {error}"),
     }
 }
 

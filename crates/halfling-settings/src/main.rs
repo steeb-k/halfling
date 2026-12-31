@@ -108,6 +108,9 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
+    app.connect_startup(|_| {
+        gtk::Window::set_default_icon_name(halfling_config::logo::ICON_NAME);
+    });
     app.connect_command_line(
         |app, command_line| match requested(&command_line.arguments()) {
             Ok(asked) => {

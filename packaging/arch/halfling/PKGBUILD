@@ -141,6 +141,13 @@ package() {
   _fill "$pkgdir/usr/share/gnome-background-properties/halfling.xml" \
     "$pkgdir/usr/share/applications/dev.halfling.Settings.desktop"
 
+  # The application icon, and the logo files.
+  local icon
+  for icon in data/icons/hicolor/*/apps/*.svg; do
+    install -Dm644 "$icon" "$pkgdir/usr/share/icons/${icon#data/icons/}"
+  done
+  install -Dm644 -t "$pkgdir/usr/share/halfling/logo" data/logo/*.svg
+
   install -Dm644 -t "$pkgdir/usr/share/doc/halfling" data/pam/greetd.example packaging/README.md
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
 }

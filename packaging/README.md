@@ -41,6 +41,8 @@ halfling is written for niri 26.12.
 | `crates/halfling-greeter/src/greeter.kdl` | `/usr/share/halfling/` | the login screen's niri config |
 | `data/halfling-greeter-recover` | `/usr/lib/halfling/` | run as root by the unit below |
 | `data/halfling-greeter-recover.service`, `.path` | `/usr/lib/systemd/system/` | installed, not enabled |
+| `data/icons/hicolor/` | `/usr/share/icons/hicolor/` | the application icon: scalable, 16 px and symbolic |
+| `data/logo/*.svg` | `/usr/share/halfling/logo/` | the logo files |
 | `data/wallpapers/*.svg` | `/usr/share/backgrounds/halfling/` | |
 | `data/wallpapers/halfling.xml` | `/usr/share/gnome-background-properties/` | |
 | `data/dev.halfling.Settings.desktop` | `/usr/share/applications/` | |
@@ -166,6 +168,13 @@ account that used halfling:
 
 ```sh
 rm -rf ~/.config/halfling ~/.local/state/halfling ~/.cache/halfling
+```
+
+With an accent color other than amber, halfling also writes the application icon in that
+color for the account, and removes it again when the accent is set back:
+
+```sh
+rm -f ~/.local/share/icons/hicolor/{scalable,16x16}/apps/dev.halfling.Halfling.svg
 ```
 
 halfling's niri files are `~/.config/niri/config.kdl` (only if its first line

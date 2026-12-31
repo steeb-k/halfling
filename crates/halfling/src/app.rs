@@ -1420,6 +1420,7 @@ impl Shell {
         session::follow_color_scheme(&self.system, appearance.color_scheme);
         session::follow_accent(&self.system, appearance.accent);
         session::leave_accent_for_greeter(appearance.accent);
+        session::follow_accent_in_icons(appearance.accent);
     }
 
     fn bar_visible(&self) -> bool {

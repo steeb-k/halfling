@@ -294,6 +294,7 @@ pub fn run() -> ExitCode {
     }
     let (config, _) = load();
     halfling_screen::style(&config, "halfling-greeter");
+    gtk::Window::set_default_icon_name(halfling_config::logo::ICON_NAME);
 
     let data = [
         std::env::var("HALFLING_SESSION_DATA").ok(),
@@ -332,6 +333,8 @@ pub fn run() -> ExitCode {
         &sessions,
         time_format(&config),
         config.wallpaper.enabled && config.wallpaper.use_on_login,
+        config.appearance.accent,
+        config.greeter.show_logo,
         {
             let sender = sender.clone();
             move |input| {

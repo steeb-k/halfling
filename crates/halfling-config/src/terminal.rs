@@ -5,8 +5,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 /// The dropdown's layer surface, as niri's rules name it.
 pub const NAMESPACE: &str = "halfling-terminal";
-/// The blur strength at which niri's own blur settings are left alone.
-pub const DEFAULT_BLUR_STRENGTH: u32 = 5;
+/// A very slight blur: two passes at offset 2.
+pub const DEFAULT_BLUR_STRENGTH: u32 = 2;
+/// The strength that is niri's own, at which halfling writes none.
+pub const NIRI_BLUR_STRENGTH: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,7 +42,8 @@ pub struct Terminal {
     /// Blurs what shows through a background that is not opaque.
     pub blur: bool,
     /// From 1 to 10. niri has one strength for all it blurs, so any but
-    /// [`DEFAULT_BLUR_STRENGTH`] applies to other blurred surfaces too.
+    /// [`NIRI_BLUR_STRENGTH`] applies to other blurred surfaces too, as the
+    /// slight default does.
     #[serde(deserialize_with = "blur_strength")]
     pub blur_strength: u32,
     /// Around the text, in pixels.
@@ -77,7 +80,7 @@ impl Default for Terminal {
             stiffness: 800,
             font: "IBM Plex Mono".into(),
             font_size: 11,
-            opacity: 100,
+            opacity: 75,
             blur: true,
             blur_strength: DEFAULT_BLUR_STRENGTH,
             padding: 8,
@@ -231,8 +234,9 @@ mod tests {
     #[test]
     fn opacity_and_blur() {
         let default = Terminal::default();
-        assert_eq!((default.opacity, default.blur), (100, true));
-        assert!(!default.wants_blur(false), "opaque has nothing behind");
+        assert_eq!((default.opacity, default.blur), (75, true));
+        assert_eq!(default.blur_strength, DEFAULT_BLUR_STRENGTH);
+        assert!(default.wants_blur(false) && !default.wants_blur(true));
 
         let loaded = layer("[terminal]\nopacity = 30\nblur_strength = 10\n");
         let terminal = &loaded.config.terminal;

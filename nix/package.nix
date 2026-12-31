@@ -143,6 +143,11 @@ rustPlatform.buildRustPackage {
     substituteInPlace $out/share/gnome-background-properties/halfling.xml \
       --replace-fail @datadir@ $out/share
 
+    # The application icon, and the logo files.
+    mkdir -p $out/share/icons
+    cp -r data/icons/hicolor $out/share/icons/
+    install -Dm644 -t $out/share/halfling/logo data/logo/*.svg
+
     # What launchers list as "Settings".
     install -Dm644 data/dev.halfling.Settings.desktop \
       $out/share/applications/dev.halfling.Settings.desktop

@@ -2,5 +2,6 @@
 Name=halfling
 Comment=The niri compositor with the halfling shell
 Exec=@bindir@/halfling-session
+Icon=dev.halfling.Halfling
 Type=Application
 DesktopNames=niri

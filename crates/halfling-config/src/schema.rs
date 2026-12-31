@@ -320,6 +320,9 @@ pub struct Greeter {
     /// its `.desktop` file without the ending. Empty is halfling.
     #[serde(deserialize_with = "session_id")]
     pub default_session: String,
+    /// Whether the logo stands low on the screen, where there is room for it
+    /// and the wallpaper does not have one of its own.
+    pub show_logo: bool,
 }
 
 impl Default for Greeter {
@@ -327,6 +330,7 @@ impl Default for Greeter {
         Self {
             show_user_list: true,
             default_session: String::new(),
+            show_logo: true,
         }
     }
 }
