@@ -6,6 +6,7 @@ mod choices;
 mod lists;
 mod model;
 mod power;
+mod profile;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
@@ -39,6 +40,7 @@ use crate::session::SessionAction;
 use lists::Lists;
 use model::Pill;
 use power::PowerSection;
+use profile::Profile;
 use widgets::{SliderRow, Tile, icon_button};
 
 const NAMESPACE: &str = "halfling-quick-settings";
@@ -103,9 +105,7 @@ fn pill_of(list: List) -> usize {
 
 pub struct QuickSettings {
     window: gtk::Window,
-    battery: gtk::Box,
-    battery_icon: gtk::Image,
-    battery_text: gtk::Label,
+    profile: Profile,
     power: Rc<PowerSection>,
     mute: gtk::ToggleButton,
     /// Where a password or a pairing is asked, and what is being asked.
@@ -276,20 +276,10 @@ impl QuickSettings {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         surface.append(&content);
 
-        // Header: the battery, then the buttons.
+        // Header: whose it is, then the buttons.
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let battery = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let battery_icon = gtk::Image::new();
-        let battery_text = gtk::Label::new(None);
-        battery_text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        battery_text.set_max_width_chars(24);
-        battery.append(&battery_icon);
-        battery.append(&battery_text);
-        battery.set_visible(false);
-        header.append(&battery);
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        header.append(&spacer);
+        let profile = Profile::new();
+        header.append(&profile.widget);
         let settings = icon_button("emblem-system-symbolic", "Settings");
         let to_shell = shell.clone();
         settings.connect_clicked(move |_| send(&to_shell, PanelMsg::Settings(None)));
@@ -428,9 +418,7 @@ impl QuickSettings {
 
         let panel = Self {
             window,
-            battery,
-            battery_icon,
-            battery_text,
+            profile,
             power,
             mute,
             question,
@@ -524,6 +512,7 @@ impl QuickSettings {
     pub fn show(&mut self, power: bool) {
         if !self.visible() {
             self.power.close();
+            self.profile.refresh();
             self.message.set_visible(false);
             self.had_focus.set(false);
             self.applications.close();
@@ -625,12 +614,7 @@ impl QuickSettings {
                 self.show_brightness();
             }
             Update::Battery(state) => {
-                let indicator = battery_indicator(state);
-                if let Some(indicator) = &indicator {
-                    self.battery_icon.set_icon_name(Some(&indicator.icon));
-                    self.battery_text.set_label(&indicator.text);
-                }
-                self.battery.set_visible(indicator.is_some());
+                self.profile.show_battery(battery_indicator(state).as_ref());
             }
             Update::Network(state) => {
                 self.set_pill(WIFI, model::wifi(state));

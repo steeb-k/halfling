@@ -166,10 +166,7 @@ pub struct Ui {
 
 /// The picture AccountsService or the home directory has of the user.
 fn picture(user: &User) -> Option<gdk::Texture> {
-    halfling_screen::picture(&[
-        PathBuf::from("/var/lib/AccountsService/icons").join(&user.name),
-        user.home.join(".face"),
-    ])
+    halfling_screen::picture(&halfling_screen::user_pictures(&user.name, &user.home))
 }
 
 impl Ui {

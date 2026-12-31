@@ -1,6 +1,6 @@
 //! The smaller pieces.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -70,6 +70,14 @@ impl Default for Clock {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Where AccountsService or the home directory has a picture of the user.
+pub fn user_pictures(name: &str, home: &Path) -> Vec<PathBuf> {
+    vec![
+        Path::new("/var/lib/AccountsService/icons").join(name),
+        home.join(".face"),
+    ]
 }
 
 /// The first of `paths` that is a picture of a reasonable size.
