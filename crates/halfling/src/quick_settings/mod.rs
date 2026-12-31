@@ -39,13 +39,13 @@ use crate::session::SessionAction;
 use lists::Lists;
 use model::Pill;
 use power::PowerSection;
-use widgets::{PillButton, SliderRow, icon_button};
+use widgets::{SliderRow, Tile, icon_button};
 
 const NAMESPACE: &str = "halfling-quick-settings";
 /// Between the surface and the screen edges or bar; the card has its own margin
 /// for its shadow.
 const MARGIN: i32 = 4;
-const WIDTH: i32 = 380;
+const WIDTH: i32 = 400;
 /// The least a button is wide and tall, for a finger.
 const TARGET: i32 = 44;
 
@@ -127,7 +127,7 @@ pub struct QuickSettings {
     /// The row of the grid it is in.
     list_row: Cell<Option<i32>>,
     power_profile: power_profile::State,
-    pills: Rc<[PillButton; PILLS]>,
+    pills: Rc<[Tile; PILLS]>,
     /// Which switches the grid holds now.
     placed: Cell<[bool; PILLS]>,
     shown: RefCell<[bool; PILLS]>,
@@ -305,16 +305,16 @@ impl QuickSettings {
         grid.set_column_homogeneous(true);
         grid.set_row_spacing(8);
         grid.set_column_spacing(8);
-        let pills: Rc<[PillButton; PILLS]> = Rc::new([
-            PillButton::split(List::Networks),
-            PillButton::button(),
-            PillButton::split(List::Devices),
-            PillButton::opener(),
-            PillButton::toggle(),
-            PillButton::toggle(),
-            PillButton::toggle(),
-            PillButton::toggle(),
-            PillButton::toggle(),
+        let pills: Rc<[Tile; PILLS]> = Rc::new([
+            Tile::split(List::Networks),
+            Tile::button(),
+            Tile::split(List::Devices),
+            Tile::opener(),
+            Tile::toggle(),
+            Tile::toggle(),
+            Tile::toggle(),
+            Tile::toggle(),
+            Tile::toggle(),
         ]);
         pills[WIFI].on_toggle(shell, PanelMsg::Wifi);
         pills[BLUETOOTH].on_toggle(shell, PanelMsg::Bluetooth);

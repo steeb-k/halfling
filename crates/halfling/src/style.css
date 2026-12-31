@@ -114,32 +114,51 @@ window.halfling-quick-settings {
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
-.halfling-quick-settings .qs-pill {
-    padding: 8px 14px;
-    border-radius: 9999px;
-    font-weight: normal;
-}
-
 .halfling-quick-settings .qs-power {
     margin-top: 12px;
 }
 
-/* On is one color, whether it is a toggle that is on or the arrow beside it. */
-.halfling-quick-settings .qs-pill.suggested-action:checked:not(:hover):not(:active) {
+/* A tile, with its icon inset: that is what is lit while the thing is on. */
+.halfling-quick-settings .qs-tile {
+    padding: 6px;
+    border-radius: 20px;
+    background-color: rgb(127 127 127 / 18%);
     background-image: none;
-    background-color: var(--accent-bg-color);
+    font-weight: normal;
 }
 
-/* A switch and the arrow beside it make one pill. */
-.halfling-quick-settings .qs-split {
-    padding-right: 4px;
-    border-top-right-radius: 4px;
-    border-bottom-right-radius: 4px;
+.halfling-quick-settings button.qs-tile:hover {
+    background-color: rgb(127 127 127 / 26%);
 }
 
-.halfling-quick-settings .qs-arrow {
+.halfling-quick-settings button.qs-tile:active {
+    background-color: rgb(127 127 127 / 36%);
+}
+
+.halfling-quick-settings .qs-plate {
     padding: 0;
-    border-radius: 4px 9999px 9999px 4px;
+    border-radius: 14px;
+    background-color: rgb(127 127 127 / 24%);
+    background-image: none;
+}
+
+.halfling-quick-settings .qs-plate.on {
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+}
+
+.halfling-quick-settings button.qs-plate:hover {
+    background-image: image(rgb(127 127 127 / 18%));
+}
+
+.halfling-quick-settings button.qs-plate:active {
+    background-image: image(rgb(127 127 127 / 34%));
+}
+
+.halfling-quick-settings .qs-body {
+    padding: 0 8px;
+    border-radius: 14px;
+    font-weight: normal;
 }
 
 .halfling-quick-settings .qs-list {

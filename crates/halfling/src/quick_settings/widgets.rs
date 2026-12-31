@@ -1,4 +1,5 @@
-//! The panel's own widgets: switches in GNOME's pill shape and slider rows.
+//! The panel's own widgets: tiles that switch things or open lists, and slider
+//! rows.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -22,47 +23,58 @@ pub fn icon_button(icon: &str, name: &str) -> gtk::Button {
     button
 }
 
-/// An icon, a name and the state, in a toggle or a button. Beside it, or in it
-/// where there is nothing to toggle, there may be an arrow that opens a list.
-pub struct PillButton {
+/// An inset icon that is lit while the thing is on, then a name and the state.
+/// Where there is a list to open, the icon is the switch and the rest of the
+/// tile opens the list; else the whole tile is one button.
+pub struct Tile {
     pub widget: gtk::Widget,
+    /// What switches it.
     main: gtk::Button,
     /// What opens the list, and the arrow drawn on it.
     opener: Option<(gtk::Button, gtk::Image)>,
     icon: gtk::Image,
+    /// What is lit: the icon, or the button it is on.
+    plate: gtk::Widget,
     title: gtk::Label,
     subtitle: gtk::Label,
 }
 
-impl PillButton {
-    fn new(main: gtk::Button) -> Self {
+/// The name over the state, and the box they are in.
+fn words() -> (gtk::Box, gtk::Label, gtk::Label) {
+    let line = || {
+        let label = gtk::Label::new(None);
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_max_width_chars(11);
+        label
+    };
+    let (title, subtitle) = (line(), line());
+    subtitle.add_css_class("caption");
+    subtitle.add_css_class("dim-label");
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    words.set_valign(gtk::Align::Center);
+    words.set_hexpand(true);
+    words.append(&title);
+    words.append(&subtitle);
+    (words, title, subtitle)
+}
+
+impl Tile {
+    fn whole(main: gtk::Button) -> Self {
         let icon = gtk::Image::new();
-        let line = |class: Option<&str>| {
-            let label = gtk::Label::new(None);
-            label.set_xalign(0.0);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_max_width_chars(11);
-            if let Some(class) = class {
-                label.add_css_class(class);
-            }
-            label
-        };
-        let title = line(None);
-        let subtitle = line(Some("caption"));
-        let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        words.set_valign(gtk::Align::Center);
-        words.set_hexpand(true);
-        words.append(&title);
-        words.append(&subtitle);
+        icon.set_size_request(TARGET, TARGET);
+        icon.add_css_class("qs-plate");
+        let (words, title, subtitle) = words();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         content.append(&icon);
         content.append(&words);
         main.set_child(Some(&content));
-        main.add_css_class("qs-pill");
+        main.add_css_class("qs-tile");
         Self {
             widget: main.clone().upcast(),
             main,
             opener: None,
+            plate: icon.clone().upcast(),
             icon,
             title,
             subtitle,
@@ -70,44 +82,60 @@ impl PillButton {
     }
 
     pub fn toggle() -> Self {
-        Self::new(gtk::ToggleButton::new().upcast())
+        Self::whole(gtk::ToggleButton::new().upcast())
     }
 
     pub fn button() -> Self {
-        Self::new(gtk::Button::new())
-    }
-
-    /// A toggle with a button of its own for `list`.
-    pub fn split(list: List) -> Self {
-        let mut pill = Self::toggle();
-        let image = gtk::Image::new();
-        let arrow = gtk::Button::new();
-        arrow.set_child(Some(&image));
-        arrow.set_size_request(TARGET, TARGET);
-        arrow.set_tooltip_text(Some(list.title()));
-        arrow.update_property(&[Property::Label(list.title())]);
-        arrow.add_css_class("qs-arrow");
-        pill.main.add_css_class("qs-split");
-        pill.main.set_hexpand(true);
-        let both = gtk::Box::new(gtk::Orientation::Horizontal, 1);
-        both.append(&pill.main);
-        both.append(&arrow);
-        pill.widget = both.upcast();
-        pill.opener = Some((arrow, image));
-        pill.show_open(false);
-        pill
+        Self::whole(gtk::Button::new())
     }
 
     /// A button that only opens a list.
     pub fn opener() -> Self {
-        let mut pill = Self::button();
-        let image = gtk::Image::new();
-        if let Some(content) = pill.main.child().and_downcast::<gtk::Box>() {
-            content.append(&image);
+        let mut tile = Self::button();
+        let arrow = gtk::Image::new();
+        if let Some(content) = tile.main.child().and_downcast::<gtk::Box>() {
+            content.append(&arrow);
         }
-        pill.opener = Some((pill.main.clone(), image));
-        pill.show_open(false);
-        pill
+        tile.opener = Some((tile.main.clone(), arrow));
+        tile.show_open(false);
+        tile
+    }
+
+    /// The icon as a switch, beside a button for `list`.
+    pub fn split(list: List) -> Self {
+        let icon = gtk::Image::new();
+        let switch = gtk::ToggleButton::new();
+        switch.set_child(Some(&icon));
+        switch.set_size_request(TARGET, TARGET);
+        switch.set_valign(gtk::Align::Center);
+        switch.add_css_class("qs-plate");
+        let (words, title, subtitle) = words();
+        let arrow = gtk::Image::new();
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        content.append(&words);
+        content.append(&arrow);
+        let body = gtk::Button::new();
+        body.set_child(Some(&content));
+        body.set_height_request(TARGET);
+        body.set_hexpand(true);
+        body.add_css_class("flat");
+        body.add_css_class("qs-body");
+        body.update_property(&[Property::Label(list.title())]);
+        let both = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        both.add_css_class("qs-tile");
+        both.append(&switch);
+        both.append(&body);
+        let tile = Self {
+            widget: both.upcast(),
+            main: switch.clone().upcast(),
+            opener: Some((body, arrow)),
+            icon,
+            plate: switch.upcast(),
+            title,
+            subtitle,
+        };
+        tile.show_open(false);
+        tile
     }
 
     pub fn show(&self, pill: &Pill) {
@@ -118,19 +146,19 @@ impl PillButton {
             // Always, as a click that came to nothing has flipped it.
             toggle.set_active(pill.on);
         }
-        // libadwaita's accent, for whatever is on.
-        let arrow = self.opener.as_ref().map(|(button, _)| button);
-        for button in std::iter::once(&self.main).chain(arrow) {
-            if pill.on {
-                button.add_css_class("suggested-action");
-            } else {
-                button.remove_css_class("suggested-action");
-            }
+        if pill.on {
+            self.plate.add_css_class("on");
+        } else {
+            self.plate.remove_css_class("on");
         }
         self.main.update_property(&[
             Property::Label(pill.title),
             Property::Description(&pill.subtitle),
         ]);
+        // Only an icon says what the switch is, where that is all of it.
+        if self.plate == self.main {
+            self.main.set_tooltip_text(Some(pill.title));
+        }
     }
 
     /// Whether its list is open.
