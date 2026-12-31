@@ -71,8 +71,8 @@ pub fn css() -> String {
     let mut css = String::from(
         ".accent-swatch { min-width: 44px; min-height: 44px; padding: 0; \
          border-radius: 50%; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.2); }\n\
-         .accent-swatch.chosen { box-shadow: 0 0 0 2px var(--window-bg-color), \
-         0 0 0 4px var(--window-fg-color); }\n\
+         .accent-swatch.chosen { box-shadow: inset 0 0 0 3px var(--window-bg-color), \
+         0 0 0 2px var(--window-fg-color); }\n\
          .accent-swatch:focus-visible { outline: 2px solid var(--accent-color); \
          outline-offset: 5px; }\n",
     );
