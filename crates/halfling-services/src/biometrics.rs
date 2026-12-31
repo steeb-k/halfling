@@ -156,6 +156,9 @@ struct State {
     progress: Progress,
 }
 
+/// Shown until the daemon has started.
+const ASKING: &str = "Waiting for permission…";
+
 /// One enrollment over one connection.
 struct Job {
     bus: Rc<dyn Bus>,
@@ -296,8 +299,19 @@ impl Job {
             ),
             Target::Face { name, .. } => (name.clone(), "Look at the camera"),
         };
-        self.say(first);
-        self.then("EnrollStart", Some((argument,).to_variant()), |_, _| {});
+        // polkit may ask for the password first.
+        self.say(ASKING);
+        self.then(
+            "EnrollStart",
+            Some((argument,).to_variant()),
+            move |job, _| {
+                // Unless the daemon has already said more.
+                let waiting = job.state.borrow().progress.hint == ASKING;
+                if waiting {
+                    job.say(first);
+                }
+            },
+        );
     }
 
     /// A signal from the daemon: its name and arguments.
@@ -676,31 +690,58 @@ fn read_faces(bus: Rc<dyn Bus>, user: String, done: impl FnOnce(Result<Faces, St
                 Ok(reply) => reply.try_child_value(0).and_then(|c| c.get::<bool>()),
                 Err(failure) => return done(Err(explain("Gaze", &failure))),
             };
+            let camera = camera == Some(true);
+            // Asked first: Gaze calls it an error to list the faces of
+            // somebody who has none.
+            let last = again.clone();
+            let whose = user.clone();
             again.call(
                 GAZE_PATH,
                 GAZE,
-                "ListFaces",
+                "HasEnrolledFaces",
                 Some((user,).to_variant()),
                 Box::new(move |reply| {
-                    done(match reply {
-                        Ok(reply) => Ok(Faces {
-                            camera: camera == Some(true),
-                            names: reply
-                                .try_child_value(0)
-                                .map(|list| {
-                                    list.iter()
-                                        .filter(|face| face.n_children() > 0)
-                                        .filter_map(|face| face.child_value(0).get::<String>())
-                                        .collect()
-                                })
-                                .unwrap_or_default(),
+                    let any = match reply {
+                        Ok(reply) => reply.try_child_value(0).and_then(|any| any.get::<bool>()),
+                        Err(failure) => return done(Err(explain("Gaze", &failure))),
+                    };
+                    if any == Some(false) {
+                        return done(Ok(Faces {
+                            camera,
+                            names: Vec::new(),
+                        }));
+                    }
+                    last.call(
+                        GAZE_PATH,
+                        GAZE,
+                        "ListFaces",
+                        Some((whose,).to_variant()),
+                        Box::new(move |reply| {
+                            done(match reply {
+                                Ok(reply) => Ok(Faces {
+                                    camera,
+                                    names: face_names(&reply),
+                                }),
+                                Err(failure) => Err(explain("Gaze", &failure)),
+                            });
                         }),
-                        Err(failure) => Err(explain("Gaze", &failure)),
-                    });
+                    );
                 }),
             );
         }),
     );
+}
+
+fn face_names(reply: &Variant) -> Vec<String> {
+    reply
+        .try_child_value(0)
+        .map(|list| {
+            list.iter()
+                .filter(|face| face.n_children() > 0)
+                .filter_map(|face| face.child_value(0).get::<String>())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn faces(user: String, done: impl FnOnce(Result<Faces, String>) + 'static) {
@@ -1008,6 +1049,21 @@ mod tests {
     }
 
     #[test]
+    fn nobody_enrolled_is_no_error() {
+        let fake = Rc::new(Fake::default());
+        let found = Rc::new(RefCell::new(None));
+        let kept = found.clone();
+        read_faces(fake.clone(), "ada".into(), move |faces| {
+            *kept.borrow_mut() = Some(faces);
+        });
+        fake.answer("IsCameraAvailable", Ok((true,).to_variant()));
+        fake.answer("HasEnrolledFaces", Ok((false,).to_variant()));
+        let faces = found.borrow_mut().take().unwrap().unwrap();
+        assert!(faces.camera && faces.names.is_empty());
+        assert!(!fake.methods().contains(&"ListFaces".to_owned()));
+    }
+
+    #[test]
     fn faces_are_listed_by_name() {
         let fake = Rc::new(Fake::default());
         let found = Rc::new(RefCell::new(None));
@@ -1016,6 +1072,7 @@ mod tests {
             *kept.borrow_mut() = Some(faces);
         });
         fake.answer("IsCameraAvailable", Ok((true,).to_variant()));
+        fake.answer("HasEnrolledFaces", Ok((true,).to_variant()));
         let list = vec![("default".to_owned(), 5u32, true, false)];
         fake.answer("ListFaces", Ok((list,).to_variant()));
         let faces = found.borrow_mut().take().unwrap().unwrap();

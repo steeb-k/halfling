@@ -9,12 +9,13 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use super::model::Pill;
-use super::{PanelMsg, send};
+use super::{PanelMsg, TARGET, send};
 use crate::app::Msg;
 
 pub fn icon_button(icon: &str, name: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.add_css_class("circular");
+    button.set_size_request(TARGET, TARGET);
     button.set_tooltip_text(Some(name));
     button.update_property(&[Property::Label(name)]);
     button
@@ -138,6 +139,7 @@ impl SliderRow {
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 5.0);
         scale.set_draw_value(false);
         scale.set_hexpand(true);
+        scale.set_height_request(TARGET);
         scale.update_property(&[Property::Label(name)]);
 
         // Only what the user does, never what `set` does.

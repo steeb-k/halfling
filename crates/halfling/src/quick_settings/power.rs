@@ -10,7 +10,7 @@ use gtk::prelude::*;
 use halfling_screen::Confirmation;
 
 use super::model::PowerMenu;
-use super::{PanelMsg, send};
+use super::{PanelMsg, TARGET, send};
 use crate::app::Msg;
 use crate::session::SessionAction;
 
@@ -46,6 +46,7 @@ impl PowerSection {
         let button = gtk::ToggleButton::new();
         button.set_icon_name("system-shutdown-symbolic");
         button.add_css_class("circular");
+        button.set_size_request(TARGET, TARGET);
         button.set_tooltip_text(Some("Power"));
         button.update_property(&[Property::Label("Power")]);
 
@@ -58,6 +59,7 @@ impl PowerSection {
                 label.set_xalign(0.0);
                 row.set_child(Some(&label));
                 row.add_css_class("flat");
+                row.set_height_request(TARGET);
                 row.update_property(&[Property::Label(name)]);
                 menu.append(&row);
                 (action, row)

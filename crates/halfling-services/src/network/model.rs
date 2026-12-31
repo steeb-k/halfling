@@ -415,6 +415,10 @@ fn radios(objects: &Objects, saved: &[Saved]) -> Vec<hotspot::Radio> {
                 two: !says || can & hotspot::CAP_2GHZ != 0,
                 five: !says || can & hotspot::CAP_5GHZ != 0,
                 client,
+                interface: objects
+                    .property::<String>(&path, DEVICE, "Interface")
+                    .unwrap_or_default(),
+                hosting: is_access_point(objects, &path),
                 device: path,
             }
         })
@@ -493,9 +497,7 @@ pub(crate) fn details(objects: &Objects, profiles: &BTreeMap<String, Profile>) -
     hotspots.sort_by_key(|one| (one.active.is_none(), one.id != "Hotspot"));
     details.hotspot = hotspots.first().map(|one| hotspot::Saved {
         connection: one.path.clone(),
-        name: plain(&String::from_utf8_lossy(
-            &one.profile.ssid().unwrap_or_default(),
-        )),
+        name: hotspot::name_of(&one.profile),
         band: hotspot::band_of(&one.profile),
         active: one.active.as_ref().map(|(active, _)| active.clone()),
     });

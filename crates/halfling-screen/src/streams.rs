@@ -33,8 +33,8 @@ struct Inner {
     devices: bool,
     order: RefCell<Order>,
     rows: RefCell<HashMap<StreamId, Rc<Widgets>>>,
-    /// A pointer or finger is on a slider.
-    held: Rc<Cell<bool>>,
+    /// The stream whose slider a pointer or finger is on.
+    held: Rc<Cell<Option<StreamId>>>,
     /// The top of the slider's range, in percent.
     max: Cell<u32>,
 }
@@ -101,7 +101,7 @@ impl StreamList {
 
     /// Forgets a hold whose release will not be seen.
     pub fn release(&self) {
-        if self.0.held.replace(false) {
+        if self.0.held.take().is_some() {
             self.show();
         }
     }
@@ -113,7 +113,7 @@ impl StreamList {
         let rows: Vec<Row> = inner
             .order
             .borrow_mut()
-            .update(&streams, inner.held.get())
+            .update(&streams, inner.held.get().is_some())
             .to_vec();
         let gone: Vec<StreamId> = inner
             .rows
@@ -182,7 +182,7 @@ impl StreamList {
         scale.set_hexpand(true);
         scale.set_height_request(44);
         let percent = gtk::Label::new(None);
-        percent.set_width_chars(4);
+        percent.set_width_chars(5);
         percent.set_xalign(1.0);
         line.append(&scale);
         line.append(&percent);
@@ -246,9 +246,9 @@ impl StreamList {
         events.connect_event(move |_, event| {
             use gdk::EventType as Type;
             match event.event_type() {
-                Type::ButtonPress | Type::TouchBegin => held.set(true),
+                Type::ButtonPress | Type::TouchBegin => held.set(Some(id)),
                 Type::ButtonRelease | Type::TouchEnd | Type::TouchCancel | Type::GrabBroken
-                    if held.replace(false) =>
+                    if held.take().is_some() =>
                 {
                     let weak = weak.clone();
                     // Not while the event is still being handled by a row that
@@ -264,6 +264,13 @@ impl StreamList {
             glib::Propagation::Proceed
         });
         widgets.scale.add_controller(events);
+        // Hidden under a finger, it sees no release.
+        let held = inner.held.clone();
+        widgets.scale.connect_unmap(move |_| {
+            if held.get() == Some(id) {
+                held.set(None);
+            }
+        });
 
         if let Some(device) = &widgets.device {
             let audio = inner.audio.clone();
@@ -298,7 +305,11 @@ impl StreamList {
         };
         widgets.title.set_label(&under);
         widgets.title.set_visible(!under.is_empty());
-        widgets.root.set_sensitive(!row.gone);
+        let held = self.0.held.get() == Some(stream.id);
+        // The one under a finger stays sensitive, or the release would never
+        // come.
+        widgets.root.set_sensitive(!row.gone || held);
+        widgets.root.set_opacity(if row.gone { 0.5 } else { 1.0 });
 
         let what = match stream.id.direction {
             Direction::Playback => stream.app.clone(),
@@ -319,10 +330,10 @@ impl StreamList {
             .update_property(&[Property::Label(&format!("{what} volume"))]);
         widgets.scale.set_sensitive(stream.adjustable);
         // Not under a finger.
-        if !self.0.held.get() {
+        if !held {
             let percent = (stream.volume * 100.0).round();
-            let top = f64::from(self.0.max.get()).max(percent);
-            widgets.scale.set_range(0.0, top);
+            // A louder one shows as full, and its number says how loud.
+            widgets.scale.set_range(0.0, f64::from(self.0.max.get()));
             widgets.scale.set_value(percent);
             widgets.percent.set_label(&format!("{percent:.0}%"));
         }
@@ -342,7 +353,8 @@ impl StreamList {
             // Nothing to choose, or a source that is not a microphone, such as
             // what an output plays.
             device.set_visible(all.len() > 1 && at.is_some());
-            device.update_property(&[Property::Label(&format!("Device for {what}"))]);
+            // Its name is what is chosen.
+            device.update_property(&[Property::Description(&format!("Device for {what}"))]);
         }
         widgets.syncing.set(false);
     }

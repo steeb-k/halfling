@@ -73,11 +73,21 @@ fn hidden(raw: &Raw, mix_modules: &[u32], mix_groups: &[&str]) -> bool {
         || raw.media_role == "event"
 }
 
+/// The longest name or title kept, in characters: any program can send any
+/// length.
+const LONGEST: usize = 100;
+
 fn text_or<'a>(choices: impl IntoIterator<Item = &'a str>) -> String {
     choices
         .into_iter()
         .find(|text| !text.trim().is_empty())
-        .map(crate::plain)
+        .map(|text| {
+            let text = crate::plain(text);
+            match text.char_indices().nth(LONGEST) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text,
+            }
+        })
         .unwrap_or_default()
 }
 
@@ -237,6 +247,15 @@ mod tests {
             [(5, false), (1, false), (9, false)]
         );
         assert!(order.update(&[], false).is_empty());
+    }
+
+    #[test]
+    fn a_name_without_end_is_cut() {
+        let mut long = raw(1, &"ä".repeat(20_000));
+        long.media_name = "b".repeat(LONGEST);
+        let found = shown(vec![long], None);
+        assert_eq!(found[0].app.chars().count(), LONGEST + 1);
+        assert_eq!(found[0].title, "b".repeat(LONGEST));
     }
 
     #[test]

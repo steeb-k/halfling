@@ -52,6 +52,18 @@ pub fn lines(details: &Details) -> Vec<Line> {
             ..Line::default()
         });
     }
+    if let Some(interface) = hotspot::firewalled(&details.radios) {
+        lines.push(Line {
+            key: "firewall".into(),
+            title: "The firewall stops those who join".into(),
+            subtitle: format!(
+                "They get no address, as DHCP and DNS are closed on {interface}. To open them, \
+                 add this to the NixOS configuration: \
+                 programs.halfling.hotspot.interfaces = [ \"{interface}\" ];"
+            ),
+            ..Line::default()
+        });
+    }
     lines
 }
 
@@ -258,7 +270,6 @@ fn show(over: &adw::PreferencesPage, name: &str, password: &Secret) {
         label.set_wrap(true);
         label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.set_max_width_chars(30);
-        label.set_selectable(true);
         body.append(&label);
     }
     if let Some(area) = code(&hotspot::qr_text(name, password)) {

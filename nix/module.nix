@@ -67,6 +67,27 @@ let
       )
   );
 
+  # Where the firewall lets in what a hotspot's guests ask for first; `*` is
+  # everywhere.
+  hotspotOpen =
+    let
+      firewall = config.networking.firewall;
+      open =
+        rules:
+        lib.all (
+          port:
+          lib.elem port rules.allowedUDPPorts
+          || lib.any (range: range.from <= port && port <= range.to) rules.allowedUDPPortRanges
+        ) [
+          53
+          67
+        ];
+    in
+    if !firewall.enable || open firewall then
+      [ "*" ]
+    else
+      firewall.trustedInterfaces ++ lib.attrNames (lib.filterAttrs (_: open) firewall.interfaces);
+
   # The rules of `login` that wait for a finger or a face.
   biometricRules = [
     "fprintd"
@@ -131,6 +152,18 @@ in
       description = ''
         Whether to turn Bluetooth on ({option}`hardware.bluetooth.enable`), for
         the Bluetooth page and pairing. Without an adapter it does nothing.
+      '';
+    };
+
+    hotspot.interfaces = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "wlan0" ];
+      description = ''
+        Wi-Fi interfaces on which the firewall lets in DHCP and DNS (UDP ports
+        53 and 67, TCP port 53), which whoever joins a hotspot of this computer
+        needs to get an address. The ports are then open on them also while
+        they are clients of a network. Empty, the firewall stays as it is.
       '';
     };
 
@@ -438,6 +471,17 @@ in
         pkgs.xwayland-satellite
       ];
       environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
+
+      networking.firewall.interfaces = lib.genAttrs cfg.hotspot.interfaces (_: {
+        allowedUDPPorts = [
+          53
+          67
+        ];
+        allowedTCPPorts = [ 53 ];
+      });
+      # For the Network page, which cannot read the firewall's rules.
+      environment.etc."halfling/hotspot-interfaces".text =
+        lib.concatMapStrings (name: name + "\n") hotspotOpen;
 
       # The lock screen's three ways in, one PAM service each. halfling runs them
       # side by side, so that no module here has to wait for another.

@@ -37,6 +37,8 @@ const NAMESPACE: &str = "halfling-quick-settings";
 /// for its shadow.
 const MARGIN: i32 = 4;
 const WIDTH: i32 = 340;
+/// The least a button is wide and tall, for a finger.
+const TARGET: i32 = 44;
 
 /// What the panel asks of the shell.
 #[derive(Debug, Clone, Copy)]
@@ -90,6 +92,8 @@ pub struct QuickSettings {
     asked: RefCell<Option<(u64, Question)>>,
     /// Why the last switch did nothing.
     message: gtk::Label,
+    /// The last one shown of airplane mode.
+    airplane_error: RefCell<Option<String>>,
     volume: SliderRow,
     /// The programs' own volumes, under a button that opens them.
     applications: Applications,
@@ -124,7 +128,7 @@ impl Applications {
     fn new(audio: &audio::Audio) -> Self {
         let button = gtk::ToggleButton::new();
         button.add_css_class("flat");
-        button.set_height_request(44);
+        button.set_height_request(TARGET);
         button.update_property(&[Property::Label("Application volumes")]);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let label = gtk::Label::new(Some("Applications"));
@@ -250,6 +254,7 @@ impl QuickSettings {
         let mute = gtk::ToggleButton::new();
         mute.add_css_class("circular");
         mute.add_css_class("flat");
+        mute.set_size_request(TARGET, TARGET);
         mute.set_tooltip_text(Some("Mute"));
         mute.update_property(&[Property::Label("Mute")]);
         let to_shell = shell.clone();
@@ -264,7 +269,7 @@ impl QuickSettings {
 
         let sun = gtk::Image::from_icon_name("display-brightness-symbolic");
         // As wide as the mute button, so that the sliders line up.
-        sun.set_size_request(34, -1);
+        sun.set_size_request(TARGET, -1);
         let brightness = SliderRow::new(&sun, "Brightness", shell, |percent| {
             PanelMsg::Brightness(percent / 100.0)
         });
@@ -312,6 +317,9 @@ impl QuickSettings {
         scroller.set_propagate_natural_height(true);
         scroller.set_propagate_natural_width(true);
         scroller.set_child(Some(&surface));
+        // The card is the part that stays: cut off by its own corners.
+        scroller.add_css_class("qs-card");
+        scroller.set_overflow(gtk::Overflow::Hidden);
         window.set_child(Some(&scroller));
         window.set_application(Some(&relm4::main_application()));
 
@@ -357,6 +365,7 @@ impl QuickSettings {
             question,
             asked: RefCell::default(),
             message,
+            airplane_error: RefCell::default(),
             volume,
             applications,
             scroller,
@@ -412,7 +421,11 @@ impl QuickSettings {
     ) {
         self.set_pill(AIRPLANE, model::airplane(airplane));
         self.set_pill(HOTSPOT, model::hotspot(hotspot));
-        if let Some(error) = &airplane.error {
+        // Said once, not at every change of a radio.
+        let before = self.airplane_error.replace(airplane.error.clone());
+        if let Some(error) = &airplane.error
+            && before != airplane.error
+        {
             self.show_message(error);
         }
     }

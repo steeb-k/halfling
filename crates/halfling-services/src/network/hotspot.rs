@@ -20,6 +20,10 @@ pub(super) const CAP_5GHZ: u32 = 0x400;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Radio {
     pub device: String,
+    /// The kernel's name for it, such as `wlan0`.
+    pub interface: String,
+    /// It is an access point now.
+    pub hosting: bool,
     /// It can be an access point.
     pub access_point: bool,
     /// Which bands it says it has; both where it does not say.
@@ -105,6 +109,33 @@ pub fn plan(radios: &[Radio]) -> Plan {
     }
 }
 
+/// Written by halfling's NixOS module: the interfaces on which the firewall
+/// lets in what whoever joins a hotspot asks for first, DHCP and DNS.
+const OPEN: &str = "/etc/halfling/hotspot-interfaces";
+
+/// The interface a hotspot is on, or would be, where the system's firewall is
+/// known to keep those who join from getting an address.
+pub fn firewalled(radios: &[Radio]) -> Option<String> {
+    let open = std::fs::read_to_string(OPEN).ok()?;
+    let radio = radios.iter().find(|radio| radio.hosting).or_else(|| {
+        let Plan::Start { device, .. } = plan(radios) else {
+            return None;
+        };
+        radios.iter().find(|radio| radio.device == device)
+    })?;
+    (!lets_in(&open, &radio.interface)).then(|| radio.interface.clone())
+}
+
+/// One name a line; one that ends in `+` or `*` stands for all that start so.
+fn lets_in(open: &str, interface: &str) -> bool {
+    open.lines()
+        .map(str::trim)
+        .any(|name| match name.strip_suffix(['+', '*']) {
+            Some(start) => interface.starts_with(start),
+            None => name == interface,
+        })
+}
+
 pub fn check(settings: &Settings, saved: bool) -> Result<(), String> {
     if !(1..=32).contains(&settings.name.len()) {
         return Err("A network's name has 1 to 32 bytes".into());
@@ -121,6 +152,20 @@ pub fn check(settings: &Settings, saved: bool) -> Result<(), String> {
         None if saved => Ok(()),
         None => Err("Enter a password".into()),
     }
+}
+
+/// Whether a saved hotspot already is what the settings say.
+pub(super) fn is_so(profile: &Profile, settings: &Settings) -> bool {
+    settings.password.is_none()
+        && settings.band == band_of(profile)
+        && settings.name == name_of(profile)
+}
+
+/// Its network's name, as it is shown.
+pub(super) fn name_of(profile: &Profile) -> String {
+    crate::plain(&String::from_utf8_lossy(
+        &profile.ssid().unwrap_or_default(),
+    ))
 }
 
 /// Writes the settings into a connection, new or saved.
@@ -289,6 +334,16 @@ mod tests {
         assert_eq!(saved.get::<String>(SECURITY, "psk"), None);
         assert_eq!(saved.get::<String>(WIFI, "band"), None);
         assert!(is_hotspot(&saved));
+    }
+
+    #[test]
+    fn the_firewall_is_open_by_name_or_by_how_names_start() {
+        assert!(!lets_in("", "wlan0"));
+        assert!(!lets_in("eth0\nwlan1\n", "wlan0"));
+        assert!(lets_in("eth0\nwlan0\n", "wlan0"));
+        assert!(lets_in("wl+\n", "wlp2s0"));
+        assert!(!lets_in("wl+\n", "enp1s0"));
+        assert!(lets_in("*\n", "wlan0"));
     }
 
     #[test]

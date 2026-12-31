@@ -5,6 +5,8 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -78,6 +80,33 @@ impl Radios {
     /// In airplane mode with nothing that software could switch back on.
     fn blocked(&self) -> bool {
         self.airplane() && self.all().all(|(_, radio)| radio.blocked)
+    }
+}
+
+impl Radios {
+    /// As it will be once `changes` are done.
+    fn expect(&mut self, changes: &[Change]) {
+        for change in changes {
+            match change {
+                Change::Wifi(on) => {
+                    if let Some(radio) = &mut self.wifi {
+                        radio.on = *on;
+                    }
+                }
+                Change::Wwan(on) => {
+                    if let Some(radio) = &mut self.wwan {
+                        radio.on = *on;
+                    }
+                }
+                Change::Bluetooth(path, on) => {
+                    for adapter in self.bluetooth.values_mut() {
+                        if adapter.path == *path {
+                            adapter.radio.on = *on;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -159,6 +188,24 @@ fn ended(before: &Radios, now: &Radios) -> bool {
             .any(|(name, radio)| radio.transmits() && before.all().any(|(known, _)| known == name))
 }
 
+/// Bluetooth adapters that have just appeared switched on while everything else
+/// is off: BlueZ does that by itself when it starts, also after a boot in
+/// airplane mode.
+fn woken(before: &Radios, now: &Radios) -> Vec<Change> {
+    let new = |name: &str| !before.all().any(|(known, _)| known == name);
+    let elsewhere = now
+        .all()
+        .any(|(name, radio)| radio.transmits() && !(now.bluetooth.contains_key(name) && new(name)));
+    if elsewhere {
+        return Vec::new();
+    }
+    now.bluetooth
+        .iter()
+        .filter(|(address, adapter)| adapter.radio.transmits() && new(address))
+        .map(|(_, adapter)| Change::Bluetooth(adapter.path.clone(), false))
+        .collect()
+}
+
 fn read_file(file: &Path) -> Option<Saved> {
     serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
 }
@@ -168,7 +215,14 @@ fn write_file(file: &Path, saved: &Saved) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let temporary = file.with_extension("new");
-    std::fs::write(&temporary, serde_json::to_vec(saved)?)?;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    out.write_all(&serde_json::to_vec(saved)?)?;
+    drop(out);
     std::fs::rename(temporary, file)
 }
 
@@ -189,23 +243,32 @@ struct Switch {
     seen: RefCell<Radios>,
     /// What was pressed, and when.
     pressed: RefCell<Option<(bool, Instant)>>,
+    /// What the last press sent, and when: the radios follow one by one.
+    asked: RefCell<Option<(Vec<Change>, Instant)>>,
     error: RefCell<Option<String>>,
     changed: Box<dyn Fn()>,
 }
 
 impl Switch {
-    fn observe(&self, radios: Radios, now: Instant) {
+    fn observe(self: &Rc<Self>, radios: Radios, now: Instant) {
         let settling = self
             .pressed
             .borrow()
             .is_some_and(|(_, at)| now.duration_since(at) < SETTLING);
-        if !settling
-            && ended(&self.seen.borrow(), &radios)
-            && let Some(file) = &self.file
-        {
+        let before = self.seen.replace(radios.clone());
+        let Some(file) = self.file.as_deref().filter(|_| !settling) else {
+            return;
+        };
+        if ended(&before, &radios) {
             remove_file(file);
+            return;
         }
-        self.seen.replace(radios);
+        let woken = woken(&before, &radios);
+        if !woken.is_empty() && read_file(file).is_some() {
+            for change in woken {
+                self.send(change);
+            }
+        }
     }
 
     fn state(&self, now: Instant) -> State {
@@ -231,7 +294,12 @@ impl Switch {
     }
 
     fn set(self: &Rc<Self>, on: bool, now: Instant) {
-        let radios = self.seen.borrow().clone();
+        let mut radios = self.seen.borrow().clone();
+        if let Some((changes, at)) = &*self.asked.borrow()
+            && now.duration_since(*at) < SETTLING
+        {
+            radios.expect(changes);
+        }
         self.error.replace(None);
         let changes = if on {
             let (saved, changes) = enter(&radios);
@@ -251,6 +319,7 @@ impl Switch {
             leave(&radios, saved.as_ref())
         };
         self.pressed.replace(Some((on, now)));
+        self.asked.replace(Some((changes.clone(), now)));
         for change in changes {
             self.send(change);
         }
@@ -363,6 +432,7 @@ impl Airplane {
             bluetooth: Rc::new(bus::System(BLUEZ)),
             seen: RefCell::default(),
             pressed: RefCell::default(),
+            asked: RefCell::default(),
             error: RefCell::default(),
             changed: Box::new(notify),
         });
@@ -481,6 +551,7 @@ mod tests {
             bluetooth: bluetooth.clone(),
             seen: RefCell::default(),
             pressed: RefCell::default(),
+            asked: RefCell::default(),
             error: RefCell::default(),
             changed: Box::new(|| {}),
         })
@@ -505,6 +576,66 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn on_again_before_the_radios_have_followed_forgets_none() {
+        let s = setup("hasty");
+        let now = Instant::now();
+        s.switch.observe(
+            radios_of(Some(true), None, &[("A", true), ("B", false)]),
+            now,
+        );
+        s.switch.set(true, now);
+        let off = radios_of(Some(false), None, &[("A", false), ("B", false)]);
+        s.switch.observe(off.clone(), now);
+        s.switch.set(false, now);
+        // Wi-Fi is back, Bluetooth not yet.
+        s.switch.observe(
+            radios_of(Some(true), None, &[("A", false), ("B", false)]),
+            now,
+        );
+        s.switch.state(now);
+        s.switch.set(true, now);
+        let saved = read_file(&s.dir.join("airplane.json")).unwrap();
+        assert!(saved.wifi);
+        assert_eq!(saved.bluetooth, ["A"]);
+        assert_eq!(
+            sent(&s.bluetooth),
+            ["Powered=false", "Powered=true", "Powered=false"]
+        );
+    }
+
+    #[test]
+    fn bluetooth_that_starts_by_itself_goes_off_again_only_in_airplane_mode() {
+        let s = setup("boot");
+        let now = Instant::now();
+        let all = radios_of(Some(false), None, &[("A", true)]);
+        // No note: Bluetooth on and Wi-Fi off is what was wanted.
+        s.switch.observe(all.clone(), now);
+        assert!(sent(&s.bluetooth).is_empty());
+
+        let file = s.dir.join("airplane.json");
+        write_file(&file, &Saved::default()).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&file).unwrap().permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o600);
+        let after = switch_in(&s.dir, &s.network, &s.bluetooth);
+        after.observe(all, now);
+        assert_eq!(sent(&s.bluetooth), ["Powered=false"]);
+        assert!(file.exists());
+        // Known and switched on by somebody: that ends it.
+        after.observe(radios_of(Some(false), None, &[("A", false)]), now);
+        after.observe(radios_of(Some(false), None, &[("A", true)]), now);
+        assert_eq!(sent(&s.bluetooth).len(), 1);
+        assert!(!file.exists());
+
+        // Wi-Fi is on: not airplane mode.
+        write_file(&file, &Saved::default()).unwrap();
+        let after = switch_in(&s.dir, &s.network, &s.bluetooth);
+        after.observe(radios_of(Some(true), None, &[("A", true)]), now);
+        assert_eq!(sent(&s.bluetooth).len(), 1);
     }
 
     #[test]

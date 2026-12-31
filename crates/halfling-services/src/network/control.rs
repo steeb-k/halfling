@@ -314,23 +314,38 @@ impl Control {
         Ok(())
     }
 
-    /// Changes a saved hotspot and starts it on `device` once the change is
-    /// saved.
+    /// Starts a saved hotspot on `device`, whose name is `interface`. What
+    /// `settings` change is saved first; a connection that already is as they
+    /// say, perhaps made with another tool, is left as it is.
     pub fn saved_hotspot(
         self: &Rc<Self>,
         connection: &str,
         device: &str,
+        interface: &str,
         settings: &hotspot::Settings,
     ) -> Result<(), String> {
-        hotspot::check(settings, true)?;
         let arguments = {
             let state = self.state.borrow();
             let cached = state
                 .saved
                 .get(connection)
                 .ok_or("The hotspot's connection is no longer there")?;
+            // NetworkManager ties a new one to the radio it was made on.
+            let elsewhere = cached
+                .profile
+                .get::<String>("connection", "interface-name")
+                .is_some_and(|tied| !tied.is_empty() && tied != interface);
+            if !elsewhere && hotspot::is_so(&cached.profile, settings) {
+                drop(state);
+                self.activate(connection, device, "/");
+                return Ok(());
+            }
+            hotspot::check(settings, true)?;
             let mut profile = cached.profile.clone();
             profile.strip_secrets();
+            if elsewhere {
+                profile.remove("connection", "interface-name");
+            }
             hotspot::apply(&mut profile, settings);
             Variant::tuple_from_iter([profile.to_variant()])
         };
@@ -902,10 +917,24 @@ mod tests {
         let reply = Variant::tuple_from_iter([profile.to_variant()]);
         fake.answer("GetSettings", Ok(reply));
         control
-            .saved_hotspot("/s/1", "/d/w", &settings(None))
+            .saved_hotspot("/s/1", "/d/w", "wlan0", &settings(None))
+            .unwrap();
+        // Nothing to change: only started.
+        assert!(!fake.methods().contains(&"Update".to_owned()));
+        assert!(fake.methods().contains(&"ActivateConnection".to_owned()));
+
+        let (fake, control) = setup();
+        control.follow(&["/s/1".to_owned()]);
+        let mut tied = profile.clone();
+        tied.set("connection", "interface-name", "wlan1");
+        let reply = Variant::tuple_from_iter([tied.to_variant()]);
+        fake.answer("GetSettings", Ok(reply));
+        control
+            .saved_hotspot("/s/1", "/d/w", "wlan0", &settings(None))
             .unwrap();
         let sent = fake.arguments("Update").print(true).to_string();
         assert!(!sent.contains("correct horse"), "{sent}");
+        assert!(!sent.contains("wlan1"), "{sent}");
         // Started only once the change is saved.
         assert!(!fake.methods().contains(&"ActivateConnection".to_owned()));
         fake.answer("Update", unit());

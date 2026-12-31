@@ -372,10 +372,12 @@ impl Network {
     /// say. Whether this leaves a network is for the caller to have asked:
     /// see [`hotspot::plan`].
     pub fn start_hotspot(&self, device: &str, settings: &hotspot::Settings) -> Result<(), Error> {
-        let saved = self.details().details.hotspot;
+        let details = self.details().details;
+        let radio = details.radios.iter().find(|radio| radio.device == device);
+        let interface = radio.map_or("", |radio| radio.interface.as_str());
         let control = self.control()?;
-        match saved {
-            Some(saved) => control.saved_hotspot(&saved.connection, device, settings),
+        match details.hotspot {
+            Some(saved) => control.saved_hotspot(&saved.connection, device, interface, settings),
             None => control.new_hotspot(device, settings),
         }
         .map_err(Error::Invalid)
