@@ -8,6 +8,7 @@ use halfling_lockinfo::factors::{self, Availability};
 use halfling_lockinfo::user;
 
 use super::View;
+use super::biometrics;
 use crate::bind::{Group, Kind, Setting};
 use crate::store::Store;
 
@@ -76,13 +77,21 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     unlocking.add_all(UNLOCKING);
     let fingerprint = line(&unlocking.widget, "Fingerprint unlock", "Checking…");
     let face = line(&unlocking.widget, "Face unlock", "Checking…");
-    line(
-        &unlocking.widget,
-        "Setting up",
-        "Add a fingerprint with fprintd-enroll in a terminal, and a face with gaze setup \
-         or the Gaze app. halfling does not do either itself.",
-    );
     page.add(&unlocking.widget);
+
+    let probe = {
+        let (fingerprint, face) = (fingerprint.clone(), face.clone());
+        move || {
+            let Some(user) = user::current() else { return };
+            let row = fingerprint.clone();
+            factors::fingerprint(user.name.clone(), move |found| describe(&row, found));
+            let row = face.clone();
+            factors::face(user.name, move |found| describe(&row, found));
+        }
+    };
+    let probe = Rc::new(probe);
+    let again = probe.clone();
+    let enrolled = biometrics::Biometrics::new(&page, move || again());
 
     let login = adw::PreferencesGroup::new();
     login.set_title("Login screen");
@@ -118,11 +127,8 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     view.also_apply(fill);
     // Asks again. Nothing is claimed by asking.
     view.also_refresh(move || {
-        let Some(user) = user::current() else { return };
-        let row = fingerprint.clone();
-        factors::fingerprint(user.name.clone(), move |found| describe(&row, found));
-        let row = face.clone();
-        factors::face(user.name, move |found| describe(&row, found));
+        probe();
+        enrolled.refresh();
     });
     view
 }

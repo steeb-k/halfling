@@ -14,7 +14,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn from_error(mut error: glib::Error) -> Self {
+    pub(crate) fn from_error(mut error: glib::Error) -> Self {
         let name = gio::DBusError::remote_error(&error)
             .map(Into::into)
             .unwrap_or_default();

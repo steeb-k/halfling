@@ -3,6 +3,7 @@
 pub mod about;
 pub mod appearance;
 pub mod bar;
+mod biometrics;
 pub mod bluetooth;
 pub mod capture;
 pub mod clipboard;

@@ -10,6 +10,7 @@ pub mod airplane;
 pub mod apps;
 pub mod audio;
 pub mod battery;
+pub mod biometrics;
 pub mod bluetooth;
 pub mod brightness;
 mod bus;
