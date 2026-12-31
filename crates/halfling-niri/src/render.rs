@@ -9,6 +9,8 @@ use halfling_config::niri::{
     Vrr,
 };
 
+use halfling_config::terminal;
+
 use crate::{gestures, rules};
 
 /// The first line of every `config.kdl` halfling writes. A `config.kdl`
@@ -503,6 +505,40 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
     if let Some(path) = screenshot_path {
         let _ = writeln!(text, "screenshot-path {}", quote(path));
     }
+    if let Some(strength) = niri.terminal_blur {
+        text.push_str(&terminal_blur(strength));
+    }
+    text
+}
+
+/// The terminal asks for the blur itself, for the part of it on screen. niri
+/// would show it the wallpaper only ("xray"); this blurs what is really behind.
+fn terminal_blur(strength: u32) -> String {
+    let matched = format!("match namespace=\"^{}$\"", terminal::NAMESPACE);
+    let mut text = block(
+        "layer-rule",
+        &[matched, block("background-effect", &["xray false".into()])],
+    );
+    // Passes and offset: each step reaches further. niri's own at the default.
+    const STEPS: [(u8, f64); 10] = [
+        (1, 2.0),
+        (2, 2.0),
+        (2, 3.0),
+        (3, 2.0),
+        (3, 3.0),
+        (3, 4.0),
+        (4, 2.5),
+        (4, 3.5),
+        (4, 5.0),
+        (5, 4.0),
+    ];
+    if strength != terminal::DEFAULT_BLUR_STRENGTH {
+        let (passes, offset) = STEPS[(strength.clamp(1, 10) - 1) as usize];
+        text.push_str(&block(
+            "blur",
+            &[format!("passes {passes}"), format!("offset {offset:?}")],
+        ));
+    }
     text
 }
 
@@ -588,6 +624,36 @@ pub(crate) mod tests {
             knuffel::ast::Literal::String(s) => s.to_string(),
             other => panic!("not a string: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_terminals_blur_is_written_only_when_asked_for() {
+        let mut config = halfling_config::Config::default();
+        let misc = |config: &halfling_config::Config| {
+            let files = render(&config.effective_niri(), None, false).unwrap();
+            parse(&files["halfling/misc.kdl"]);
+            files["halfling/misc.kdl"].clone()
+        };
+        assert!(!misc(&config).contains("layer-rule"), "opaque by default");
+
+        config.terminal.opacity = 80;
+        let text = misc(&config);
+        assert!(text.contains("namespace=\"^halfling-terminal$\""), "{text}");
+        assert!(text.contains("xray false"), "{text}");
+        assert!(!text.contains("passes"), "niri's own strength: {text}");
+
+        config.terminal.blur_strength = 7;
+        let text = misc(&config);
+        assert!(
+            text.contains("passes 4") && text.contains("offset 2.5"),
+            "{text}"
+        );
+
+        config.terminal.blur = false;
+        assert!(!misc(&config).contains("layer-rule"));
+        config.terminal.blur = true;
+        config.terminal.enabled = false;
+        assert!(!misc(&config).contains("layer-rule"));
     }
 
     #[test]

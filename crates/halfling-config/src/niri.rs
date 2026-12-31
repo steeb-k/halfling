@@ -32,6 +32,10 @@ pub struct Niri {
     pub binds: BTreeMap<String, Bind>,
     /// In order: a later rule wins over an earlier one.
     pub window_rules: Vec<WindowRule>,
+    /// Blur behind the dropdown terminal, at this strength. Set from
+    /// `[terminal]`, never read.
+    #[serde(skip)]
+    pub terminal_blur: Option<u32>,
 }
 
 impl Default for Niri {
@@ -48,6 +52,7 @@ impl Default for Niri {
             outputs: BTreeMap::new(),
             binds: default_binds(),
             window_rules: Vec::new(),
+            terminal_blur: None,
         }
     }
 }
@@ -457,8 +462,8 @@ impl Default for Layout {
     }
 }
 
-/// Adwaita's blue, gray and red.
-const ACTIVE_COLOR: &str = "#3584e4";
+/// halfling's amber, and Adwaita's gray and red.
+const ACTIVE_COLOR: &str = "#f5a524";
 const INACTIVE_COLOR: &str = "#77767b";
 const URGENT_COLOR: &str = "#e01b24";
 
@@ -969,7 +974,7 @@ fn default_binds() -> BTreeMap<String, Bind> {
             bind.repeat = false;
         },
     );
-    add("Mod+Alt+L", "spawn", &spawn("halflingctl lock"), |bind| {
+    add("Mod+Ctrl+L", "spawn", &spawn("halflingctl lock"), |bind| {
         bind.title = Some("Lock Screen".into());
     });
     add(
@@ -1142,14 +1147,8 @@ fn default_binds() -> BTreeMap<String, Bind> {
         ("Mod+Ctrl+C", "center-visible-columns"),
         ("Mod+Ctrl+End", "move-column-to-last"),
         ("Mod+Ctrl+F", "expand-column-to-available-width"),
-        ("Mod+Ctrl+H", "focus-monitor-left"),
         ("Mod+Ctrl+Home", "move-column-to-first"),
-        ("Mod+Ctrl+J", "focus-monitor-down"),
-        ("Mod+Ctrl+K", "focus-monitor-up"),
-        ("Mod+Ctrl+L", "focus-monitor-right"),
-        ("Mod+Ctrl+Left", "focus-monitor-left"),
         ("Mod+Ctrl+R", "reset-window-height"),
-        ("Mod+Ctrl+Right", "focus-monitor-right"),
         ("Mod+Ctrl+Shift+WheelScrollDown", "move-column-right"),
         ("Mod+Ctrl+Shift+WheelScrollUp", "move-column-left"),
         ("Mod+Ctrl+WheelScrollLeft", "move-column-left"),
@@ -1166,14 +1165,14 @@ fn default_binds() -> BTreeMap<String, Bind> {
         ("Mod+Period", "expel-window-from-column"),
         ("Mod+R", "switch-preset-column-width"),
         ("Mod+Right", "focus-column-right"),
-        ("Mod+Shift+Ctrl+Down", "move-column-to-monitor-down"),
-        ("Mod+Shift+Ctrl+H", "move-column-to-monitor-left"),
-        ("Mod+Shift+Ctrl+J", "move-column-to-monitor-down"),
-        ("Mod+Shift+Ctrl+K", "move-column-to-monitor-up"),
-        ("Mod+Shift+Ctrl+L", "move-column-to-monitor-right"),
-        ("Mod+Shift+Ctrl+Left", "move-column-to-monitor-left"),
-        ("Mod+Shift+Ctrl+Right", "move-column-to-monitor-right"),
-        ("Mod+Shift+Ctrl+Up", "move-column-to-monitor-up"),
+        ("Mod+Shift+Alt+Down", "move-column-to-monitor-down"),
+        ("Mod+Shift+Alt+H", "move-column-to-monitor-left"),
+        ("Mod+Shift+Alt+J", "move-column-to-monitor-down"),
+        ("Mod+Shift+Alt+K", "move-column-to-monitor-up"),
+        ("Mod+Shift+Alt+L", "move-column-to-monitor-right"),
+        ("Mod+Shift+Alt+Left", "move-column-to-monitor-left"),
+        ("Mod+Shift+Alt+Right", "move-column-to-monitor-right"),
+        ("Mod+Shift+Alt+Up", "move-column-to-monitor-up"),
         ("Mod+Shift+Down", "move-window-down"),
         ("Mod+Shift+F", "fullscreen-window"),
         ("Mod+Shift+H", "move-column-left"),
@@ -1181,6 +1180,12 @@ fn default_binds() -> BTreeMap<String, Bind> {
         ("Mod+Shift+K", "move-window-up"),
         ("Mod+Shift+L", "move-column-right"),
         ("Mod+Shift+Left", "move-column-left"),
+        ("Mod+Alt+H", "focus-monitor-left"),
+        ("Mod+Alt+J", "focus-monitor-down"),
+        ("Mod+Alt+K", "focus-monitor-up"),
+        ("Mod+Alt+L", "focus-monitor-right"),
+        ("Mod+Alt+Left", "focus-monitor-left"),
+        ("Mod+Alt+Right", "focus-monitor-right"),
         ("Mod+Alt+R", "switch-preset-window-height"),
         ("Mod+Shift+Right", "move-column-right"),
         ("Mod+Shift+T", "toggle-window-floating"),
@@ -1258,6 +1263,53 @@ mod bind_tests {
             assert!(!binds[key].repeat, "{key}");
         }
         assert!(!binds.contains_key("Mod+Ctrl+W"));
+    }
+
+    #[test]
+    fn the_lock_and_monitor_keys_are_the_owners() {
+        let binds = Niri::default().binds;
+        assert_eq!(binds["Mod+Ctrl+L"].title.as_deref(), Some("Lock Screen"));
+        for (key, action) in [
+            ("Mod+Alt+H", "focus-monitor-left"),
+            ("Mod+Alt+J", "focus-monitor-down"),
+            ("Mod+Alt+K", "focus-monitor-up"),
+            ("Mod+Alt+L", "focus-monitor-right"),
+            ("Mod+Alt+Left", "focus-monitor-left"),
+            ("Mod+Alt+Right", "focus-monitor-right"),
+            ("Mod+Ctrl+Up", "move-column-to-workspace-up"),
+            ("Mod+Ctrl+Down", "move-column-to-workspace-down"),
+            ("Mod+Shift+Alt+L", "move-column-to-monitor-right"),
+            ("Mod+Alt+R", "switch-preset-window-height"),
+        ] {
+            assert_eq!(binds[key].action, action, "{key}");
+        }
+        for free in [
+            "Mod+Ctrl+H",
+            "Mod+Ctrl+J",
+            "Mod+Ctrl+K",
+            "Mod+Ctrl+Left",
+            "Mod+Ctrl+Right",
+        ] {
+            assert!(!binds.contains_key(free), "{free}");
+        }
+    }
+
+    /// Alt is the modifier for everything about one monitor or another.
+    #[test]
+    fn monitor_binds_use_alt_and_never_ctrl() {
+        let mut found = 0;
+        for (key, bind) in Niri::default().binds {
+            // All of them at once is no choice between monitors.
+            if !bind.action.contains("monitor") || bind.action == "power-off-monitors" {
+                continue;
+            }
+            let held: Vec<_> = key.split('+').collect();
+            assert!(held.contains(&"Alt"), "{key}: {}", bind.action);
+            assert!(!held.contains(&"Ctrl"), "{key}: {}", bind.action);
+            found += 1;
+        }
+        // Six to focus and eight to move a column.
+        assert_eq!(found, 14);
     }
 
     /// Keys without Mod belong to the programs (Ctrl+Shift+R reloads a page).

@@ -4,8 +4,9 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// libadwaita's accents, with its values.
-pub const NAMED: [(&str, [u8; 3]); 9] = [
+/// halfling's own amber, the default, then libadwaita's accents with its values.
+pub const NAMED: [(&str, [u8; 3]); 10] = [
+    ("amber", AMBER),
     ("blue", [0x35, 0x84, 0xe4]),
     ("teal", [0x21, 0x90, 0xa4]),
     ("green", [0x3a, 0x94, 0x4a]),
@@ -16,6 +17,26 @@ pub const NAMED: [(&str, [u8; 3]); 9] = [
     ("purple", [0x91, 0x41, 0xac]),
     ("slate", [0x6f, 0x83, 0x96]),
 ];
+
+const AMBER: [u8; 3] = [0xf5, 0xa5, 0x24];
+/// Amber as the logo has it on light backgrounds.
+const AMBER_ON_LIGHT: [u8; 3] = [0xb8, 0x6e, 0x00];
+/// libadwaita's light window background, the less forgiving of it and the
+/// view's white.
+const LIGHT_WINDOW: [u8; 3] = [0xfa, 0xfa, 0xfb];
+/// For text on a background.
+const TEXT: f64 = 4.5;
+/// For marks that are not text, such as a cursor.
+const MARK: f64 = 3.0;
+
+/// `rgb`, darkened only as far as it takes to stand on a light window.
+fn darkened(rgb: [u8; 3], wanted: f64) -> [u8; 3] {
+    (0..=100)
+        .rev()
+        .map(|percent| rgb.map(|c| (u32::from(c) * percent / 100) as u8))
+        .find(|&color| contrast(color, LIGHT_WINDOW) >= wanted)
+        .unwrap_or([0; 3])
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accent {
@@ -89,8 +110,7 @@ impl Accent {
     }
 
     pub fn hex(self) -> String {
-        let [r, g, b] = self.rgb();
-        format!("#{r:02x}{g:02x}{b:02x}")
+        hex(self.rgb())
     }
 
     /// Black or white, whichever can be read on it.
@@ -102,16 +122,15 @@ impl Accent {
         }
     }
 
-    /// The named accent closest to this one, for programs that only know
+    /// The accent of GNOME's closest to this one, for programs that only know
     /// those.
     pub fn nearest(self) -> &'static str {
-        let Self::Custom([r, g, b]) = self else {
-            return NAMED[match self {
-                Self::Named(at) => at.min(NAMED.len() - 1),
-                Self::Custom(_) => 0,
-            }]
-            .0;
-        };
+        if let Self::Named(at) = self
+            && self.rgb() != AMBER
+        {
+            return NAMED[at.min(NAMED.len() - 1)].0;
+        }
+        let [r, g, b] = self.rgb();
         // A gray is slate, whatever its number is near.
         if r.max(g).max(b) - r.min(g).min(b) < 40 {
             return "slate";
@@ -123,21 +142,69 @@ impl Accent {
         };
         NAMED
             .iter()
-            .filter(|(name, _)| *name != "slate")
+            .filter(|(name, _)| !matches!(*name, "slate" | "amber"))
             .min_by_key(|(_, rgb)| distance(*rgb))
             .map_or("blue", |(name, _)| name)
     }
 
+    /// A color so light that what is drawn on it is dark.
+    pub fn is_light(self) -> bool {
+        self.foreground() == "#000000"
+    }
+
+    /// A light color in place of itself where it is drawn on the window: as it
+    /// is in the dark style, darker in the light one.
+    fn on_window(self, dark: bool, wanted: f64) -> [u8; 3] {
+        let rgb = self.rgb();
+        if dark || !self.is_light() {
+            return rgb;
+        }
+        let from = if rgb == AMBER { AMBER_ON_LIGHT } else { rgb };
+        darkened(from, wanted)
+    }
+
+    /// For accent-colored text and icons on a light accent's window, which
+    /// libadwaita would otherwise derive: `None` leaves a darker color to it.
+    pub fn text_color(self, dark: bool) -> Option<[u8; 3]> {
+        self.is_light().then(|| self.on_window(dark, TEXT))
+    }
+
+    /// For a thin mark on the window, such as an underline cursor.
+    pub fn mark_color(self, dark: bool) -> [u8; 3] {
+        self.on_window(dark, MARK)
+    }
+
     /// Tells GTK and libadwaita, in both of the ways styles name the accent.
-    pub fn css(self) -> String {
+    /// To be loaded again when the style turns dark or light. It says all of
+    /// it for every accent: one sheet is laid over another on the login screen.
+    pub fn css(self, dark: bool) -> String {
         let (color, over) = (self.hex(), self.foreground());
+        // Text in a light accent is our shade; in another, libadwaita's own
+        // derivation of one.
+        let (variable, named, knob) = match self.text_color(dark) {
+            Some(text) => (hex(text), hex(text), over),
+            None => {
+                let lightness = if dark { "max(l, 0.85)" } else { "min(l, 0.5)" };
+                (
+                    "oklab(from var(--accent-bg-color) var(--standalone-color-oklab))".into(),
+                    format!("oklab(from @accent_bg_color {lightness} a b)"),
+                    "#ffffff",
+                )
+            }
+        };
         format!(
-            ":root {{ --accent-bg-color: {color}; --accent-fg-color: {over}; }}\n\
+            ":root {{ --accent-bg-color: {color}; --accent-fg-color: {over}; \
+             --accent-color: {variable}; }}\n\
              @define-color accent_bg_color {color};\n\
              @define-color accent_fg_color {over};\n\
-             @define-color accent_color {color};\n"
+             @define-color accent_color {named};\n\
+             switch:checked > slider {{ background-color: {knob}; }}\n"
         )
     }
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 impl Serialize for Accent {
@@ -160,7 +227,11 @@ mod tests {
     fn names_and_colors() {
         for (name, _) in NAMED {
             let accent = Accent::parse(name).unwrap();
-            assert_eq!((accent.text().as_str(), accent.nearest()), (name, name));
+            assert_eq!(accent.text(), name);
+            // Amber is halfling's alone; see below.
+            if name != "amber" {
+                assert_eq!(accent.nearest(), name);
+            }
         }
         assert_eq!(Accent::parse("#FF8000").unwrap().text(), "#ff8000");
         for bad in ["", "Blue", "#fff", "#gggggg", "ff8000", "#+12345", "red;}"] {
@@ -169,6 +240,63 @@ mod tests {
         assert_eq!(Accent::Custom([250, 100, 10]).nearest(), "orange");
         assert_eq!(Accent::Custom([250, 250, 250]).nearest(), "slate");
         assert_eq!(Accent::Custom([10, 200, 40]).nearest(), "green");
+    }
+
+    #[test]
+    fn amber_is_the_default_and_the_first() {
+        let amber = Accent::default();
+        assert_eq!(amber.text(), "amber");
+        assert_eq!(amber.hex(), "#f5a524");
+        assert_eq!(amber.foreground(), "#000000");
+        // GNOME has no amber.
+        assert_eq!(amber.nearest(), "yellow");
+        assert_eq!(Accent::Custom(AMBER).nearest(), "yellow");
+    }
+
+    #[test]
+    fn amber_can_be_read_in_both_styles() {
+        let (amber, white) = (Accent::default(), [255; 3]);
+        // On a background filled with it, in either style.
+        assert!(contrast(AMBER, [0; 3]) >= 10.0);
+        // The logo's light shade alone is short of 4.5 on both backgrounds.
+        assert!((3.8..3.9).contains(&contrast(AMBER_ON_LIGHT, LIGHT_WINDOW)));
+        assert!((3.9..4.1).contains(&contrast(AMBER_ON_LIGHT, white)));
+        let light = amber.text_color(false).unwrap();
+        assert_eq!(hex(light), "#a76400");
+        assert!(contrast(light, LIGHT_WINDOW) >= 4.5 && contrast(light, white) >= 4.5);
+        assert_eq!(amber.text_color(true), Some(AMBER));
+        // libadwaita's dark window and view.
+        assert!(contrast(AMBER, [0x22, 0x22, 0x26]) >= 7.5);
+        assert!(contrast(AMBER, [0x1d, 0x1d, 0x20]) >= 8.0);
+        assert_eq!(amber.mark_color(false), AMBER_ON_LIGHT);
+        assert_eq!(amber.mark_color(true), AMBER);
+    }
+
+    #[test]
+    fn a_light_color_of_ones_own_is_darkened_for_text() {
+        for rgb in [[255; 3], [254, 254, 200], [255, 255, 0], [0, 255, 255]] {
+            let accent = Accent::Custom(rgb);
+            let light = accent.text_color(false).unwrap();
+            assert!(contrast(light, LIGHT_WINDOW) >= 4.5, "{rgb:?}");
+            assert!(contrast(light, [255; 3]) >= 4.5, "{rgb:?}");
+            assert_eq!(accent.text_color(true), Some(rgb));
+            assert!(contrast(rgb, [0; 3]) >= 4.5);
+            assert!(accent.css(false).contains("--accent-color"));
+        }
+        // A darker one is libadwaita's to derive.
+        let blue = Accent::parse("blue").unwrap();
+        assert_eq!(blue.text_color(false), None);
+        assert_eq!(blue.mark_color(false), blue.rgb());
+        assert!(
+            blue.css(false)
+                .contains("oklab(from @accent_bg_color min(l, 0.5) a b)")
+        );
+        assert!(blue.css(true).contains("max(l, 0.85)"));
+        // Laid over amber's sheet, nothing of amber's is left.
+        for said in ["--accent-color:", "define-color accent_color", "> slider"] {
+            assert!(blue.css(false).contains(said), "{said}");
+            assert!(Accent::default().css(false).contains(said), "{said}");
+        }
     }
 
     #[test]

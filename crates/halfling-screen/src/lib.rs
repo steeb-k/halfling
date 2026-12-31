@@ -4,6 +4,7 @@
 //! The reading and placing of pictures is here too, as the shell and the
 //! settings application draw the same wallpaper.
 
+pub mod accent;
 pub mod backdrop;
 mod confirm;
 mod entry;

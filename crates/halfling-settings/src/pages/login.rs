@@ -13,6 +13,7 @@ use halfling_config::{Config, Paths};
 
 use super::View;
 use crate::store::Store;
+use crate::swatches;
 
 /// The keys of the login screen's own.
 pub const KEYS: [&[&str]; 2] = [
@@ -175,6 +176,7 @@ struct Rows {
     clock: adw::ComboRow,
     scheme: adw::ComboRow,
     accent: adw::ActionRow,
+    swatch: swatches::Shown,
     font: adw::ActionRow,
     layout: adw::ActionRow,
     /// Set while the rows are filled, so that filling writes nothing.
@@ -200,7 +202,7 @@ impl Rows {
         let scheme = format!("{:?}", config.appearance.color_scheme).to_lowercase();
         let at = SCHEMES.iter().position(|(value, _)| *value == scheme);
         self.scheme.set_selected(at.unwrap_or(0) as u32);
-        self.accent.set_subtitle(&config.appearance.accent.text());
+        self.swatch.show(config.appearance.accent);
         self.font.set_subtitle(&config.appearance.font);
         let layout = &config.niri.input.keyboard.layout;
         self.layout.set_subtitle(layout);
@@ -302,6 +304,7 @@ pub fn build(store: &Rc<Store>) -> View {
             &SCHEMES.map(|(_, name)| name),
         ),
         accent: value("Accent color, unless the chosen user has one"),
+        swatch: swatches::Shown::new(),
         font: value("Font"),
         layout: value("Keyboard layout"),
         filling: Cell::new(true),
@@ -316,6 +319,7 @@ pub fn build(store: &Rc<Store>) -> View {
     let looks = adw::PreferencesGroup::new();
     looks.set_title("Its look and keys");
     looks.add(&rows.scheme);
+    rows.accent.add_suffix(&rows.swatch.widget);
     looks.add(&rows.accent);
     looks.add(&rows.font);
     looks.add(&rows.layout);

@@ -526,13 +526,13 @@ mod tests {
     fn keys_are_matched_however_they_are_spelled() {
         let loaded = layers(&[
             "[niri.binds.\"mod+t\"]\ndisabled = true",
-            "[niri.binds.\"Shift+Mod+Control+Down\"]\naction = \"quit\"",
+            "[niri.binds.\"Shift+Mod+Alt+Down\"]\naction = \"quit\"",
         ]);
         let binds = &loaded.config.niri.binds;
         assert!(!binds.contains_key("Mod+T"));
         assert!(binds["mod+t"].disabled && binds["mod+t"].action == "spawn");
-        assert!(!binds.contains_key("Mod+Shift+Ctrl+Down"));
-        assert_eq!(binds["Shift+Mod+Control+Down"].action, "quit");
+        assert!(!binds.contains_key("Mod+Shift+Alt+Down"));
+        assert_eq!(binds["Shift+Mod+Alt+Down"].action, "quit");
         assert_eq!(binds.len(), Config::default().niri.binds.len());
     }
 

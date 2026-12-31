@@ -13,6 +13,7 @@ use halfling_auth::secret::Secret;
 use halfling_greeter::accounts::{Account, uid_of, usable_name};
 use halfling_greeter::machine::View;
 use halfling_greeter::sessions::Session;
+use halfling_screen::accent::AccentStyle;
 use halfling_screen::backdrop::{self, Backdrop};
 use halfling_screen::power::{Confirmable, PowerMenu};
 use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, take_secret};
@@ -97,7 +98,7 @@ pub struct Ui {
     /// `None` when wallpapers are not wanted here.
     backdrop: Option<Backdrop>,
     /// Over the system's accent, the chosen user's.
-    accent: gtk::CssProvider,
+    accent: AccentStyle,
     clock: Clock,
     pages: gtk::Stack,
     avatar: adw::Avatar,
@@ -314,7 +315,7 @@ impl Ui {
             );
         }
         let ui = Rc::new(Self {
-            accent,
+            accent: AccentStyle::new(accent),
             send: Box::new(send),
             accounts,
             time_format,
@@ -601,8 +602,7 @@ impl Ui {
                 backdrop::read_accent(&path, Some(uid_of(name)?))
             })
             .flatten();
-        self.accent
-            .load_from_string(&accent.map(|a| a.css()).unwrap_or_default());
+        self.accent.set(accent);
     }
 
     pub fn set_user(&self, account: &Account) {

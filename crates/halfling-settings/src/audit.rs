@@ -145,6 +145,8 @@ fn sample() -> Config {
             font: d.terminal.font,
             font_size: 11,
             opacity: 100,
+            blur: true,
+            blur_strength: 5,
             padding: 8,
             cursor_shape: CursorShape::Block,
             cursor_blink: true,
@@ -261,6 +263,7 @@ fn sample() -> Config {
             outputs: BTreeMap::from([("eDP-1".to_owned(), Output::default())]),
             binds: d.niri.binds,
             window_rules: d.niri.window_rules,
+            terminal_blur: None,
         },
     }
 }

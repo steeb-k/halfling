@@ -26,8 +26,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["appearance", "accent"],
         title: "Accent color",
-        subtitle: "A name such as blue or orange, or #rrggbb",
-        kind: Kind::Color {
+        subtitle: "",
+        kind: Kind::Accent {
             get: |config| config.appearance.accent.text(),
         },
     },
@@ -55,8 +55,8 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let group = Group::new(store, "", written);
     group.add_all(SETTINGS);
     group.widget.set_description(Some(
-        "Other programs are told the accent color by name: one of your own reaches them as \
-         the nearest of GNOME's.",
+        "Other programs are told the accent color by name: amber and colors of your own \
+         reach them as the nearest of GNOME's.",
     ));
     let page = adw::PreferencesPage::new();
     page.add(&group.widget);

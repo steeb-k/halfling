@@ -10,11 +10,12 @@ use std::rc::Rc;
 use adw::prelude::*;
 use halfling_config::edit::{Edit, Scalar};
 use halfling_config::niri::Toggle;
-use halfling_config::{Config, Origin};
+use halfling_config::{Accent, Config, Origin};
 use halfling_niri::UserKdl;
 
 use crate::settle::Settle;
 use crate::store::Store;
+use crate::swatches::Swatches;
 
 /// The values a choice row offers.
 #[derive(Clone, Copy)]
@@ -74,6 +75,10 @@ pub enum Kind {
     Color {
         get: fn(&Config) -> String,
     },
+    /// The accent: swatches, and one's own from a chooser.
+    Accent {
+        get: fn(&Config) -> String,
+    },
 }
 
 /// One key of the config and how to show it.
@@ -90,9 +95,10 @@ impl Setting {
     pub fn value(&self, config: &Config) -> Option<Scalar> {
         Some(match self.kind {
             Kind::Switch { get } => Scalar::Bool(get(config)),
-            Kind::Choice { get, .. } | Kind::Text { get } | Kind::Color { get } => {
-                Scalar::Text(get(config))
-            }
+            Kind::Choice { get, .. }
+            | Kind::Text { get }
+            | Kind::Color { get }
+            | Kind::Accent { get } => Scalar::Text(get(config)),
             Kind::Words { get } => {
                 Scalar::List(get(config).into_iter().map(Scalar::Text).collect())
             }
@@ -165,6 +171,10 @@ pub fn kdl_paths(key: &[&str]) -> Vec<Vec<String>> {
         }
         ["niri", "misc", "hot_corners"] => one(&["gestures", "hot_corners"]),
         ["niri", "window", "prefer_no_csd"] => one(&["prefer_no_csd"]),
+        // Written into niri's one blur strength.
+        ["terminal", "blur_strength"] => ["passes", "offset"]
+            .map(|name| vec!["blur".to_owned(), name.to_owned()])
+            .to_vec(),
         _ => Vec::new(),
     }
 }
@@ -184,8 +194,9 @@ pub fn named(widget: &impl IsA<gtk::Accessible>, name: &str) {
     widget.update_property(&[gtk::accessible::Property::Label(name)]);
 }
 
-/// The accent colors of GNOME, and black and white.
+/// The accent colors, and black and white.
 pub const SWATCHES: &[(&str, &str)] = &[
+    ("#f5a524", "Amber"),
     ("#3584e4", "Blue"),
     ("#2190a4", "Teal"),
     ("#3a944a", "Green"),
@@ -258,6 +269,56 @@ enum Widget {
         reset: gtk::Button,
     },
     Text(adw::EntryRow),
+    Accent(AccentRow),
+}
+
+/// A row with its title above the swatches, which take the width.
+struct AccentRow {
+    row: adw::PreferencesRow,
+    suffixes: gtk::Box,
+    subtitle: gtk::Label,
+    swatches: Swatches,
+}
+
+impl AccentRow {
+    fn new(title: &str) -> Self {
+        let heading = gtk::Label::new(Some(title));
+        heading.set_xalign(0.0);
+        heading.set_hexpand(true);
+        heading.set_wrap(true);
+        let suffixes = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        suffixes.append(&heading);
+        let subtitle = gtk::Label::new(None);
+        subtitle.set_xalign(0.0);
+        subtitle.set_wrap(true);
+        subtitle.add_css_class("caption");
+        subtitle.add_css_class("dim-label");
+        let swatches = Swatches::new(title);
+        // Room for the rings around a swatch.
+        swatches.widget.set_margin_top(6);
+        swatches.widget.set_margin_bottom(6);
+        swatches.widget.set_margin_start(6);
+        swatches.widget.set_margin_end(6);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        column.set_margin_top(12);
+        column.set_margin_bottom(6);
+        column.set_margin_start(12);
+        column.set_margin_end(12);
+        column.append(&suffixes);
+        column.append(&subtitle);
+        column.append(&swatches.widget);
+        let row = adw::PreferencesRow::new();
+        row.set_activatable(false);
+        // The swatches take the keyboard, not the row around them.
+        row.set_focusable(false);
+        row.set_child(Some(&column));
+        Self {
+            row,
+            suffixes,
+            subtitle,
+            swatches,
+        }
+    }
 }
 
 impl Widget {
@@ -267,6 +328,7 @@ impl Widget {
             Self::Choice { row, .. } => row.upcast_ref(),
             Self::Number(row) | Self::Optional { row, .. } => row.upcast_ref(),
             Self::Text(row) => row.upcast_ref(),
+            Self::Accent(accent) => &accent.row,
         }
     }
 
@@ -276,6 +338,7 @@ impl Widget {
             Self::Choice { row, .. } => row.add_suffix(suffix),
             Self::Number(row) | Self::Optional { row, .. } => row.add_suffix(suffix),
             Self::Text(row) => row.add_suffix(suffix),
+            Self::Accent(accent) => accent.suffixes.append(suffix),
         }
     }
 
@@ -284,12 +347,16 @@ impl Widget {
         if let Self::Text(row) = self {
             return row.set_tooltip_text(Some(subtitle));
         }
+        if let Self::Accent(accent) = self {
+            accent.subtitle.set_visible(!subtitle.is_empty());
+            return accent.subtitle.set_text(subtitle);
+        }
         let subtitle = gtk::glib::markup_escape_text(subtitle);
         match self {
             Self::Switch(row) => row.set_subtitle(&subtitle),
             Self::Choice { row, .. } => row.set_subtitle(&subtitle),
             Self::Number(row) | Self::Optional { row, .. } => row.set_subtitle(&subtitle),
-            Self::Text(_) => {}
+            Self::Text(_) | Self::Accent(_) => {}
         }
     }
 
@@ -333,6 +400,11 @@ impl Widget {
                 row.set_text(text);
                 row.set_show_apply_button(true);
             }
+            (Self::Accent(accent), Some(Scalar::Text(text))) => {
+                if let Ok(value) = Accent::parse(text) {
+                    accent.swatches.show(value);
+                }
+            }
             _ => {}
         }
     }
@@ -346,6 +418,8 @@ struct Bound {
     /// What the row was last given: outer `None` before the first time.
     shown: RefCell<Option<Option<Scalar>>>,
     settle: Settle,
+    /// Why this cannot be had here, said in place of the subtitle.
+    unavailable: RefCell<Option<&'static str>>,
 }
 
 /// A group of bound rows.
@@ -435,6 +509,7 @@ impl Group {
                 row.set_show_apply_button(true);
                 Widget::Text(row)
             }
+            Kind::Accent { .. } => Widget::Accent(AccentRow::new(setting.title)),
         };
         widget.row().set_title(setting.title);
         widget.set_subtitle(setting.subtitle);
@@ -467,11 +542,26 @@ impl Group {
             user,
             shown: RefCell::default(),
             settle: Settle::default(),
+            unavailable: RefCell::default(),
         });
         self.connect(&bound);
         self.rows.borrow_mut().push(bound);
         self.refresh();
         row
+    }
+
+    /// Shows `key`'s row as not to be had here, and says why.
+    pub fn unavailable(&self, key: &[&str], why: &'static str) {
+        let bound = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|bound| bound.setting.key == key)
+            .cloned();
+        if let Some(bound) = bound {
+            bound.unavailable.replace(Some(why));
+            self.refresh();
+        }
     }
 
     /// Writes a value chosen elsewhere than in its row.
@@ -510,6 +600,9 @@ impl Group {
         };
         let color = matches!(bound.setting.kind, Kind::Color { .. });
         match &bound.widget {
+            Widget::Accent(accent) => accent.swatches.connect_chosen(move |text| {
+                changed(Some(Scalar::Text(text.to_owned())));
+            }),
             Widget::Switch(row) => {
                 row.connect_active_notify(move |row| changed(Some(Scalar::Bool(row.is_active()))));
             }
@@ -647,11 +740,17 @@ impl Group {
                 }
                 (None, _) => setting.subtitle.to_owned(),
             };
-            bound.widget.set_subtitle(&subtitle);
+            let unavailable = *bound.unavailable.borrow();
+            bound
+                .widget
+                .set_subtitle(unavailable.unwrap_or(subtitle.as_str()));
             if let Widget::Optional { reset, .. } = &bound.widget {
                 reset.set_visible(value.is_some() && theirs.is_none());
             }
-            bound.widget.row().set_sensitive(theirs.is_none());
+            bound
+                .widget
+                .row()
+                .set_sensitive(theirs.is_none() && unavailable.is_none());
             bound.user.set_visible(theirs.is_some());
             let from_system = self.store.origin(setting.key) == Origin::System;
             bound.system.set_visible(from_system && theirs.is_none());
@@ -875,6 +974,9 @@ mod tests {
                     .collect(),
                 Kind::Choice { .. } => vec![Scalar::Text("Some Family".into())],
                 Kind::Color { .. } => vec![Scalar::Text("#102030".into())],
+                Kind::Accent { .. } => {
+                    vec![Scalar::Text("teal".into()), Scalar::Text("#102030".into())]
+                }
                 Kind::Words { .. } => vec![Scalar::List(vec![
                     Scalar::Text("tmux".into()),
                     Scalar::Text("a b".into()),

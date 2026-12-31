@@ -151,12 +151,31 @@ pub const LOOK: &[Setting] = &[
     Setting {
         key: &["terminal", "opacity"],
         title: "Background opacity",
-        subtitle: "Percent",
+        subtitle: "Percent; text stays solid, and high contrast keeps it at 100",
         kind: Kind::Number {
             min: 30,
             max: 100,
             step: 5,
             get: |config| config.terminal.opacity,
+        },
+    },
+    Setting {
+        key: &["terminal", "blur"],
+        title: "Blur behind",
+        subtitle: "Where the background is less than fully opaque",
+        kind: Kind::Switch {
+            get: |config| config.terminal.blur,
+        },
+    },
+    Setting {
+        key: &["terminal", "blur_strength"],
+        title: "Blur strength",
+        subtitle: "Other than 5 also changes other blur that niri draws",
+        kind: Kind::Number {
+            min: 1,
+            max: 10,
+            step: 1,
+            get: |config| config.terminal.blur_strength,
         },
     },
     Setting {
@@ -281,6 +300,14 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     .map(|(title, settings)| {
         let group = Group::new(store, title, written.clone());
         group.add_all(settings);
+        if title == "Look" && !halfling_niri::blur::offered() {
+            for key in [&["terminal", "blur"], &["terminal", "blur_strength"]] {
+                group.unavailable(
+                    key,
+                    "Unavailable: needs a compositor that blurs, such as niri 26.04 or later",
+                );
+            }
+        }
         if title == "Animation" {
             try_it(&group.widget);
         }

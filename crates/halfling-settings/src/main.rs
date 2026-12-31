@@ -12,6 +12,7 @@ mod search;
 mod settle;
 mod shell;
 mod store;
+mod swatches;
 mod window;
 
 use std::time::Duration;

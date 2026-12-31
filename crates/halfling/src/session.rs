@@ -354,7 +354,7 @@ mod tests {
         let fake = Fake::default();
         follow_accent(&fake, Accent::default());
         follow_accent(&fake, Accent::Custom([250, 100, 10]));
-        assert_eq!(*fake.0.borrow(), ["accent blue", "accent orange"]);
+        assert_eq!(*fake.0.borrow(), ["accent yellow", "accent orange"]);
     }
 
     #[test]

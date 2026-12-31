@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use halfling_config::{Loaded, Paths};
 use halfling_ipc::display::Display;
 
+pub mod blur;
+
 pub use displays::{Verdict, check_change, config_key, differences, named, user_output_names};
 pub use install::{
     Entry, Outcome, Report, Request, VALIDATE_PATIENCE, Validation, entry_owner, generate,

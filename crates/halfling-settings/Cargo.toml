@@ -12,7 +12,7 @@ halfling-lockinfo.workspace = true
 halfling-niri.workspace = true
 halfling-services.workspace = true
 halfling-screen.workspace = true
-adw = { workspace = true, features = ["v1_6"] }
+adw = { workspace = true, features = ["v1_7"] }
 gtk = { workspace = true, features = ["v4_18"] }
 relm4.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }

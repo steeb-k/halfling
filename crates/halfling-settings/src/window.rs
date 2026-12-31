@@ -14,7 +14,8 @@ use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
 use crate::pages::{self, View, section, title};
 use crate::store::Store;
-use crate::{APP_ID, bind, reset, search, settle, shell};
+use crate::{APP_ID, bind, reset, search, settle, shell, swatches};
+use halfling_screen::accent::AccentStyle;
 
 /// How often the files are looked at.
 const FILES: Duration = Duration::from_secs(1);
@@ -68,7 +69,7 @@ pub struct Window {
     shell: Option<Option<String>>,
     page: SettingsPage,
     font: gtk::CssProvider,
-    accent: gtk::CssProvider,
+    accent: AccentStyle,
     /// The window has been up: showing it again must ask niri to focus it.
     shown: Cell<bool>,
     ticks: u32,
@@ -238,7 +239,7 @@ impl SimpleComponent for Window {
         let accent = gtk::CssProvider::new();
         if let Some(display) = gdk::Display::default() {
             let style = gtk::CssProvider::new();
-            style.load_from_string(&format!("{STYLE}{}", bind::swatch_css()));
+            style.load_from_string(&format!("{STYLE}{}{}", bind::swatch_css(), swatches::css()));
             gtk::style_context_add_provider_for_display(
                 &display,
                 &style,
@@ -316,7 +317,7 @@ impl SimpleComponent for Window {
             shell: None,
             page: SettingsPage::default(),
             font,
-            accent,
+            accent: AccentStyle::new(accent),
             shown: Cell::default(),
             ticks: 0,
         };
@@ -501,7 +502,7 @@ impl Window {
                 ColorScheme::Light => adw::ColorScheme::ForceLight,
                 ColorScheme::Dark => adw::ColorScheme::ForceDark,
             });
-            self.accent.load_from_string(&appearance.accent.css());
+            self.accent.set(Some(appearance.accent));
             self.font.load_from_string(&format!(
                 "window.halfling-settings, window.halfling-settings popover \
                  {{ font-family: \"{}\"; }}",

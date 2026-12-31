@@ -66,6 +66,9 @@ impl Config {
             }
         }
         self.power.apply(&mut niri);
+        let terminal = &self.terminal;
+        niri.terminal_blur =
+            (terminal.enabled && terminal.wants_blur(false)).then_some(terminal.blur_strength);
         niri
     }
 }

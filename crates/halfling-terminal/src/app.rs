@@ -9,6 +9,7 @@ use futures_util::StreamExt as _;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use halfling_config::terminal::NAMESPACE;
 use halfling_config::{ColorScheme, Config, Paths, watch};
 use halfling_ipc::Response;
 use halfling_ipc::terminal::TerminalRequest;
@@ -26,7 +27,6 @@ use crate::slider::{Slider, View};
 use crate::tab::Tab;
 use crate::theme;
 
-const NAMESPACE: &str = "halfling-terminal";
 /// How long a new shell is waited for before the slide starts without its
 /// prompt.
 const PROMPT: Duration = Duration::from_millis(250);
@@ -77,6 +77,8 @@ pub struct App {
     strip: gtk::Box,
     shown_strip: RefCell<Strip>,
     css: gtk::CssProvider,
+    /// The compositor blurs behind what asks it to.
+    can_blur: bool,
     tabs: RefCell<Vec<Rc<Tab>>>,
     motion: RefCell<Motion>,
     frames: RefCell<Frames>,
@@ -140,6 +142,10 @@ impl App {
         body.append(&strip);
         body.append(&tab_bar);
         let slider = Slider::new(&body);
+        let can_blur = halfling_niri::blur::offered();
+        if !can_blur {
+            log::info!("the compositor offers no blur; the background is transparent only");
+        }
         window.set_child(Some(&slider));
 
         let css = gtk::CssProvider::new();
@@ -166,6 +172,7 @@ impl App {
             strip,
             shown_strip: RefCell::default(),
             css,
+            can_blur,
             tabs: RefCell::default(),
             motion: RefCell::default(),
             frames: RefCell::default(),
@@ -726,6 +733,13 @@ impl App {
                 app.restyle();
             }
         });
+        // Opaque with high contrast.
+        let weak = self.weak.clone();
+        style.connect_high_contrast_notify(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.restyle();
+            }
+        });
     }
 
     fn reload(&self) {
@@ -768,14 +782,17 @@ impl App {
             }
         }
         let accent = config.appearance.accent;
+        let opacity = config.terminal.effective_opacity(style.is_high_contrast());
+        self.slider
+            .set_blur(self.can_blur && config.terminal.wants_blur(style.is_high_contrast()));
         self.css.load_from_string(&format!(
             "window.{NAMESPACE} {{ font-family: \"{}\"; }}\n{}",
             config.appearance.font,
-            theme::css(&config.terminal, accent, style.is_dark())
+            theme::css(&config.terminal, accent, style.is_dark(), opacity)
         ));
         for tab in self.tabs.borrow().iter() {
             tab.configure(&config.terminal);
-            tab.color(&config.terminal, accent, style.is_dark());
+            tab.color(&config.terminal, accent, style.is_dark(), opacity);
         }
         self.slider.thaw();
     }
@@ -831,10 +848,12 @@ impl App {
         let config = self.config.borrow().clone();
         let tab = Tab::new(&config.terminal);
         tab.terminal.set_font_scale(scale);
+        let style = adw::StyleManager::default();
         tab.color(
             &config.terminal,
             config.appearance.accent,
-            adw::StyleManager::default().is_dark(),
+            style.is_dark(),
+            config.terminal.effective_opacity(style.is_high_contrast()),
         );
         self.connect_terminal(&tab);
         self.tabs.borrow_mut().push(tab.clone());

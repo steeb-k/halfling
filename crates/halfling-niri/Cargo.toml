@@ -13,6 +13,8 @@ log.workspace = true
 niri-ipc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
 # The KDL parser niri uses: to find `output` blocks in user.kdl, and to check
 # what the generator writes.
 knuffel = "3.2"

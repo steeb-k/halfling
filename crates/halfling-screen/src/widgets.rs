@@ -7,6 +7,8 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use halfling_config::{ColorScheme, Config};
 
+use crate::accent::AccentStyle;
+
 const AVATAR: i32 = 96;
 
 /// Follows the configured color scheme and font. `window` is the CSS class of
@@ -24,9 +26,8 @@ pub fn style(config: &Config, window: &str) {
     // The config check keeps quotes and backslashes out of the name.
     let font = &config.appearance.font;
     let css = format!(
-        "window.{window} {{ font-family: \"{font}\"; }}\n{}{}",
+        "window.{window} {{ font-family: \"{font}\"; }}\n{}",
         include_str!("style.css"),
-        config.appearance.accent.css()
     );
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);
@@ -35,6 +36,13 @@ pub fn style(config: &Config, window: &str) {
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    let accent = gtk::CssProvider::new();
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &accent,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    AccentStyle::new(accent).set(Some(config.appearance.accent));
 }
 
 /// The date and the large time.

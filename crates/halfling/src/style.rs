@@ -3,22 +3,24 @@
 use std::path::PathBuf;
 
 use gtk::gdk;
+use halfling_screen::accent::AccentStyle;
 
 const BUILT_IN: &str = include_str!("style.css");
 
 pub struct Styles {
     built_in: gtk::CssProvider,
     user: gtk::CssProvider,
-    accent: gtk::CssProvider,
+    accent: AccentStyle,
     user_path: Option<PathBuf>,
 }
 
 impl Styles {
     pub fn new(user_path: Option<PathBuf>) -> Self {
+        let accent = gtk::CssProvider::new();
         let styles = Self {
             built_in: gtk::CssProvider::new(),
             user: gtk::CssProvider::new(),
-            accent: gtk::CssProvider::new(),
+            accent: AccentStyle::new(accent.clone()),
             user_path,
         };
         styles.user.connect_parsing_error(|_, section, error| {
@@ -32,7 +34,7 @@ impl Styles {
             );
             gtk::style_context_add_provider_for_display(
                 &display,
-                &styles.accent,
+                &accent,
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
             gtk::style_context_add_provider_for_display(
@@ -55,7 +57,7 @@ impl Styles {
     }
 
     pub fn set_accent(&self, accent: halfling_config::Accent) {
-        self.accent.load_from_string(&accent.css());
+        self.accent.set(Some(accent));
     }
 
     pub fn reload_user(&self) {

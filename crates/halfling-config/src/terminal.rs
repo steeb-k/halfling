@@ -3,6 +3,11 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// The dropdown's layer surface, as niri's rules name it.
+pub const NAMESPACE: &str = "halfling-terminal";
+/// The blur strength at which niri's own blur settings are left alone.
+pub const DEFAULT_BLUR_STRENGTH: u32 = 5;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Terminal {
@@ -32,6 +37,12 @@ pub struct Terminal {
     /// Of the background, in percent.
     #[serde(deserialize_with = "opacity")]
     pub opacity: u32,
+    /// Blurs what shows through a background that is not opaque.
+    pub blur: bool,
+    /// From 1 to 10. niri has one strength for all it blurs, so any but
+    /// [`DEFAULT_BLUR_STRENGTH`] applies to other blurred surfaces too.
+    #[serde(deserialize_with = "blur_strength")]
+    pub blur_strength: u32,
     /// Around the text, in pixels.
     #[serde(deserialize_with = "padding")]
     pub padding: u32,
@@ -67,6 +78,8 @@ impl Default for Terminal {
             font: "IBM Plex Mono".into(),
             font_size: 11,
             opacity: 100,
+            blur: true,
+            blur_strength: DEFAULT_BLUR_STRENGTH,
             padding: 8,
             cursor_shape: CursorShape::Block,
             cursor_blink: true,
@@ -77,6 +90,18 @@ impl Default for Terminal {
             bell_notification: false,
             output: "focused".into(),
         }
+    }
+}
+
+impl Terminal {
+    /// Of the background, in percent: opaque where high contrast is asked for.
+    pub fn effective_opacity(&self, high_contrast: bool) -> u32 {
+        if high_contrast { 100 } else { self.opacity }
+    }
+
+    /// Whether there is anything to blur behind, and it is asked for.
+    pub fn wants_blur(&self, high_contrast: bool) -> bool {
+        self.blur && self.effective_opacity(high_contrast) < 100
     }
 }
 
@@ -143,6 +168,10 @@ fn opacity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> 
     within(deserializer, "opacity", 30..=100)
 }
 
+fn blur_strength<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    within(deserializer, "blur strength", 1..=10)
+}
+
 fn padding<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     within(deserializer, "padding", 0..=64)
 }
@@ -200,6 +229,26 @@ mod tests {
     }
 
     #[test]
+    fn opacity_and_blur() {
+        let default = Terminal::default();
+        assert_eq!((default.opacity, default.blur), (100, true));
+        assert!(!default.wants_blur(false), "opaque has nothing behind");
+
+        let loaded = layer("[terminal]\nopacity = 30\nblur_strength = 10\n");
+        let terminal = &loaded.config.terminal;
+        assert!(terminal.wants_blur(false));
+        assert_eq!(terminal.effective_opacity(false), 30);
+        // High contrast is opaque, with nothing to blur.
+        assert_eq!(terminal.effective_opacity(true), 100);
+        assert!(!terminal.wants_blur(true));
+        assert_eq!(&layer(&loaded.config.to_toml()).config.terminal, terminal);
+
+        let loaded = layer("[terminal]\nopacity = 80\nblur = false\n");
+        assert!(!loaded.config.terminal.wants_blur(false));
+        assert_eq!(loaded.config.effective_niri().terminal_blur, None);
+    }
+
+    #[test]
     fn hostile_values_are_refused() {
         for bad in [
             "command = [\"\"]",
@@ -209,6 +258,11 @@ mod tests {
             "height = 101",
             "width = 5",
             "opacity = 0",
+            "opacity = 29",
+            "opacity = 101",
+            "blur = \"yes\"",
+            "blur_strength = 0",
+            "blur_strength = 11",
             "font = \"a, serif\"",
             "font = \"\"",
             "scrollback = -1",
