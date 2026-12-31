@@ -47,8 +47,11 @@ pub mod constants {
     /// Bars keep this far away from the logo.
     pub const LOGO_CLEAR_X: f64 = 50.0;
     pub const LOGO_CLEAR_Y: f64 = 40.0;
-    /// On a small output the logo takes no more of the width than this.
-    pub const LOGO_MOST_WIDTH: f64 = 0.4;
+    /// On a small output the logo takes no more of what a bar leaves of the
+    /// width than this, and its margins and clear zone shrink with it.
+    pub const LOGO_MOST_WIDTH: f64 = 0.3;
+    /// But it is not made narrower than this, where it would no longer read.
+    pub const LOGO_LEAST_WIDTH: f64 = 150.0;
 }
 
 use constants::*;
@@ -109,7 +112,7 @@ impl Spec {
         let beside = (width - COLUMN) / 2.0;
         let share = 1.0 + LOGO_MARGIN_RIGHT / LOGO_WIDTH;
         let widest = (beside / share).max(SMALLEST_LOGO);
-        if widest < LOGO_WIDTH.min(width * LOGO_MOST_WIDTH) {
+        if widest < logo_width(width - f64::from(self.right)) {
             self.logo_limit = widest as u16;
             self.bottom = self.bottom.max(CORNER);
         }
@@ -229,10 +232,18 @@ pub fn accent_tone(accent: [u8; 3], tone: f64) -> [u8; 3] {
     accent.map(|c| (f64::from(c) + (over - f64::from(c)) * tone.abs()).round() as u8)
 }
 
+/// How wide the desktop's logo is where a bar leaves `usable` of the width.
+/// Its margins and clear zone are in proportion to it.
+fn logo_width(usable: f64) -> f64 {
+    let wide = (usable * LOGO_MOST_WIDTH).clamp(LOGO_LEAST_WIDTH, LOGO_WIDTH);
+    // Where even the least would not fit.
+    wide.min(usable / 2.0).max(1.0)
+}
+
 /// Where the logo goes on a screen of this logical size, and how far bars stay
 /// from it.
 fn logo_place(spec: &Spec, width: f64, height: f64) -> (Rect, (f64, f64)) {
-    let mut wide = LOGO_WIDTH.min(width * LOGO_MOST_WIDTH);
+    let mut wide = logo_width(width - f64::from(spec.right));
     if spec.logo_limit > 0 {
         wide = wide.min(f64::from(spec.logo_limit));
     }
@@ -489,8 +500,19 @@ mod tests {
                 let height = f64::from(spec.height) / spec.factor();
                 let logo = layout.logo;
                 let shrunk = logo.width / LOGO_WIDTH;
-                assert!(logo.width <= width * LOGO_MOST_WIDTH + 1e-9, "{spec:?}");
-                assert!(logo.width == LOGO_WIDTH || width < 750.0, "{spec:?}");
+                let usable = width - f64::from(reserved.0);
+                if usable >= LOGO_WIDTH / LOGO_MOST_WIDTH {
+                    assert_eq!(logo.width, LOGO_WIDTH, "{spec:?}");
+                } else {
+                    assert!(logo.width < LOGO_WIDTH, "{spec:?}");
+                    assert!(logo.width >= LOGO_LEAST_WIDTH, "{spec:?}");
+                    let most = (usable * LOGO_MOST_WIDTH).max(LOGO_LEAST_WIDTH);
+                    assert!(logo.width <= most + 1e-9, "{spec:?}");
+                }
+                let clear_x = logo.x - layout.clear.0;
+                let clear_y = logo.y - layout.clear.1;
+                assert!((clear_x - LOGO_CLEAR_X * shrunk).abs() < 1e-9);
+                assert!((clear_y - LOGO_CLEAR_Y * shrunk).abs() < 1e-9);
                 let right = width - f64::from(reserved.0) - (logo.x + logo.width);
                 let below = height - f64::from(reserved.1) - (logo.y + logo.height);
                 assert!((right - LOGO_MARGIN_RIGHT * shrunk).abs() < 1e-9);
@@ -505,6 +527,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_small_screens_logo_stays_in_the_corner() {
+        // The VM's 640x400: everything about the logo at the same factor.
+        let layout = layout(&spec(1280, 800, 2.0));
+        let logo = layout.logo;
+        assert_eq!((logo.width, logo.x), (192.0, 640.0 - 57.6 - 192.0));
+        assert!((400.0 - (logo.y + logo.height) - 51.2).abs() < 1e-9);
+        assert!((logo.x - layout.clear.0 - 32.0).abs() < 1e-9);
+        assert!((logo.y - layout.clear.1 - 25.6).abs() < 1e-9);
+        // The smallest it gets, and on next to no screen at all it still fits.
+        assert_eq!(logo_width(480.0), LOGO_LEAST_WIDTH);
+        assert_eq!(logo_width(200.0), 100.0);
     }
 
     #[test]
