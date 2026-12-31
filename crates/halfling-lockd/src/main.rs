@@ -24,7 +24,7 @@ use halfling_lockinfo::marker::{Files, niri_instance};
 use halfling_lockinfo::supervise::Status;
 use halfling_lockinfo::{locker, logind};
 
-use crate::machine::{Action, Event, Machine, Seen};
+use crate::machine::{Action, Event, Machine, Seen, Why};
 
 /// How long sleep is held back at most, with logind's usual patience of 5 s.
 const DEFAULT_LIMIT: Duration = Duration::from_millis(4500);
@@ -38,6 +38,10 @@ const INHIBIT_AGAIN: Duration = Duration::from_secs(30);
 
 enum Msg {
     Event(Event),
+    /// logind's `Lock` signal, or a request on the socket.
+    Asked,
+    /// The custom lock command of an attempt could not be started or failed.
+    CustomFailed(u64, String),
     /// `PrepareForSleep(true)`, or found preparing at the start.
     Sleeping,
     Tick,
@@ -60,6 +64,18 @@ struct Daemon {
     asked: Cell<Option<Instant>>,
     hint: Cell<bool>,
     timer: RefCell<Option<glib::SourceId>>,
+    /// How the last custom command to fail did.
+    failure: RefCell<String>,
+}
+
+/// The unit a custom lock command of this daemon runs as.
+fn unit(id: u64) -> String {
+    format!("halfling-lockcmd-{}-{id}", std::process::id())
+}
+
+/// Whether `session.lock_command` names another locker than halfling's.
+fn custom(config: &Config) -> bool {
+    !locker::is_builtin(&config.session.lock_command)
 }
 
 /// The two settings that concern the daemon, as they are now. A file that
@@ -87,15 +103,31 @@ impl Daemon {
     fn handle(self: &Rc<Self>, message: Msg) {
         match message {
             Msg::Event(event) => self.step(event),
+            Msg::Asked => {
+                let custom = custom(&config());
+                self.step(Event::Asked { custom });
+            }
+            Msg::CustomFailed(id, how) => {
+                self.failure.replace(how);
+                // Asked now: it may have locked, or been locked already.
+                let sender = self.sender.clone();
+                logind::locked_hint(&self.bus, self.uid, move |hint| {
+                    let _ = sender.unbounded_send(Msg::Event(Event::Failed { id, hint }));
+                });
+            }
             Msg::Sleeping => {
                 // Only an answer from after this counts.
                 self.hint.set(false);
-                let lock = config().idle.lock_before_sleep;
+                let config = config();
+                let lock = config.idle.lock_before_sleep;
                 log::info!("about to sleep; lock_before_sleep = {lock}");
-                self.step(Event::Sleeping { lock });
+                self.step(Event::Sleeping {
+                    lock,
+                    custom: custom(&config),
+                });
             }
             Msg::Tick => {
-                if self.machine.borrow().waiting() {
+                if self.machine.borrow().watching() {
                     let sender = self.sender.clone();
                     logind::locked_hint(&self.bus, self.uid, move |hint| {
                         let _ = sender.unbounded_send(Msg::Hint(hint));
@@ -136,7 +168,7 @@ impl Daemon {
 
     fn step(self: &Rc<Self>, event: Event) {
         let seen = self.seen();
-        let waited = self.machine.borrow().waiting();
+        let watched = self.machine.borrow().watching();
         let actions = self
             .machine
             .borrow_mut()
@@ -151,7 +183,31 @@ impl Daemon {
                     } else {
                         log::info!("starting the lock screen");
                     }
-                    locker::start(&config().session.lock_command);
+                    locker::start(locker::BUILTIN);
+                }
+                Action::StartCustom { id } => {
+                    log::info!("starting the custom lock command");
+                    // Only an answer from after this counts.
+                    self.hint.set(false);
+                    let sender = self.sender.clone();
+                    locker::start_watched(&config().session.lock_command, &unit(id), move |how| {
+                        let _ = sender.unbounded_send(Msg::CustomFailed(id, how));
+                    });
+                }
+                Action::Fallback { id, why } => {
+                    let how = match why {
+                        Why::Failed => self.failure.borrow().clone(),
+                        Why::TooSlow => "did not lock the session in time".into(),
+                    };
+                    log::error!(
+                        "the custom lock command {how}; using halfling's lock screen instead"
+                    );
+                    locker::replace(&unit(id));
+                }
+                Action::Tell => {
+                    if let Err(error) = self.files.note_fallback(&self.niri) {
+                        log::warn!("cannot note that the custom lock command failed: {error}");
+                    }
                 }
                 Action::Release => {
                     log::info!("letting the machine sleep");
@@ -163,7 +219,7 @@ impl Daemon {
                 ),
             }
         }
-        if self.machine.borrow().waiting() != waited {
+        if self.machine.borrow().watching() != watched {
             self.wind();
         }
     }
@@ -193,7 +249,7 @@ impl Daemon {
         if let Some(timer) = self.timer.take() {
             timer.remove();
         }
-        let pace = if self.machine.borrow().waiting() {
+        let pace = if self.machine.borrow().watching() {
             OFTEN
         } else {
             SELDOM
@@ -267,6 +323,7 @@ fn run() -> Result<(), String> {
         asked: Cell::new(None),
         hint: Cell::new(false),
         timer: RefCell::default(),
+        failure: RefCell::default(),
     });
 
     let send = |message: fn() -> Msg| {
@@ -275,7 +332,7 @@ fn run() -> Result<(), String> {
             let _ = sender.unbounded_send(message());
         }
     };
-    let _lock = logind::on_session_signal(&bus, "Lock", uid, send(|| Msg::Event(Event::Asked)));
+    let _lock = logind::on_session_signal(&bus, "Lock", uid, send(|| Msg::Asked));
     let _sleep = logind::on_sleep(&bus, {
         let sleeping = send(|| Msg::Sleeping);
         let resumed = send(|| Msg::Event(Event::Resumed));
@@ -315,7 +372,7 @@ fn run() -> Result<(), String> {
         // sleep must get in between.
         if let Ok((stream, _)) = server.listener.accept() {
             let lock = || {
-                let _ = requests.unbounded_send(Msg::Event(Event::Asked));
+                let _ = requests.unbounded_send(Msg::Asked);
             };
             if let Err(error) = daemon::answer(stream, lock) {
                 log::warn!("a request on the socket: {error}");

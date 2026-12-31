@@ -117,6 +117,8 @@ pub struct QuickSettings {
     message: gtk::Label,
     /// The last one shown of airplane mode.
     airplane_error: RefCell<Option<String>>,
+    /// Whether it was last seen to have left the radios off.
+    airplane_left_off: Cell<bool>,
     volume: SliderRow,
     /// The programs' own volumes, under a button that opens them.
     applications: Applications,
@@ -426,6 +428,7 @@ impl QuickSettings {
             asked_from: glib::WeakRef::new(),
             message,
             airplane_error: RefCell::default(),
+            airplane_left_off: Cell::new(false),
             volume,
             applications,
             scroller,
@@ -490,6 +493,9 @@ impl QuickSettings {
             && before != airplane.error
         {
             self.show_message(error);
+        }
+        if !self.airplane_left_off.replace(airplane.left_off) && airplane.left_off {
+            self.show_message(airplane::LEFT_OFF);
         }
     }
 

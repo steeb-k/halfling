@@ -14,6 +14,17 @@ enum Locker {
     Fails,
 }
 
+/// How a made-up custom lock command does.
+#[derive(Debug, Clone, Copy)]
+enum Command {
+    /// Fails after this long: at once for one that is not there.
+    Fails(Duration),
+    /// Neither ends nor locks.
+    Hangs,
+    /// The session is locked after this long, and logind told.
+    Locks(Duration),
+}
+
 /// logind and the session: the inhibitor, the locker and the clock.
 struct World {
     machine: Machine,
@@ -27,6 +38,13 @@ struct World {
     starts: u32,
     released_after: Option<Duration>,
     gave_up: bool,
+    /// The custom command, where one is configured.
+    command: Option<Command>,
+    /// The one that is running: its attempt, and since when.
+    running: Option<(u64, Instant)>,
+    customs: u32,
+    fallbacks: Vec<(Why, Duration)>,
+    told: u32,
 }
 
 impl World {
@@ -47,7 +65,36 @@ impl World {
             starts: 0,
             released_after: None,
             gave_up: false,
+            command: None,
+            running: None,
+            customs: 0,
+            fallbacks: Vec::new(),
+            told: 0,
         }
+    }
+
+    /// With a custom lock command; `locker` is what halfling's does.
+    fn custom(command: Command, locker: Locker) -> Self {
+        Self {
+            command: Some(command),
+            ..Self::new(locker)
+        }
+    }
+
+    fn start_builtin(&mut self) {
+        assert!(self.running.is_none(), "two lockers at once");
+        self.starts += 1;
+        if let Locker::Up(after) = self.locker {
+            // Alive at once, on screen later.
+            self.seen.locker = Status::Locked;
+            self.coming = Some(self.now + after);
+        }
+    }
+
+    fn ask(&mut self) {
+        self.start = self.now;
+        let custom = self.command.is_some();
+        self.event(Event::Asked { custom });
     }
 
     fn locked(mut self) -> Self {
@@ -59,14 +106,20 @@ impl World {
     fn event(&mut self, event: Event) {
         for action in self.machine.handle(event, self.seen, self.now) {
             match action {
-                Action::Start => {
-                    self.starts += 1;
-                    if let Locker::Up(after) = self.locker {
-                        // Alive at once, on screen later.
-                        self.seen.locker = Status::Locked;
-                        self.coming = Some(self.now + after);
-                    }
+                Action::Start => self.start_builtin(),
+                Action::StartCustom { id } => {
+                    assert!(self.running.is_none(), "two lockers at once");
+                    assert_ne!(self.seen.locker, Status::Locked, "beside halfling's");
+                    self.customs += 1;
+                    self.running = Some((id, self.now));
                 }
+                Action::Fallback { id, why } => {
+                    // Killed, if it has not ended by itself.
+                    assert!(self.running.take().is_none_or(|(running, _)| running == id));
+                    self.fallbacks.push((why, self.now - self.start));
+                    self.start_builtin();
+                }
+                Action::Tell => self.told += 1,
                 Action::Release => {
                     assert!(self.inhibited, "released twice");
                     self.inhibited = false;
@@ -86,13 +139,27 @@ impl World {
                 self.coming = None;
                 self.seen.shown = true;
             }
+            if let Some((id, since)) = self.running {
+                match self.command {
+                    Some(Command::Fails(after)) if self.now >= since + after => {
+                        self.running = None;
+                        let hint = self.seen.hint;
+                        self.event(Event::Failed { id, hint });
+                    }
+                    Some(Command::Locks(after)) if self.now >= since + after => {
+                        self.seen.hint = true;
+                    }
+                    _ => {}
+                }
+            }
             self.event(Event::Tick);
         }
     }
 
     fn sleep(&mut self) {
         self.start = self.now;
-        self.event(Event::Sleeping { lock: true });
+        let custom = self.command.is_some();
+        self.event(Event::Sleeping { lock: true, custom });
     }
 }
 
@@ -165,7 +232,10 @@ fn a_slow_locker_is_not_waited_for_past_the_limit() {
 #[test]
 fn without_lock_before_sleep_nothing_is_started_or_held() {
     let mut world = World::new(Locker::Up(ms(100)));
-    world.event(Event::Sleeping { lock: false });
+    world.event(Event::Sleeping {
+        lock: false,
+        custom: false,
+    });
     assert_eq!(world.released_after, Some(ms(0)));
     world.pass(ms(5000));
     world.event(Event::Resumed);
@@ -179,7 +249,10 @@ fn a_second_word_of_sleep_changes_nothing() {
     world.sleep();
     world.pass(ms(3000));
     let starts = world.starts;
-    world.event(Event::Sleeping { lock: true });
+    world.event(Event::Sleeping {
+        lock: true,
+        custom: false,
+    });
     assert_eq!(world.starts, starts);
     world.pass(ms(1600));
     assert_eq!(world.released_after, Some(LIMIT), "not started over");
@@ -264,16 +337,16 @@ fn a_dead_locker_is_replaced_and_backed_off() {
 #[test]
 fn asking_locks_once() {
     let mut world = World::new(Locker::Up(ms(500)));
-    world.event(Event::Asked);
-    world.event(Event::Asked);
+    world.event(Event::Asked { custom: false });
+    world.event(Event::Asked { custom: false });
     assert_eq!(world.starts, 1);
     world.pass(ms(1000));
-    world.event(Event::Asked);
+    world.event(Event::Asked { custom: false });
     assert_eq!(world.starts, 1);
     assert!(world.inhibited, "locking does not let go of sleep");
     // Also for a session that lost its locker, at once.
     world.seen.locker = Status::Abandoned;
-    world.event(Event::Asked);
+    world.event(Event::Asked { custom: false });
     assert_eq!(world.starts, 2);
 }
 
@@ -288,21 +361,30 @@ fn the_shell_passing_on_what_the_daemon_heard_starts_one_locker() {
     };
     let start = vec![Action::Start];
     // logind's `Lock`, then the shell; the locker is not to be seen yet.
-    assert_eq!(machine.handle(Event::Asked, unlocked, now), start);
+    assert_eq!(
+        machine.handle(Event::Asked { custom: false }, unlocked, now),
+        start
+    );
     assert!(
         machine
-            .handle(Event::Asked, unlocked, now + ms(50))
+            .handle(Event::Asked { custom: false }, unlocked, now + ms(50))
             .is_empty()
     );
     // Asked again by a person.
-    assert_eq!(machine.handle(Event::Asked, unlocked, now + ms(900)), start);
+    assert_eq!(
+        machine.handle(Event::Asked { custom: false }, unlocked, now + ms(900)),
+        start
+    );
     // And while sleep waits for a lock.
     let later = now + ms(5000);
-    let sleeping = Event::Sleeping { lock: true };
+    let sleeping = Event::Sleeping {
+        lock: true,
+        custom: false,
+    };
     assert_eq!(machine.handle(sleeping, unlocked, later), start);
     assert!(
         machine
-            .handle(Event::Asked, unlocked, later + ms(5))
+            .handle(Event::Asked { custom: false }, unlocked, later + ms(5))
             .is_empty()
     );
 }
@@ -314,4 +396,174 @@ fn a_shell_that_is_gone_makes_no_difference() {
     world.sleep();
     world.pass(ms(1300));
     assert_eq!(world.released_after, Some(ms(1200)));
+}
+
+const UP: Locker = Locker::Up(Duration::from_millis(300));
+
+#[test]
+fn a_custom_command_that_is_missing_or_exits_at_once_is_replaced_at_once() {
+    // The daemon hears of both as a failure within a moment.
+    let mut world = World::custom(Command::Fails(ms(0)), UP);
+    world.sleep();
+    world.pass(ms(1000));
+    assert_eq!(world.fallbacks, [(Why::Failed, LOOK)]);
+    assert_eq!((world.customs, world.starts), (1, 1));
+    assert_eq!(world.released_after, Some(ms(400)));
+    assert_eq!(world.told, 1);
+    assert!(!world.gave_up);
+
+    // Asked by a person or by idling.
+    let mut world = World::custom(Command::Fails(ms(0)), UP);
+    world.ask();
+    world.pass(ms(5000));
+    assert_eq!(world.fallbacks, [(Why::Failed, LOOK)]);
+    assert!(world.seen.shown);
+    assert_eq!((world.starts, world.told), (1, 1));
+    assert!(world.inhibited);
+    assert!(!world.machine.watching());
+}
+
+#[test]
+fn a_custom_command_that_hangs_leaves_halfling_s_its_time_before_sleep() {
+    // Halfling's at its slowest seen.
+    let mut world = World::custom(Command::Hangs, Locker::Up(ms(2400)));
+    world.sleep();
+    world.pass(ms(1900));
+    assert!(world.fallbacks.is_empty());
+    world.pass(ms(3000));
+    assert_eq!(world.fallbacks, [(Why::TooSlow, ms(2000))]);
+    assert_eq!(world.released_after, Some(ms(4400)));
+    assert_eq!((world.customs, world.starts, world.told), (1, 1, 1));
+    assert!(!world.gave_up);
+}
+
+#[test]
+fn a_custom_command_asked_without_a_sleep_has_the_whole_limit() {
+    let mut world = World::custom(Command::Hangs, UP);
+    world.ask();
+    world.pass(ms(4400));
+    assert!(world.fallbacks.is_empty());
+    assert!(world.machine.watching());
+    world.pass(ms(1000));
+    assert_eq!(world.fallbacks, [(Why::TooSlow, LIMIT)]);
+    assert_eq!(world.told, 1);
+}
+
+#[test]
+fn a_slow_custom_command_that_makes_it_is_left_alone() {
+    let mut world = World::custom(Command::Locks(ms(1800)), UP);
+    world.sleep();
+    world.pass(ms(6000));
+    assert_eq!(world.released_after, Some(ms(1800)));
+    assert!(world.fallbacks.is_empty());
+    assert_eq!((world.customs, world.starts, world.told), (1, 0, 0));
+
+    let mut world = World::custom(Command::Locks(ms(4000)), UP);
+    world.ask();
+    world.pass(ms(6000));
+    assert!(world.fallbacks.is_empty());
+    assert_eq!(world.starts, 0);
+}
+
+#[test]
+fn a_custom_command_that_is_too_slow_is_killed_before_halfling_s_starts() {
+    // `World` sees to it that the two never run together, and the late lock
+    // never comes: the command is gone.
+    let mut world = World::custom(Command::Locks(ms(3000)), UP);
+    world.sleep();
+    world.pass(ms(6000));
+    assert_eq!(world.fallbacks, [(Why::TooSlow, ms(2000))]);
+    assert!(!world.seen.hint);
+    assert_eq!(world.released_after, Some(ms(2300)));
+}
+
+#[test]
+fn a_custom_command_that_locks_is_let_go_at_once() {
+    let mut world = World::custom(Command::Locks(ms(200)), UP);
+    world.sleep();
+    world.pass(ms(5000));
+    assert_eq!(world.released_after, Some(ms(200)));
+    assert_eq!((world.customs, world.starts), (1, 0));
+    assert!(world.fallbacks.is_empty() && !world.gave_up);
+    // Not tried again on the way back.
+    world.event(Event::Resumed);
+    assert_eq!((world.customs, world.starts), (1, 0));
+}
+
+#[test]
+fn a_custom_command_refused_by_a_session_locked_already_is_no_failure() {
+    let mut world = World::custom(Command::Fails(ms(0)), UP);
+    world.seen.hint = true;
+    world.ask();
+    world.pass(ms(6000));
+    assert!(world.fallbacks.is_empty());
+    assert_eq!(world.starts, 0);
+}
+
+#[test]
+fn halfling_s_failing_too_does_not_block_sleep() {
+    let mut world = World::custom(Command::Fails(ms(0)), Locker::Fails);
+    world.sleep();
+    world.pass(ms(4400));
+    assert!(world.inhibited);
+    world.pass(ms(200));
+    assert_eq!(world.released_after, Some(LIMIT));
+    assert!(world.gave_up);
+    assert_eq!((world.customs, world.starts), (1, TRIES));
+    // Halfling's, not the broken one, on the way back.
+    world.event(Event::Resumed);
+    assert_eq!((world.customs, world.starts), (1, TRIES + 1));
+    world.pass(TELL_WITHIN);
+    assert_eq!(world.told, 0, "nothing was used");
+    assert!(!world.machine.watching());
+}
+
+#[test]
+fn a_sleep_just_after_asking_shortens_the_wait_and_starts_nothing_twice() {
+    let mut world = World::custom(Command::Hangs, UP);
+    world.ask();
+    world.pass(ms(500));
+    world.sleep();
+    assert_eq!(world.customs, 1);
+    world.pass(ms(5000));
+    assert_eq!(world.fallbacks, [(Why::TooSlow, ms(2000))]);
+    assert_eq!(world.released_after, Some(ms(2300)));
+}
+
+#[test]
+fn a_sleep_during_a_fallback_does_not_run_the_custom_command_again() {
+    let mut world = World::custom(Command::Fails(ms(0)), Locker::Up(ms(1500)));
+    // Halfling's is on its way, not yet to be seen.
+    world.ask();
+    world.pass(LOOK);
+    world.seen.locker = Status::Unlocked;
+    world.sleep();
+    assert_eq!((world.customs, world.starts), (1, 2));
+}
+
+#[test]
+fn a_dead_fallback_locker_is_replaced_by_halfling_s() {
+    let mut world = World::custom(Command::Fails(ms(0)), UP);
+    world.ask();
+    world.pass(ms(1000));
+    world.seen.locker = Status::Abandoned;
+    world.seen.shown = false;
+    world.pass(ms(200));
+    assert_eq!((world.customs, world.starts), (1, 2));
+}
+
+#[test]
+fn an_old_attempt_s_end_means_nothing() {
+    let mut world = World::custom(Command::Locks(ms(100)), UP);
+    world.ask();
+    world.pass(ms(500));
+    world.event(Event::Failed { id: 1, hint: false });
+    assert!(world.fallbacks.is_empty());
+}
+
+#[test]
+fn a_custom_command_has_less_than_the_limit_before_a_sleep() {
+    assert_eq!(share(LIMIT), ms(2000));
+    assert_eq!(share(Duration::from_secs(10)), ms(7500));
+    assert_eq!(share(ms(1000)), ms(250));
 }

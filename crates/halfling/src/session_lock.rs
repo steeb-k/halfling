@@ -190,6 +190,16 @@ impl SessionLock {
         (start, changed)
     }
 
+    /// After unlocking: whether the daemon left word that halfling's lock
+    /// screen stood in for a custom one. True once.
+    pub fn take_fallback(&self) -> bool {
+        !self.locked
+            && self
+                .files
+                .as_ref()
+                .is_some_and(|files| files.take_fallback(&self.niri))
+    }
+
     /// Tells the lock screen that the displays are on again.
     pub fn tell_locker_woke(&self) {
         self.signal_locker(libc::SIGUSR2);

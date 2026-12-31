@@ -47,14 +47,17 @@ pub enum Slot {
     Prompt,
     /// Something went wrong with the power button or the lid.
     Power,
+    /// Halfling's lock screen stood in for a custom one.
+    Lock,
 }
 
-const SLOTS: [Slot; 5] = [
+const SLOTS: [Slot; 6] = [
     Slot::Screenshot,
     Slot::Recording,
     Slot::Wallpaper,
     Slot::Prompt,
     Slot::Power,
+    Slot::Lock,
 ];
 
 #[derive(Default)]
@@ -65,7 +68,7 @@ struct Held {
 
 #[derive(Default)]
 pub(super) struct Own {
-    held: [Held; 5],
+    held: [Held; 6],
     /// The screenshot files halfling has asked niri for.
     niris: RefCell<Vec<PathBuf>>,
 }

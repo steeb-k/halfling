@@ -148,6 +148,24 @@ impl Files {
         fs::rename(temporary, self.marker_file())
     }
 
+    fn fallback_file(&self) -> PathBuf {
+        self.dir.join("lock.fallback")
+    }
+
+    /// Notes that halfling's lock screen stood in for a custom lock command,
+    /// for the shell to say after unlocking.
+    pub fn note_fallback(&self, niri: &str) -> io::Result<()> {
+        fs::write(self.fallback_file(), niri)
+    }
+
+    /// Whether there is such a note from this run of niri. It is gone after.
+    pub fn take_fallback(&self, niri: &str) -> bool {
+        let Ok(noted) = fs::read_to_string(self.fallback_file()) else {
+            return false;
+        };
+        fs::remove_file(self.fallback_file()).is_ok() && noted == niri
+    }
+
     pub fn remove(&self) {
         if let Err(error) = fs::remove_file(self.marker_file())
             && error.kind() != io::ErrorKind::NotFound
@@ -201,6 +219,14 @@ mod tests {
         assert!(files.acquire().unwrap().is_none());
         drop(held);
         assert!(!files.alive());
+
+        assert!(!files.take_fallback("a"));
+        files.note_fallback("a").unwrap();
+        assert!(files.take_fallback("a"));
+        assert!(!files.take_fallback("a"), "said once");
+        files.note_fallback("old").unwrap();
+        assert!(!files.take_fallback("a"));
+        assert!(!files.take_fallback("old"), "gone");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -37,6 +37,7 @@ use halfling_ipc::{
 };
 use halfling_niri::{Niri, Outcome, OutputState, Seen, Snapshot, Verdict};
 use halfling_services::apps::{App, Environment, Usage};
+use halfling_services::notifications::{Post, Slot};
 use halfling_services::{Error, Services, Subscription, audio, notifications, step};
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
@@ -748,7 +749,8 @@ impl Shell {
         let (start, changed) = self.session_lock.check();
         if start {
             log::warn!("the session is locked and the lock screen is gone; starting it again");
-            halfling_lockinfo::locker::start(&self.config.session.lock_command);
+            // What is gone was halfling's, whatever the lock command is.
+            halfling_lockinfo::locker::start(halfling_lockinfo::locker::BUILTIN);
         }
         if changed {
             if self.session_lock.locked {
@@ -767,6 +769,19 @@ impl Shell {
             self.notifications_changed();
             // No fading behind the lock screen.
             self.sync_wallpaper();
+        }
+        if self.session_lock.take_fallback() {
+            self.services.notifications.post(
+                Slot::Lock,
+                Post {
+                    app_name: "halfling",
+                    icon: "dialog-warning-symbolic",
+                    summary: "The custom lock command failed; halfling's lock screen was used"
+                        .into(),
+                    ..Post::default()
+                },
+                |_| {},
+            );
         }
         self.check_wallpaper();
     }

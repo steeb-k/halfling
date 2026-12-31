@@ -274,6 +274,7 @@ impl Page {
         self.airplane.set_active(state.on);
         let subtitle = match &state.error {
             Some(error) => format!("Not everything was switched: {error}"),
+            None if state.left_off => airplane::LEFT_OFF.into(),
             None if state.blocked => "A hardware switch or key holds the radios off".into(),
             None => "Turns off Wi-Fi, Bluetooth and mobile broadband".into(),
         };

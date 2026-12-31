@@ -1,9 +1,10 @@
 //! Airplane mode: Wi-Fi, mobile broadband and Bluetooth off at once, and
 //! afterwards exactly what was on before. The radios are switched where
 //! NetworkManager and BlueZ offer it. What was on is kept in a file, so that
-//! it outlives this program.
+//! it outlives this program. Without a usable note, leaving the mode switches
+//! nothing on.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gio::prelude::*;
 use glib::variant::ToVariant;
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +32,8 @@ const MODEM: u32 = 8;
 const SETTLING: Duration = Duration::from_secs(4);
 /// How long after an adapter came BlueZ may be the one that switches it on.
 const NEW: Duration = Duration::from_secs(6);
+/// What is said when the mode ends and there is nothing to go by.
+pub const LEFT_OFF: &str = "Radios were left off; turn on the ones you want";
 
 /// One radio.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -152,9 +156,9 @@ fn enter(radios: &Radios) -> (Saved, Vec<Change>) {
     (saved, changes)
 }
 
-/// What is to be done to leave it. Without a note of what was on, or with one
-/// that names nothing still there, everything is switched on.
-fn leave(radios: &Radios, saved: Option<&Saved>) -> Vec<Change> {
+/// What is to be done to leave it. `None` without a note of what was on, or
+/// with one that names nothing still there: nothing is switched on then.
+fn leave(radios: &Radios, saved: Option<&Saved>) -> Option<Vec<Change>> {
     let there = |saved: &&Saved| {
         saved.wifi && radios.wifi.is_some()
             || saved.wwan && radios.wwan.is_some()
@@ -163,22 +167,22 @@ fn leave(radios: &Radios, saved: Option<&Saved>) -> Vec<Change> {
                 .iter()
                 .any(|address| radios.bluetooth.contains_key(address))
     };
-    let saved = saved.filter(there);
+    let saved = saved.filter(there)?;
     let mut changes = Vec::new();
     // A blocked radio is still told: it comes on when the block is lifted.
     // BlueZ refuses that, so it is left out.
-    if radios.wifi.is_some() && saved.is_none_or(|s| s.wifi) {
+    if radios.wifi.is_some() && saved.wifi {
         changes.push(Change::Wifi(true));
     }
-    if radios.wwan.is_some() && saved.is_none_or(|s| s.wwan) {
+    if radios.wwan.is_some() && saved.wwan {
         changes.push(Change::Wwan(true));
     }
     for (address, adapter) in &radios.bluetooth {
-        if !adapter.radio.blocked && saved.is_none_or(|s| s.bluetooth.contains(address)) {
+        if !adapter.radio.blocked && saved.bluetooth.contains(address) {
             changes.push(Change::Bluetooth(adapter.path.clone(), true));
         }
     }
-    changes
+    Some(changes)
 }
 
 /// Whether somebody else ended airplane mode: all was off, and one of those
@@ -238,6 +242,12 @@ fn remove_file(file: &Path) {
     }
 }
 
+/// Kept beside the note: the mode was ended with every radio left off, which
+/// the radios alone would show as the mode still on.
+fn left_file(file: &Path) -> PathBuf {
+    file.with_extension("left-off")
+}
+
 /// The deciding part, apart from where the radios are read from.
 struct Switch {
     file: Option<PathBuf>,
@@ -254,16 +264,47 @@ struct Switch {
     /// Switches off again what BlueZ switched on: for one process alone.
     keeps: bool,
     error: RefCell<Option<String>>,
+    /// Stands in for the file where there is nowhere to keep one.
+    left: Cell<bool>,
     changed: Box<dyn Fn()>,
 }
 
 impl Switch {
+    fn left(&self) -> bool {
+        match &self.file {
+            Some(file) => left_file(file).exists(),
+            None => self.left.get(),
+        }
+    }
+
+    fn set_left(&self, left: bool) {
+        self.left.set(left);
+        let Some(file) = self.file.as_deref().map(left_file) else {
+            return;
+        };
+        if !left {
+            remove_file(&file);
+            return;
+        }
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, ""));
+        if let Err(error) = written {
+            log::warn!("cannot note that the radios were left off: {error}");
+        }
+    }
+
     fn observe(self: &Rc<Self>, radios: Radios, now: Instant) {
         let settling = self
             .pressed
             .borrow()
             .is_some_and(|(_, at)| now.duration_since(at) < SETTLING);
         let before = self.seen.replace(radios.clone());
+        // A radio is on again: that the others were left off is over with.
+        if radios.all().next().is_some() && !radios.airplane() && self.left() {
+            self.set_left(false);
+        }
         let mut came = self.came.borrow_mut();
         came.retain(|address, _| radios.bluetooth.contains_key(address));
         for address in radios.bluetooth.keys() {
@@ -302,13 +343,14 @@ impl Switch {
             }
             _ => {
                 *pressed = None;
-                seen.airplane()
+                seen.airplane() && !self.left()
             }
         };
         State {
             available: seen.all().next().is_some(),
             on,
-            blocked: seen.blocked(),
+            blocked: on && seen.blocked(),
+            left_off: seen.airplane() && self.left(),
             error: self.error.borrow().clone(),
         }
     }
@@ -321,6 +363,7 @@ impl Switch {
             radios.expect(changes);
         }
         self.error.replace(None);
+        self.set_left(false);
         let changes = if on {
             let (saved, changes) = enter(&radios);
             // Kept before anything is switched: after, it cannot be told.
@@ -336,7 +379,11 @@ impl Switch {
             if let Some(file) = &self.file {
                 remove_file(file);
             }
-            leave(&radios, saved.as_ref())
+            leave(&radios, saved.as_ref()).unwrap_or_else(|| {
+                // Nothing to say if something else has ended it already.
+                self.set_left(radios.airplane());
+                Vec::new()
+            })
         };
         self.pressed.replace(Some((on, now)));
         self.asked.replace(Some((changes.clone(), now)));
@@ -427,6 +474,9 @@ pub struct State {
     pub on: bool,
     /// On, and a hardware switch or the firmware holds it so.
     pub blocked: bool,
+    /// The mode was ended without knowing what had been on, and every radio
+    /// is still off: [`LEFT_OFF`] is to be said.
+    pub left_off: bool,
     /// Why the last press did not do all it should.
     pub error: Option<String>,
 }
@@ -436,6 +486,8 @@ struct Inner {
     switch: Rc<Switch>,
     network: OnceCell<Mirror>,
     bluetooth: OnceCell<Mirror>,
+    /// The shell and the settings application tell each other through it.
+    _left: Option<gio::FileMonitor>,
 }
 
 #[derive(Clone)]
@@ -457,13 +509,25 @@ impl Airplane {
             came: RefCell::default(),
             keeps,
             error: RefCell::default(),
+            left: Cell::new(false),
             changed: Box::new(notify),
         });
+        let left = switch.file.as_deref().map(left_file).and_then(|file| {
+            gio::File::for_path(file)
+                .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+                .map_err(|error| log::warn!("cannot watch the airplane mode files: {error}"))
+                .ok()
+        });
+        if let Some(monitor) = &left {
+            let changed = store.notifier();
+            monitor.connect_changed(move |_, _, _, _| changed());
+        }
         let inner = Rc::new(Inner {
             store: store.clone(),
             switch,
             network: OnceCell::new(),
             bluetooth: OnceCell::new(),
+            _left: left,
         });
         let weak = Rc::downgrade(&inner);
         store.set_reader(move || weak.upgrade().map(|inner| read(&inner)).unwrap_or_default());
@@ -578,6 +642,7 @@ mod tests {
             came: RefCell::default(),
             keeps: true,
             error: RefCell::default(),
+            left: Cell::new(false),
             changed: Box::new(|| {}),
         })
     }
@@ -753,9 +818,74 @@ mod tests {
         s.switch
             .observe(radios_of(Some(false), None, &[("C", false)]), now);
         s.switch.set(false, now);
-        // Nothing noted is left: everything comes on.
+        // Nothing noted is left: nothing comes on.
+        assert!(sent(&s.network).is_empty());
+        assert_eq!(sent(&s.bluetooth), ["Powered=false"]);
+        let state = s.switch.state(now + SETTLING);
+        assert!(!state.on && state.left_off);
+    }
+
+    /// Airplane mode ended with `note` in the file, or without a file.
+    fn ended_with(name: &str, note: Option<&str>) -> (Setup, Instant) {
+        let s = setup(name);
+        let now = Instant::now();
+        let off = radios_of(Some(false), Some(false), &[("A", false)]);
+        s.switch.observe(off, now);
+        if let Some(note) = note {
+            std::fs::create_dir_all(&s.dir).unwrap();
+            std::fs::write(s.dir.join("airplane.json"), note).unwrap();
+        }
+        assert!(s.switch.state(now).on);
+        s.switch.set(false, now);
+        assert!(!s.switch.state(now).on);
+        assert!(!s.dir.join("airplane.json").exists());
+        (s, now + SETTLING)
+    }
+
+    #[test]
+    fn without_a_usable_note_every_radio_is_left_off() {
+        for (name, note) in [
+            ("missing", None),
+            ("empty", Some("")),
+            ("bare", Some("{}")),
+            ("garbage", Some("\u{1}not json")),
+            ("cut", Some("{\"wifi\":tr")),
+        ] {
+            let (s, later) = ended_with(name, note);
+            assert!(sent(&s.network).is_empty(), "{name}");
+            assert!(sent(&s.bluetooth).is_empty(), "{name}");
+            // Ended, though nothing transmits, and for another run too.
+            let state = s.switch.state(later);
+            assert!(!state.on && state.left_off, "{name}");
+            let off = radios_of(Some(false), Some(false), &[("A", false)]);
+            let other = switch_in(&s.dir, &s.network, &s.bluetooth);
+            other.observe(off.clone(), later);
+            assert!(!other.state(later).on && other.state(later).left_off);
+
+            // One is turned on by hand: nothing more to say.
+            let one = radios_of(Some(true), Some(false), &[("A", false)]);
+            s.switch.observe(one, later);
+            assert!(!s.switch.state(later).left_off, "{name}");
+            // And with that off again, this is airplane mode as ever.
+            s.switch.observe(off, later);
+            assert!(s.switch.state(later).on, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_valid_note_is_followed_and_nothing_is_said() {
+        let (s, later) = ended_with("valid", Some("{\"wifi\":true,\"bluetooth\":[\"A\"]}"));
         assert_eq!(sent(&s.network), ["WirelessEnabled=true"]);
-        assert_eq!(sent(&s.bluetooth), ["Powered=false", "Powered=true"]);
+        assert_eq!(sent(&s.bluetooth), ["Powered=true"]);
+        assert!(!s.switch.state(later).left_off);
+    }
+
+    #[test]
+    fn pressing_it_on_again_takes_back_that_the_radios_were_left_off() {
+        let (s, later) = ended_with("again", None);
+        s.switch.set(true, later);
+        let state = s.switch.state(later);
+        assert!(state.on && !state.left_off);
     }
 
     #[test]
@@ -771,6 +901,8 @@ mod tests {
         let state = s.switch.state(now);
         assert!(state.on && state.blocked && state.available);
         s.switch.observe(radios_of(Some(false), None, &[]), now);
+        std::fs::create_dir_all(&s.dir).unwrap();
+        std::fs::write(s.dir.join("airplane.json"), "{\"wifi\":true}").unwrap();
         s.switch.set(false, now);
         s.network.answer("Set", refused("x.NotAllowed"));
         let state = s.switch.state(now);
