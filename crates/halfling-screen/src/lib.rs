@@ -21,6 +21,6 @@ pub use confirm::Confirmation;
 pub use entry::{password_entry, seal, take_secret};
 pub use indicator::{IndicatorRow, speaks_up};
 pub use widgets::{
-    Clock, avatar, caps_lock_warning, picture, shake, status_label, style, user_pictures,
-    watch_keyboard,
+    Clock, avatar, caps_lock_warning, picture, shake, show_status, status_label, style,
+    user_pictures, watch_keyboard,
 };

@@ -50,10 +50,14 @@ pub fn directory() -> Option<PathBuf> {
 /// of.
 const SCREEN: f64 = 1280.0;
 
+/// The logo is lifted by this much of it: a wide tile cuts off the lower edge,
+/// and the check mark sits in the corner.
+const LIFTED: u32 = 190;
+
 /// The generated wallpaper's tile: drawn anew each time, never kept on disk.
 pub fn generated_spec(seed: u32, accent: Accent) -> generated::Spec {
     let scale = f64::from(PIXELS.0) / SCREEN;
-    generated::Spec::new(PIXELS, scale, seed, accent)
+    generated::Spec::new(PIXELS, scale, seed, accent).reserving((0, LIFTED))
 }
 
 /// Blocks: the small picture of `path`, from the cache or made now. The flag

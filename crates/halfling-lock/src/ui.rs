@@ -803,7 +803,7 @@ impl Ui {
             (None, true) => "Checking…",
             (None, false) => "",
         };
-        screen.status.set_text(status);
+        halfling_screen::show_status(&screen.status, status);
         if view.password.message.is_some() {
             screen.status.add_css_class("error");
         } else {

@@ -50,3 +50,13 @@ window.halfling-generated {
 window.halfling-generated label {
     text-shadow: 0 0 4px rgb(0 0 0 / 90%);
 }
+
+/* As libadwaita has them over a plain window, but closed: no bar behind what is
+   being typed or chosen. */
+window.halfling-generated entry {
+    background-color: #232427;
+}
+
+window.halfling-generated list {
+    background-color: #1c1d20;
+}

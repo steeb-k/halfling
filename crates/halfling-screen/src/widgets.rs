@@ -116,6 +116,28 @@ pub fn status_label() -> gtk::Label {
         .build()
 }
 
+/// Says `text` in a [`status_label`]. A low screen scrolls, and the line may be
+/// below its edge: something new there is brought into view.
+pub fn show_status(label: &gtk::Label, text: &str) {
+    if label.text() == text {
+        return;
+    }
+    label.set_text(text);
+    if text.is_empty() {
+        return;
+    }
+    let label = label.downgrade();
+    // Once the new text has its place.
+    glib::idle_add_local_once(move || {
+        if let Some(label) = label.upgrade()
+            && let Some(page) = label.ancestor(gtk::Viewport::static_type())
+            && let Ok(page) = page.downcast::<gtk::Viewport>()
+        {
+            page.scroll_to(&label, None);
+        }
+    });
+}
+
 pub fn caps_lock_warning() -> gtk::Label {
     let caps = gtk::Label::new(Some("Caps Lock is on"));
     caps.add_css_class("warning");

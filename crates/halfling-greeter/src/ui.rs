@@ -906,7 +906,7 @@ impl Ui {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        self.status.set_text(&status);
+        halfling_screen::show_status(&self.status, &status);
         if error.is_some() && !busy {
             self.status.add_css_class("error");
         } else {
