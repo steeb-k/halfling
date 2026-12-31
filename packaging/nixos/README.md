@@ -55,6 +55,7 @@ either case.
 ## If something goes wrong
 
 - **The lock screen does not unlock:** press Ctrl+Alt+F3, log in, and run
+  `loginctl unlock-sessions`. If that does nothing, try
   `sudo pkill -USR1 '^\.?halfling-lock(-.*)?$'`.
 - **Anything worse:** choose the previous generation in the boot menu.
 - **What happened:** `journalctl --user -b -u halfling -u halfling-lockd`
