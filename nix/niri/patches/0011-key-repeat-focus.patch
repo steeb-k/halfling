@@ -9,6 +9,10 @@ A popup grab moves the focus only when the next key or repeat reaches it, so the
 before it would do that. The repeat now starts after the key is delivered, as delivering it can move
 the focus.
 
+Clients with an older `wl_seat` repeat keys themselves, and the X server starts with the keys that
+`enter` lists. So `enter` now lists only held keys that don't repeat (modifiers), and the release of
+the others is not sent to the new surface. Not while an input method has grabbed the keyboard.
+
 Used by: the lock screen and the panels, which close on a key. No feature name: nothing asks.
 
 diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
@@ -28,7 +32,7 @@ index e09900db..bdcd35a8 100644
          let client = focused.and_then(|s| dh.get_client(s.id()).ok());
          set_data_device_focus(dh, seat, client.clone());
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index b370ff6c..94160a19 100644
+index b370ff6c..201652b1 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
 @@ -552,42 +552,6 @@ impl State {
@@ -74,7 +78,20 @@ index b370ff6c..94160a19 100644
                  let key_code = keysym.raw_code();
                  let modifiers = modifiers_from_state(*mods);
  
-@@ -818,6 +782,51 @@ impl State {
+@@ -805,6 +769,12 @@ impl State {
+         };
+ 
+         if result.should_forward() {
++            // A focus change while handling this very press has hidden it from the new surface, which
++            // gets it now. Its repeats and release must follow.
++            if pressed {
++                self.niri.suppressed_keys.remove(&event.key_code());
++            }
++
+             // Forward the key to client.
+             keyboard.input_forward(
+                 self,
+@@ -818,6 +788,51 @@ impl State {
              keyboard.advertise_modifier_state(self);
          }
  
@@ -127,10 +144,19 @@ index b370ff6c..94160a19 100644
          if let Some(bind) = result.into_bind() {
              if pressed && bind.repeat {
 diff --git a/src/niri.rs b/src/niri.rs
-index 2432337d..e4430fe8 100644
+index 2432337d..0e56191b 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -1357,13 +1357,30 @@ impl State {
+@@ -23,7 +23,7 @@ use niri_config::{
+ };
+ use niri_ipc::ScreenshotResult;
+ use smithay::backend::allocator::Fourcc;
+-use smithay::backend::input::{InputTime, Keycode};
++use smithay::backend::input::{InputTime, KeyState, Keycode};
+ use smithay::backend::renderer::damage::OutputDamageTracker;
+ use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
+ use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+@@ -1357,10 +1357,61 @@ impl State {
      }
  
      pub fn refresh_popup_grab(&mut self) {
@@ -149,9 +175,9 @@ index 2432337d..e4430fe8 100644
 +                self.niri.key_repeat.stop();
              }
 +            self.niri.popup_grab = None;
-         }
-     }
- 
++        }
++    }
++
 +    /// Whether the popup keyboard grab will move the keyboard focus on the next key or repeat.
 +    pub fn popup_grab_will_move_focus(&self) -> bool {
 +        let keyboard = self.niri.seat.get_keyboard().unwrap();
@@ -161,9 +187,53 @@ index 2432337d..e4430fe8 100644
 +        })
 +    }
 +
-     pub fn update_keyboard_focus(&mut self) {
-         // Clean up on-demand layer surface focus if necessary.
-         if let Some(surface) = &self.niri.layer_shell_on_demand_focus {
++    /// Leaves keys held down now out of what the next surface to get the focus is told.
++    ///
++    /// Clients that repeat keys themselves can start with the keys listed in `enter`; the X server
++    /// does. Like a key press handled by niri, such a key is suppressed until it is released.
++    /// Keys that don't repeat, modifiers above all, are still passed on.
++    fn hide_held_keys_from_next_focus(&mut self) {
++        let keyboard = self.niri.seat.get_keyboard().unwrap();
++        let mut held = keyboard.pressed_keys();
++        held.retain(|key| keyboard.key_repeats(*key) && !self.niri.suppressed_keys.contains(key));
++        if held.is_empty() {
++            return;
++        }
++
++        // Without a focus, the releases below reach no client. The old one gets a `leave`.
++        keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
++
++        // An input method's grab gets the keys instead of the focus, and has to see the releases.
++        if keyboard.is_grabbed() {
++            return;
++        }
++
++        for key in held {
++            self.niri.suppressed_keys.insert(key);
++            keyboard.input_forward(
++                self,
++                key,
++                KeyState::Released,
++                SERIAL_COUNTER.next_serial(),
++                InputTime::now(),
++                false,
++            );
+         }
+     }
+ 
+@@ -1610,7 +1661,11 @@ impl State {
+             }
+ 
+             self.niri.keyboard_focus.clone_from(&focus);
+-            keyboard.set_focus(self, focus.into_surface(), SERIAL_COUNTER.next_serial());
++            let surface = focus.into_surface();
++            if surface.is_some() {
++                self.hide_held_keys_from_next_focus();
++            }
++            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+ 
+             // FIXME: can be more granular.
+             self.niri.queue_redraw_all();
 diff --git a/src/tests/client.rs b/src/tests/client.rs
 index 2e2ef114..17103d39 100644
 --- a/src/tests/client.rs
@@ -332,16 +402,17 @@ index 2e2ef114..17103d39 100644
 +wayland_client::delegate_noop!(State: XdgPositioner);
 diff --git a/src/tests/key_repeat.rs b/src/tests/key_repeat.rs
 new file mode 100644
-index 00000000..255f671a
+index 00000000..b09ff76f
 --- /dev/null
 +++ b/src/tests/key_repeat.rs
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,417 @@
 +//! Compositor-side key repeat ends when the keyboard focus moves.
 +
 +use std::thread::sleep;
 +use std::time::Duration;
 +
-+use niri_config::Config;
++use insta::assert_snapshot;
++use niri_config::{Action, Config};
 +use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
 +use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 +use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
@@ -357,12 +428,14 @@ index 00000000..255f671a
 +// XKB key codes.
 +const ENTER: u32 = 36;
 +const A: u32 = 38;
++const SHIFT: u32 = 50;
 +const LEFT: u32 = 113;
 +const SUPER: u32 = 133;
 +
 +const CONFIG: &str = r#"
 +input { keyboard { repeat-delay 100; repeat-rate 50; }; }
 +binds { Mod+Left { focus-column-left; }; }
++layer-rule { focus-on-type-in-overview true; }
 +"#;
 +
 +fn set_up() -> (Fixture, ClientId) {
@@ -460,8 +533,13 @@ index 00000000..255f671a
 +    code: u32,
 +) {
 +    assert_focus(f, surface);
-+    assert_no_repeats(f, id, surface);
++    wait(f, id);
 +    release(f, id, code);
++    // Not in `enter` either: older clients would repeat it themselves. So no release comes.
++    let events = f.client(id).state.format_recent_keyboard_events(surface);
++    let (_, since) = events.rsplit_once("enter: ").unwrap();
++    assert!(since.starts_with("[]"), "{events}");
++    assert!(!since.contains("key "), "{events}");
 +    press(f, id, code);
 +    assert_repeats(f, id, surface);
 +    release(f, id, code);
@@ -691,6 +769,59 @@ index 00000000..255f671a
 +    for surface in &surfaces {
 +        assert_eq!(repeats(&mut f, id, surface), 0);
 +    }
++}
++
++#[test]
++fn modifiers_are_passed_on_and_held_keys_are_not() {
++    let (mut f, id) = set_up();
++    let first = window(&mut f, id);
++    press(&mut f, id, SHIFT);
++    press(&mut f, id, A);
++    f.client(id).state.format_recent_keyboard_events(&first);
++
++    // The old surface gets no release, only that it lost the keyboard.
++    let second = window(&mut f, id);
++    assert_snapshot!(f.client(id).state.format_recent_keyboard_events(&first), @"leave");
++    release(&mut f, id, A);
++    press(&mut f, id, A);
++    release(&mut f, id, A);
++    release(&mut f, id, SHIFT);
++    assert_snapshot!(f.client(id).state.format_recent_keyboard_events(&second), @"
++    enter: [42]
++    modifiers: depressed=1, latched=0, locked=0, group=0
++    key pressed: 30
++    key released: 30
++    key released: 42
++    modifiers: depressed=0, latched=0, locked=0, group=0
++    ");
++}
++
++#[test]
++fn typing_in_the_overview_repeats_into_the_surface_it_focuses() {
++    let (mut f, id) = set_up();
++    f.niri_state()
++        .do_action(Action::OpenOverview, false, InputTime::now());
++    let panel = layer(&mut f, id, KeyboardInteractivity::None);
++    let layer = f.client(id).layer(&panel);
++    layer.set_configure_props(LayerConfigureProps {
++        kb_interactivity: Some(KeyboardInteractivity::OnDemand),
++        ..Default::default()
++    });
++    layer.commit();
++    f.double_roundtrip(id);
++    f.client(id).state.format_recent_keyboard_events(&panel);
++
++    press(&mut f, id, A);
++    assert_snapshot!(f.client(id).state.format_recent_keyboard_events(&panel), @"
++    enter: []
++    modifiers: depressed=0, latched=0, locked=0, group=0
++    key pressed: 30
++    ");
++    assert_repeats(&mut f, id, &panel);
++    repeats(&mut f, id, &panel);
++    release(&mut f, id, A);
++    let events = f.client(id).state.format_recent_keyboard_events(&panel);
++    assert!(events.ends_with("key released: 30"), "{events}");
 +}
 diff --git a/src/tests/mod.rs b/src/tests/mod.rs
 index dfd811b2..a52db0c8 100644
