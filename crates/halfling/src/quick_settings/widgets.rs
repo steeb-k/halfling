@@ -157,10 +157,6 @@ impl Tile {
             Property::Label(pill.title),
             Property::Description(&pill.subtitle),
         ]);
-        // Only an icon says what the switch is, where that is all of it.
-        if self.plate == self.main {
-            self.main.set_tooltip_text(Some(pill.title));
-        }
     }
 
     /// Whether its list is open.
