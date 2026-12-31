@@ -77,13 +77,25 @@ impl Shell {
             .flatten();
         // The surface stays on the output it was mapped on, and niri only looks
         // on the focused one.
-        if !wanted || output != self.standby_output {
+        let changed = !wanted || output != self.standby_output;
+        if changed && (!self.launcher.warming() || self.session_lock.locked) {
             self.launcher.stand_down();
         }
         if wanted {
             self.launcher.stand_by();
         }
         self.standby_output = output;
+        if !self.launcher_warmed
+            && !wanted
+            && self.config.launcher.overview_search
+            && self.apps.is_some()
+            && self.snapshot.focused().is_some()
+            && !self.session_lock.locked
+            && self.open_panel().is_none()
+        {
+            self.launcher_warmed = true;
+            self.launcher.warm_up();
+        }
     }
 
     pub(super) fn launcher_request(&mut self, action: LauncherAction) -> Response {

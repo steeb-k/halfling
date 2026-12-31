@@ -92,6 +92,8 @@ struct View {
     /// The wait for a frame after which the standing-by surface takes the
     /// keyboard when niri offers it.
     arming: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
+    /// Standing by for one frame only; see [`Launcher::warm_up`].
+    warming: Cell<bool>,
 }
 
 pub struct Launcher(Rc<View>);
@@ -368,6 +370,7 @@ impl Launcher {
             had_focus: Cell::new(false),
             mode: Cell::default(),
             arming: RefCell::default(),
+            warming: Cell::default(),
         });
         view.list.set_factory(Some(&factory(Rc::downgrade(&view))));
 
@@ -515,6 +518,10 @@ impl Launcher {
     /// while it is open.
     pub fn stand_by(&self) {
         let view = &self.0;
+        if view.warming.replace(false) {
+            // It is there already, and stays.
+            view.arm();
+        }
         if view.mode.get() != Mode::Closed {
             return;
         }
@@ -536,16 +543,27 @@ impl Launcher {
         view.arm();
     }
 
+    /// Puts a closed launcher on screen, unseen, for one frame. The first time
+    /// takes much longer than any later one, and what is typed in the overview
+    /// meanwhile is lost.
+    pub fn warm_up(&self) {
+        if self.0.mode.get() == Mode::Closed {
+            self.stand_by();
+            self.0.warming.set(true);
+        }
+    }
+
+    pub fn warming(&self) -> bool {
+        self.0.warming.get()
+    }
+
     /// Stops waiting. Leaves an open launcher alone.
     pub fn stand_down(&self) {
         let view = &self.0;
         if view.mode.get() != Mode::Standby {
             return;
         }
-        view.disarm();
-        view.mode.set(Mode::Closed);
-        view.window.set_visible(false);
-        view.restore_surface();
+        view.stand_down();
     }
 
     /// Soon makes a closed launcher ready to open as it is then, so that opening
@@ -574,6 +592,14 @@ impl Launcher {
 }
 
 impl View {
+    fn stand_down(&self) {
+        self.disarm();
+        self.warming.set(false);
+        self.mode.set(Mode::Closed);
+        self.window.set_visible(false);
+        self.restore_surface();
+    }
+
     /// As it is when open: seen, clickable, holding the keyboard.
     fn restore_surface(&self) {
         self.card.set_opacity(1.0);
@@ -597,7 +623,17 @@ impl View {
         let handler = clock.connect_after_paint(move |_| {
             if let Some(view) = weak.upgrade() {
                 view.disarm();
-                if view.mode.get() == Mode::Standby {
+                if view.warming.get() {
+                    // Not from within the frame.
+                    let weak = Rc::downgrade(&view);
+                    glib::idle_add_local_once(move || {
+                        if let Some(view) = weak.upgrade()
+                            && view.warming.get()
+                        {
+                            view.stand_down();
+                        }
+                    });
+                } else if view.mode.get() == Mode::Standby {
                     view.window.set_keyboard_mode(KeyboardMode::OnDemand);
                     view.window.queue_draw();
                 }
@@ -617,6 +653,7 @@ impl View {
     /// Turns the standing-by surface into the open launcher.
     fn uncover(&self, from_overview: bool) {
         self.disarm();
+        self.warming.set(false);
         self.mode.set(Mode::Open { from_overview });
         self.restore_surface();
         self.had_focus.set(self.window.is_active());
