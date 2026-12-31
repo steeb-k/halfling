@@ -19,7 +19,7 @@ depends=(
   adwaita-icon-theme dconf gsettings-desktop-schemas librsvg ttf-ibm-plex
   webp-pixbuf-loader xkeyboard-config
   # Programs and services that features of halfling use
-  bash coreutils ffmpeg greetd greetd-agreety kitty nautilus networkmanager
+  bash coreutils dnsmasq ffmpeg greetd greetd-agreety kitty nautilus networkmanager
   niri pipewire-pulse polkit polkit-gnome power-profiles-daemon sed shadow
   systemd upower wf-recorder xdg-utils
 )
