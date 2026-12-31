@@ -255,7 +255,7 @@ impl Page {
                         icon: "network-vpn-symbolic",
                         title: saved.id.clone(),
                         subtitle: format!("{kind} · {state}"),
-                        buttons: vec![toggle, ("destructive-delete", "Delete")],
+                        buttons: vec![toggle, ("details", "Details")],
                     })
                 })
                 .collect(),
@@ -335,21 +335,6 @@ impl Page {
                 }
             }
             "details" => details_dialog(self, &saved),
-            "destructive-delete" => {
-                let (page, path) = (Rc::downgrade(self), path.to_owned());
-                rows::confirm(
-                    &self.widget,
-                    &format!("Delete {}?", saved.id),
-                    "Its settings and keys are removed from this computer.",
-                    "Delete",
-                    move || {
-                        if let Some(page) = page.upgrade() {
-                            let result = page.network.forget(&path);
-                            page.report(result);
-                        }
-                    },
-                );
-            }
             _ => {}
         }
     }
@@ -596,6 +581,13 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
     error.set_wrap(true);
     error.add_css_class("error");
     error.set_visible(false);
+    // A VPN's name is its own; a network's is the one in the air.
+    let tunnel = matches!(saved.kind, SavedKind::WireGuard | SavedKind::Vpn(_));
+    let name = adw::EntryRow::new();
+    name.set_title("Name");
+    name.set_text(&profile.id());
+    name.set_visible(tunnel);
+    general.add(&name);
     let auto = adw::SwitchRow::new();
     auto.set_title("Connect automatically");
     auto.set_active(profile.autoconnect());
@@ -610,8 +602,8 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
             .position(|m| *m == profile.metered())
             .unwrap_or(0) as u32,
     );
+    metered.set_visible(!tunnel);
     general.add(&metered);
-    let wireguard = saved.kind == SavedKind::WireGuard;
     let has_mac = matches!(saved.kind, SavedKind::Wifi | SavedKind::Wired);
     let before = profile.mac();
     let mut macs: Vec<(Mac, &str)> = Mac::CHOICES.to_vec();
@@ -643,7 +635,8 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
     let apply = gtk::Button::with_label("Apply");
     apply.add_css_class("suggested-action");
     apply.add_css_class("pill");
-    let forget = gtk::Button::with_label(if wireguard { "Delete" } else { "Forget" });
+    let forget_word = if tunnel { "Delete" } else { "Forget" };
+    let forget = gtk::Button::with_label(forget_word);
     forget.add_css_class("destructive-action");
     forget.add_css_class("pill");
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -655,6 +648,7 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
 
     let dialog = rows::sheet(&page.widget, &saved.id, &body);
     let (active, was_metered) = (saved.active.is_some(), profile.metered());
+    let before_name = profile.id();
     let (weak, path, sheet) = (Rc::downgrade(page), saved.path.clone(), dialog.clone());
     apply.connect_clicked(move |_| {
         let Some(page) = weak.upgrade() else { return };
@@ -681,11 +675,17 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
             || ip
                 .as_ref()
                 .is_some_and(|(v4, v6)| v4.is_some() || v6.is_some());
+        let renamed = (tunnel && name.text() != before_name).then(|| name.text().to_string());
         let result = page
             .network
             .edit(&path, active && takes_connecting, move |profile| {
+                if let Some(renamed) = &renamed {
+                    profile.set_id(renamed)?;
+                }
                 profile.set_autoconnect(autoconnect);
-                profile.set_metered(metered);
+                if !tunnel {
+                    profile.set_metered(metered);
+                }
                 if let Some(mac) = &mac {
                     profile.set_mac(mac);
                 }
@@ -724,9 +724,13 @@ fn details_dialog(page: &Rc<Page>, saved: &Saved) {
         let Some(page) = weak.upgrade() else { return };
         rows::confirm(
             &page.widget,
-            &format!("Forget {name}?"),
-            "Its password and settings are removed from this computer.",
-            "Forget",
+            &format!("{forget_word} {name}?"),
+            if tunnel {
+                "Its settings and keys are removed from this computer."
+            } else {
+                "Its password and settings are removed from this computer."
+            },
+            forget_word,
             move || {
                 if let Some(page) = weak.upgrade() {
                     sheet.close();

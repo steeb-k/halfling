@@ -346,6 +346,56 @@ impl Profile {
         }
     }
 
+    /// Renames the connection, or says why not.
+    pub fn set_id(&mut self, id: &str) -> Result<(), String> {
+        let id = id.trim();
+        if id.is_empty() || id.chars().any(char::is_control) {
+            return Err("Enter a name".into());
+        }
+        self.set("connection", "id", id);
+        Ok(())
+    }
+
+    /// Takes out every secret, should a daemon ever have handed one over.
+    /// NetworkManager keeps what a change leaves unsaid, so a change never has
+    /// to carry a key.
+    pub(crate) fn strip_secrets(&mut self) {
+        for (section, keys) in [
+            (WIREGUARD, &["private-key"][..]),
+            (
+                SECURITY,
+                &[
+                    "psk",
+                    "leap-password",
+                    "wep-key0",
+                    "wep-key1",
+                    "wep-key2",
+                    "wep-key3",
+                ],
+            ),
+            (EAP, &["password", "password-raw", "private-key-password"]),
+            ("vpn", &["secrets"]),
+        ] {
+            for key in keys {
+                self.remove(section, key);
+            }
+        }
+        let peers = self.0.get_mut(WIREGUARD).and_then(|s| s.get_mut("peers"));
+        if let Some(peers) = peers
+            && peers.type_().as_str() == "aa{sv}"
+            && peers
+                .iter()
+                .any(|peer| glib::VariantDict::new(Some(&peer)).contains("preshared-key"))
+        {
+            let without = peers.iter().map(|peer| {
+                let peer = glib::VariantDict::new(Some(&peer));
+                peer.remove("preshared-key");
+                peer.end()
+            });
+            *peers = Variant::array_from_iter_with_type(glib::VariantTy::VARDICT, without);
+        }
+    }
+
     pub fn autoconnect(&self) -> bool {
         self.get("connection", "autoconnect").unwrap_or(true)
     }

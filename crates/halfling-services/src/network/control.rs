@@ -241,6 +241,7 @@ impl Control {
                 .get_mut(connection)
                 .ok_or("That connection is no longer there")?;
             let mut profile = cached.profile.clone();
+            profile.strip_secrets();
             change(&mut profile)?;
             cached.profile = profile;
             cached.writing += 1;
@@ -718,6 +719,54 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fake.methods().len(), before);
+    }
+
+    #[test]
+    fn a_change_to_wireguard_never_carries_a_key() {
+        use glib::VariantDict;
+        let (fake, control) = setup();
+        control.follow(&["/s/1".to_owned()]);
+        let mut profile = Profile::default();
+        profile.set("connection", "id", "wg");
+        profile.set("connection", "type", "wireguard");
+        // Not what NetworkManager answers GetSettings with, but should it.
+        profile.set("wireguard", "private-key", "PRIVATE");
+        profile.set("wireguard", "listen-port", 51820u32);
+        let peer = VariantDict::new(None);
+        peer.insert("public-key", "PUBLIC");
+        peer.insert("endpoint", "host:1");
+        peer.insert("preshared-key", "SHARED");
+        profile.set_variant(
+            "wireguard",
+            "peers",
+            Variant::array_from_iter_with_type(glib::VariantTy::VARDICT, [peer.end()]),
+        );
+        profile.set("ipv4", "method", "manual");
+        fake.answer(
+            "GetSettings",
+            Ok(Variant::tuple_from_iter([profile.to_variant()])),
+        );
+        control
+            .edit("/s/1", false, |p| {
+                p.set_id(" home ")?;
+                p.set_autoconnect(false);
+                p.set_ip(
+                    super::super::profile::Family::V6,
+                    &Ip {
+                        how: super::super::profile::Addressing::Disabled,
+                        ..Ip::default()
+                    },
+                )
+            })
+            .unwrap();
+        let sent = fake.arguments("Update").print(true).to_string();
+        for secret in ["private-key", "PRIVATE", "preshared-key", "SHARED"] {
+            assert!(!sent.contains(secret), "{sent}");
+        }
+        for kept in ["PUBLIC", "host:1", "51820", "home"] {
+            assert!(sent.contains(kept), "{sent}");
+        }
+        assert!(control.edit("/s/1", false, |p| p.set_id("  ")).is_err());
     }
 
     #[test]
