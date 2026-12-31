@@ -6,11 +6,12 @@ use std::os::fd::OwnedFd;
 
 use gtk::prelude::*;
 use halfling_config::{Power as PowerConfig, PowerAction};
-use halfling_ipc::PowerKey;
+use halfling_ipc::{PowerKey, Response, SettingsPage};
 use halfling_lockinfo::logind;
 use halfling_screen::prompt::{self, Look, Question, choice};
 use halfling_services::Secret;
 use halfling_services::bluetooth::{Ask, PairingRequest};
+use halfling_services::network::hotspot::{self, Plan, Settings};
 use halfling_services::notifications::{DEFAULT, Post, Slot};
 use halfling_services::power::{Logind, Snapshot};
 use relm4::gtk;
@@ -28,6 +29,8 @@ pub enum SystemMsg {
     Notified(u64, String),
     /// Batteries, the lid and the rest.
     Power(Box<Snapshot>),
+    /// Airplane mode or the hotspot changed.
+    Radios,
     /// logind handed over the keys and the lid, or would not.
     Inhibitor(String, Option<OwnedFd>),
 }
@@ -193,6 +196,17 @@ impl Shell {
             let _ = input.send(Msg::System(SystemMsg::Power(Box::new(snapshot.clone()))));
         });
         self.system_subscriptions = Some((secrets, pairing, power));
+        // For the hotspot's switch.
+        self.services.network.watch_details();
+        let input = self.input.clone();
+        let airplane = self.services.airplane.subscribe(move |_| {
+            let _ = input.send(Msg::System(SystemMsg::Radios));
+        });
+        let input = self.input.clone();
+        let hotspot = self.services.network.subscribe_details(move |_| {
+            let _ = input.send(Msg::System(SystemMsg::Radios));
+        });
+        self.radio_subscriptions = Some((airplane, hotspot));
     }
 
     /// The question that is waiting, the oldest of the most pressing kind.
@@ -320,9 +334,54 @@ impl Shell {
         self.show_question();
     }
 
+    pub(super) fn show_radios(&self) {
+        let details = self.services.network.details().details;
+        self.panel
+            .show_radios(&self.services.airplane.state(), details.hotspot.as_ref());
+    }
+
+    /// The panel's hotspot switch: stops it, or starts it where that leaves
+    /// no network. Where it would, the Network page asks.
+    pub(super) fn toggle_hotspot(&mut self) {
+        let details = self.services.network.details().details;
+        let Some(saved) = details.hotspot else { return };
+        let result = match (&saved.active, hotspot::plan(&details.radios)) {
+            (Some(active), _) => self.services.network.deactivate(active),
+            (
+                None,
+                Plan::Start {
+                    device,
+                    disconnects: None,
+                },
+            ) => self.services.network.start_hotspot(
+                &device,
+                &Settings {
+                    name: saved.name,
+                    password: None,
+                    band: saved.band,
+                },
+            ),
+            (None, Plan::Start { .. }) => {
+                self.panel.hide();
+                if let Response::Error { message } | Response::Unavailable { message } =
+                    self.open_settings(Some(SettingsPage::Network), &[])
+                {
+                    log::warn!("{message}");
+                }
+                Ok(())
+            }
+            (None, Plan::Impossible(why)) => Err(halfling_services::Error::Unavailable(why)),
+        };
+        if let Err(error) = result {
+            log::warn!("{error}");
+            self.panel.show_message(&error.to_string());
+        }
+    }
+
     pub(super) fn system_asked(&mut self, message: SystemMsg) {
         match message {
             SystemMsg::Asked => self.show_question(),
+            SystemMsg::Radios => self.show_radios(),
             SystemMsg::Chosen(key, id, typed) => self.chosen(key, id, typed),
             SystemMsg::Notified(shown, key) => {
                 if key == prompt::YES || key == prompt::NO {

@@ -3,6 +3,7 @@
 
 mod agent;
 mod control;
+pub mod hotspot;
 mod model;
 mod profile;
 pub mod wireguard;
@@ -364,6 +365,30 @@ impl Network {
     /// Saves a connection read from a WireGuard file.
     pub fn import(&self, import: &wireguard::Import) -> Result<(), Error> {
         self.control()?.add(&import.profile);
+        Ok(())
+    }
+
+    /// Starts the hotspot on `device`, making or changing it as `settings`
+    /// say. Whether this leaves a network is for the caller to have asked:
+    /// see [`hotspot::plan`].
+    pub fn start_hotspot(&self, device: &str, settings: &hotspot::Settings) -> Result<(), Error> {
+        let saved = self.details().details.hotspot;
+        let control = self.control()?;
+        match saved {
+            Some(saved) => control.saved_hotspot(&saved.connection, device, settings),
+            None => control.new_hotspot(device, settings),
+        }
+        .map_err(Error::Invalid)
+    }
+
+    /// The saved password of a Wi-Fi connection, when the person asks to see
+    /// it.
+    pub fn password(
+        &self,
+        connection: &str,
+        done: impl FnOnce(Result<Secret, String>) + 'static,
+    ) -> Result<(), Error> {
+        self.control()?.password(connection, done);
         Ok(())
     }
 

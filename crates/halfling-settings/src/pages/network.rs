@@ -6,6 +6,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use halfling_screen::prompt::{self, Question};
 use halfling_services::Secret;
+use halfling_services::airplane::{self, Airplane};
 use halfling_services::network::{
     Addressing, Attempt, Credentials, EapMethod, Family, Ip, Link, Mac, Metered, Network, Phase,
     Profile, Saved, SavedKind, Security, Snapshot, WifiNetwork, WiredState, channel,
@@ -13,14 +14,18 @@ use halfling_services::network::{
 };
 
 use super::View;
+use super::hotspot;
 use super::rows::{self, Line, Lines, said};
 
 /// What the page holds for as long as it lives.
-struct Page {
-    network: Network,
-    widget: adw::PreferencesPage,
+pub(super) struct Page {
+    pub(super) network: Network,
+    pub(super) widget: adw::PreferencesPage,
     message: Lines,
     radio: adw::SwitchRow,
+    airplane: adw::SwitchRow,
+    switch: Airplane,
+    hotspot: Lines,
     hidden: adw::ActionRow,
     rescan: gtk::Button,
     wifi: Lines,
@@ -30,7 +35,7 @@ struct Page {
     syncing: std::cell::Cell<bool>,
     /// A title and what is said under it.
     said: RefCell<Option<(&'static str, String)>>,
-    snapshot: RefCell<Snapshot>,
+    pub(super) snapshot: RefCell<Snapshot>,
 }
 
 fn signal(strength: Option<u8>) -> (&'static str, &'static str) {
@@ -234,6 +239,7 @@ impl Page {
             }
         }
         self.wired.show(wired);
+        self.hotspot.show(hotspot::lines(details));
 
         self.vpn.show(
             details
@@ -262,12 +268,25 @@ impl Page {
         );
     }
 
+    fn show_airplane(&self, state: &airplane::State) {
+        self.syncing.set(true);
+        self.airplane.set_visible(state.available);
+        self.airplane.set_active(state.on);
+        let subtitle = match &state.error {
+            Some(error) => format!("Not everything was switched: {error}"),
+            None if state.blocked => "A hardware switch or key holds the radios off".into(),
+            None => "Turns off Wi-Fi, Bluetooth and mobile broadband".into(),
+        };
+        self.airplane.set_subtitle(&subtitle);
+        self.syncing.set(false);
+    }
+
     fn refresh(&self) {
         let snapshot = self.network.details();
         self.show(&snapshot);
     }
 
-    fn report<T>(&self, result: Result<T, halfling_services::Error>) {
+    pub(super) fn report<T>(&self, result: Result<T, halfling_services::Error>) {
         self.said
             .replace(result.err().map(|error| (FAILED, error.to_string())));
         self.refresh();
@@ -851,6 +870,11 @@ pub fn build() -> View {
     );
     let top = adw::PreferencesGroup::new();
     widget.add(&top);
+    let airplane = adw::SwitchRow::new();
+    airplane.set_title("Airplane mode");
+    airplane.set_use_markup(false);
+    airplane.set_visible(false);
+    top.add(&airplane);
     let radio = adw::SwitchRow::new();
     radio.set_title("Wi-Fi");
     top.add(&radio);
@@ -863,6 +887,7 @@ pub fn build() -> View {
     hidden.add_suffix(&join);
     top.add(&hidden);
     let connection = Lines::new(&widget, "This Wi-Fi connection", false, |_, _| {});
+    let hotspot = Lines::new(&widget, "Hotspot", false, to(hotspot::press));
     let wired = Lines::new(&widget, "Wired", false, to(Page::press_saved));
     let vpn = Lines::new(&widget, "VPN", false, to(Page::press_saved));
     let more = adw::PreferencesGroup::new();
@@ -882,6 +907,9 @@ pub fn build() -> View {
         widget: widget.clone(),
         message,
         radio,
+        airplane,
+        switch: Airplane::new(halfling_config::Paths::from_env().state.as_deref()),
+        hotspot,
         hidden,
         rescan,
         wifi,
@@ -907,6 +935,22 @@ pub fn build() -> View {
             });
         }
     });
+    let held = Rc::downgrade(&page);
+    page.airplane.connect_active_notify(move |row| {
+        let Some(page) = held.upgrade() else { return };
+        if !page.syncing.get() {
+            let (service, on) = (page.switch.clone(), row.is_active());
+            // The state that comes of it sets the row again.
+            gtk::glib::idle_add_local_once(move || service.set(on));
+        }
+    });
+    let held = Rc::downgrade(&page);
+    let flying = page.switch.subscribe(move |state| {
+        if let Some(page) = held.upgrade() {
+            page.show_airplane(state);
+        }
+    });
+    page.show_airplane(&page.switch.state());
     let service = network.clone();
     page.rescan.connect_clicked(move |_| service.scan());
     let held = Rc::downgrade(&page);
@@ -942,6 +986,6 @@ pub fn build() -> View {
     let secrets = answer_secrets(&network, &widget);
     let mut view = View::new(&widget);
     view.no_reset = true;
-    view.keep((page, subscription, secrets));
+    view.keep((page, subscription, secrets, flying));
     view
 }

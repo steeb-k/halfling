@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use glib::Variant;
 use glib::variant::ObjectPath;
 
+use super::hotspot;
 use super::profile::{Profile, Security, WIFI, WIRED, WIREGUARD};
 use super::{ACCESS_POINT, ACTIVE, DEVICE, DEVICE_ETHERNET, DEVICE_WIFI, NAME, PATH, WIRELESS};
 use super::{device, linked};
@@ -81,6 +82,8 @@ pub struct Wired {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SavedKind {
     Wifi,
+    /// An access point of this computer's own.
+    Hotspot,
     Wired,
     /// With the plugin's name.
     Vpn(String),
@@ -110,6 +113,9 @@ pub struct Details {
     pub wifi_link: Option<Link>,
     pub wired: Vec<Wired>,
     pub saved: Vec<Saved>,
+    /// Every Wi-Fi device, for the hotspot.
+    pub radios: Vec<hotspot::Radio>,
+    pub hotspot: Option<hotspot::Saved>,
 }
 
 /// Channel number from a frequency, and the band's name.
@@ -250,6 +256,7 @@ fn saved(objects: &Objects, profiles: &BTreeMap<String, Profile>) -> Vec<Saved> 
         .filter_map(|(path, _)| {
             let profile = profiles.get(path)?.clone();
             let kind = match profile.kind().as_str() {
+                WIFI if hotspot::is_hotspot(&profile) => SavedKind::Hotspot,
                 WIFI => SavedKind::Wifi,
                 WIRED => SavedKind::Wired,
                 WIREGUARD => SavedKind::WireGuard,
@@ -282,9 +289,13 @@ fn networks(objects: &Objects, wifi: &str, saved: &[Saved]) -> Vec<WifiNetwork> 
     let device_phase = linked(objects, wifi, DEVICE, "ActiveConnection")
         .and_then(|active| active_phase(objects, &active));
     let mut networks: BTreeMap<(Vec<u8>, bool), WifiNetwork> = BTreeMap::new();
-    let listed = objects
+    let mut listed = objects
         .property::<Vec<ObjectPath>>(wifi, WIRELESS, "AccessPoints")
         .unwrap_or_default();
+    // The device's own, while it is one, is the hotspot and no network to join.
+    if is_access_point(objects, wifi) {
+        listed.retain(|path| Some(path.as_str()) != current.as_deref());
+    }
     for path in listed.iter().map(ObjectPath::as_str) {
         let number = |name| {
             objects
@@ -367,6 +378,49 @@ fn networks(objects: &Objects, wifi: &str, saved: &[Saved]) -> Vec<WifiNetwork> 
     networks
 }
 
+/// Whether the device is being an access point: NetworkManager's mode 3.
+fn is_access_point(objects: &Objects, device: &str) -> bool {
+    objects.property::<u32>(device, WIRELESS, "Mode") == Some(3)
+}
+
+/// The Wi-Fi devices NetworkManager manages, and what each is doing.
+fn radios(objects: &Objects, saved: &[Saved]) -> Vec<hotspot::Radio> {
+    devices(objects, DEVICE_WIFI)
+        .into_iter()
+        .filter(|path| {
+            // Not one that is left to other programs.
+            objects
+                .property::<u32>(path, DEVICE, "State")
+                .is_none_or(|state| state > 10)
+        })
+        .map(|path| {
+            let can = objects
+                .property::<u32>(&path, WIRELESS, "WirelessCapabilities")
+                .unwrap_or_default();
+            let says = can & hotspot::CAP_FREQ_VALID != 0;
+            // A hotspot that is running, or just starting, is no network to
+            // leave.
+            let client = linked(objects, &path, DEVICE, "ActiveConnection")
+                .filter(|_| !is_access_point(objects, &path))
+                .and_then(|active| {
+                    let of = linked(objects, &active, ACTIVE, "Connection");
+                    match of.and_then(|of| saved.iter().find(|one| one.path == of)) {
+                        Some(one) if one.kind == SavedKind::Hotspot => None,
+                        Some(one) => Some(one.id.clone()),
+                        None => Some("the current network".to_owned()),
+                    }
+                });
+            hotspot::Radio {
+                access_point: can & hotspot::CAP_AP != 0,
+                two: !says || can & hotspot::CAP_2GHZ != 0,
+                five: !says || can & hotspot::CAP_5GHZ != 0,
+                client,
+                device: path,
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn details(objects: &Objects, profiles: &BTreeMap<String, Profile>) -> Details {
     if objects.interface(PATH, NAME).is_none() {
         return Details::default();
@@ -388,7 +442,9 @@ pub(crate) fn details(objects: &Objects, profiles: &BTreeMap<String, Profile>) -
         details.wifi_device = Some(wifi.to_owned());
         details.networks = networks(objects, wifi, &saved);
         let access_point = linked(objects, wifi, WIRELESS, "ActiveAccessPoint");
-        if let Some(access_point) = access_point {
+        if let Some(access_point) = access_point
+            && !is_access_point(objects, wifi)
+        {
             let mut found = link(objects, wifi);
             found.speed = objects
                 .property::<u32>(wifi, WIRELESS, "Bitrate")
@@ -428,6 +484,21 @@ pub(crate) fn details(objects: &Objects, profiles: &BTreeMap<String, Profile>) -
             }
         })
         .collect();
+    details.radios = radios(objects, &saved);
+    // The running one, where several are saved.
+    let mut hotspots: Vec<&Saved> = saved
+        .iter()
+        .filter(|one| one.kind == SavedKind::Hotspot)
+        .collect();
+    hotspots.sort_by_key(|one| (one.active.is_none(), one.id != "Hotspot"));
+    details.hotspot = hotspots.first().map(|one| hotspot::Saved {
+        connection: one.path.clone(),
+        name: plain(&String::from_utf8_lossy(
+            &one.profile.ssid().unwrap_or_default(),
+        )),
+        band: hotspot::band_of(&one.profile),
+        active: one.active.as_ref().map(|(active, _)| active.clone()),
+    });
     details.saved = saved;
     details
 }
@@ -492,6 +563,52 @@ mod tests {
             ]
         );
         assert_eq!(details.saved.len(), 2);
+    }
+
+    #[test]
+    fn a_hotspot_is_no_network_and_says_what_it_would_leave() {
+        let objects = managed(&format!(
+            "{{objectpath '/org/freedesktop/NetworkManager': \
+                {{'org.freedesktop.NetworkManager': {{'Devices': <[objectpath '/d/w', '/d/x']>, \
+                  'WirelessEnabled': <true>, 'WirelessHardwareEnabled': <true>}}}}, \
+              objectpath '/d/w': {{'org.freedesktop.NetworkManager.Device': \
+                  {{'DeviceType': <uint32 2>, 'ActiveConnection': <objectpath '/c/1'>}}, \
+                'org.freedesktop.NetworkManager.Device.Wireless': \
+                  {{'AccessPoints': <[objectpath '/ap/1']>, 'ActiveAccessPoint': <objectpath '/ap/1'>, \
+                    'Mode': <uint32 3>, 'WirelessCapabilities': <uint32 0x340>}}}}, \
+              objectpath '/d/x': {{'org.freedesktop.NetworkManager.Device': \
+                  {{'DeviceType': <uint32 2>, 'ActiveConnection': <objectpath '/c/2'>}}, \
+                'org.freedesktop.NetworkManager.Device.Wireless': \
+                  {{'WirelessCapabilities': <uint32 0>}}}}, \
+              {}, \
+              objectpath '/c/1': {{'org.freedesktop.NetworkManager.Connection.Active': \
+                  {{'Connection': <objectpath '/s/1'>, 'State': <uint32 2>}}}}, \
+              objectpath '/s/1': {{'org.freedesktop.NetworkManager.Settings.Connection': \
+                  @a{{sv}} {{}}}}}}",
+            ap("/ap/1", "den", 90, KEY_PSK),
+        ));
+        let mut made = hotspot::profile(&hotspot::Settings {
+            name: "den".into(),
+            password: None,
+            band: hotspot::Band::TwoGhz,
+        });
+        made.set("connection", "id", "Hotspot");
+        let details = details(&objects, &BTreeMap::from([("/s/1".to_owned(), made)]));
+        assert!(details.networks.is_empty());
+        assert_eq!(details.wifi_link, None);
+        let hotspot = details.hotspot.unwrap();
+        assert_eq!(
+            (hotspot.name.as_str(), hotspot.active.as_deref()),
+            ("den", Some("/c/1"))
+        );
+        let [first, second] = &details.radios[..] else {
+            panic!("{:?}", details.radios);
+        };
+        assert!(first.access_point && first.two && !first.five);
+        assert_eq!(first.client, None);
+        // It does not say its bands, and is on something not saved here.
+        assert!(!second.access_point && second.two && second.five);
+        assert_eq!(second.client.as_deref(), Some("the current network"));
     }
 
     #[test]

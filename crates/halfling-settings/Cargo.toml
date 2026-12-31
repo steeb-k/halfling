@@ -18,5 +18,6 @@ relm4.workspace = true
 rustix = { workspace = true, features = ["process"] }
 chrono.workspace = true
 log.workspace = true
+qrcode.workspace = true
 serde_json.workspace = true
 toml.workspace = true

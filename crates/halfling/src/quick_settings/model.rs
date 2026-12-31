@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use halfling_config::Position;
-use halfling_services::{bluetooth, network, power_profile};
+use halfling_services::{airplane, bluetooth, network, power_profile};
 
 use crate::session::SessionAction;
 
@@ -96,6 +96,29 @@ pub fn bluetooth(state: &bluetooth::State) -> Option<Pill> {
         "bluetooth-disabled-symbolic"
     };
     pill(icon, "Bluetooth", subtitle, state.powered)
+}
+
+/// Only where there is a radio.
+pub fn airplane(state: &airplane::State) -> Option<Pill> {
+    if !state.available {
+        return None;
+    }
+    let subtitle = if state.blocked {
+        "Held by a switch"
+    } else if state.on {
+        "On"
+    } else {
+        "Off"
+    };
+    pill("airplane-mode-symbolic", "Airplane", subtitle, state.on)
+}
+
+/// Only once a hotspot has been set up.
+pub fn hotspot(saved: Option<&network::hotspot::Saved>) -> Option<Pill> {
+    let saved = saved?;
+    let on = saved.active.is_some();
+    let subtitle = if on { saved.name.as_str() } else { "Off" };
+    pill("network-wireless-hotspot-symbolic", "Hotspot", subtitle, on)
 }
 
 pub fn power_mode(state: &power_profile::State) -> Option<Pill> {

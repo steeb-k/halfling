@@ -195,6 +195,7 @@ pub struct Shell {
     power: halfling_services::power::Power,
     system_state: system::State,
     system_subscriptions: Option<(Subscription, Subscription, Subscription)>,
+    radio_subscriptions: Option<(Subscription, Subscription)>,
     osd: Osd,
     panel: QuickSettings,
     status_click: StatusClick,
@@ -307,6 +308,7 @@ impl SimpleComponent for Shell {
             power: halfling_services::power::Power::new(),
             system_state: system::State::default(),
             system_subscriptions: None,
+            radio_subscriptions: None,
             osd: Osd::default(),
             panel: QuickSettings::new(&input, &sound),
             status_click: StatusClick::default(),
@@ -828,6 +830,16 @@ impl Shell {
             PanelMsg::Muted(muted) => services.audio.set_muted(muted),
             PanelMsg::Wifi(enabled) => services.network.set_wifi_enabled(enabled),
             PanelMsg::Bluetooth(powered) => services.bluetooth.set_powered(powered),
+            PanelMsg::Airplane(on) => {
+                services.airplane.set(on);
+                Ok(())
+            }
+            PanelMsg::Hotspot => {
+                self.toggle_hotspot();
+                // The switch has flipped itself, whatever came of it.
+                self.show_radios();
+                return;
+            }
             PanelMsg::CycleProfile => services.power_profile.cycle().map(drop),
             PanelMsg::DarkStyle => {
                 if let Err(message) = self.toggle_dark_style() {
@@ -1085,6 +1097,7 @@ impl Shell {
         self.panel.show_dark_style();
         self.panel
             .show_keep_awake(self.session_lock.policy.keep_awake());
+        self.show_radios();
     }
 
     /// Becomes the tray host if the bar is to have a tray.

@@ -17,7 +17,7 @@ use halfling_config::Config;
 use halfling_screen::prompt::{self, Question};
 use halfling_screen::streams::StreamList;
 use halfling_services::Secret;
-use halfling_services::{Subscription, audio, brightness};
+use halfling_services::{Subscription, airplane, audio, brightness, network};
 use relm4::adw;
 
 pub use model::{StatusClick, corner};
@@ -48,6 +48,9 @@ pub enum PanelMsg {
     Brightness(f64),
     Wifi(bool),
     Bluetooth(bool),
+    Airplane(bool),
+    /// Start or stop the saved hotspot.
+    Hotspot,
     CycleProfile,
     DarkStyle,
     DoNotDisturb(bool),
@@ -70,6 +73,10 @@ const POWER_MODE: usize = 3;
 const DARK: usize = 4;
 const DND: usize = 5;
 const KEEP_AWAKE: usize = 6;
+const AIRPLANE: usize = 7;
+const HOTSPOT: usize = 8;
+/// How many there are.
+const PILLS: usize = 9;
 
 pub struct QuickSettings {
     window: gtk::Window,
@@ -90,10 +97,10 @@ pub struct QuickSettings {
     scroller: gtk::ScrolledWindow,
     brightness: SliderRow,
     grid: gtk::Grid,
-    pills: Rc<[PillButton; 7]>,
+    pills: Rc<[PillButton; PILLS]>,
     /// Which switches the grid holds now.
-    placed: Cell<[bool; 7]>,
-    shown: RefCell<[bool; 7]>,
+    placed: Cell<[bool; PILLS]>,
+    shown: RefCell<[bool; PILLS]>,
     /// Whether the window has had the keyboard since it was shown.
     had_focus: Rc<Cell<bool>>,
     audio: audio::State,
@@ -267,11 +274,13 @@ impl QuickSettings {
         grid.set_column_homogeneous(true);
         grid.set_row_spacing(8);
         grid.set_column_spacing(8);
-        let pills: Rc<[PillButton; 7]> = Rc::new([
+        let pills: Rc<[PillButton; PILLS]> = Rc::new([
             PillButton::toggle(),
             PillButton::fixed(),
             PillButton::toggle(),
             PillButton::button(),
+            PillButton::toggle(),
+            PillButton::toggle(),
             PillButton::toggle(),
             PillButton::toggle(),
             PillButton::toggle(),
@@ -282,6 +291,8 @@ impl QuickSettings {
         pills[DARK].on_click(shell, PanelMsg::DarkStyle);
         pills[DND].on_toggle(shell, PanelMsg::DoNotDisturb);
         pills[KEEP_AWAKE].on_toggle(shell, PanelMsg::KeepAwake);
+        pills[AIRPLANE].on_toggle(shell, PanelMsg::Airplane);
+        pills[HOTSPOT].on_click(shell, PanelMsg::Hotspot);
         content.append(&grid);
         let message = gtk::Label::new(None);
         message.add_css_class("error");
@@ -391,6 +402,19 @@ impl QuickSettings {
         self.brightness_min = config.brightness.min;
         self.show_volume();
         self.show_brightness();
+    }
+
+    /// Airplane mode and the hotspot, which the bar shows nothing of.
+    pub fn show_radios(
+        &self,
+        airplane: &airplane::State,
+        hotspot: Option<&network::hotspot::Saved>,
+    ) {
+        self.set_pill(AIRPLANE, model::airplane(airplane));
+        self.set_pill(HOTSPOT, model::hotspot(hotspot));
+        if let Some(error) = &airplane.error {
+            self.show_message(error);
+        }
     }
 
     pub fn show_keep_awake(&self, on: bool) {

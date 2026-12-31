@@ -8,6 +8,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod displays;
 pub mod gestures;
+mod hotspot;
 pub mod idle;
 pub mod keyboard;
 pub mod launcher;

@@ -53,6 +53,8 @@ libc = "0.2"
 log = "0.4"
 notify = "8"
 pulseaudio = "0.3"
+# Only the encoder, for the code a phone scans to join the hotspot.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 quick-xml = "0.41"
 regex = "1"
 rustix = { version = "1", features = ["time"] }

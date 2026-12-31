@@ -6,6 +6,7 @@
 //! Handles are cheap to clone and belong to the thread that runs the GLib main
 //! loop: create them on it, and only use them there.
 
+pub mod airplane;
 pub mod apps;
 pub mod audio;
 pub mod battery;
@@ -74,6 +75,7 @@ impl std::error::Error for Error {}
 /// One handle on every topic.
 #[derive(Clone)]
 pub struct Services {
+    pub airplane: airplane::Airplane,
     pub audio: audio::Audio,
     pub network: network::Network,
     pub bluetooth: bluetooth::Bluetooth,
@@ -90,6 +92,7 @@ impl Services {
     /// the process is kept in `state_dir`.
     pub fn new(state_dir: Option<&Path>) -> Self {
         Self {
+            airplane: airplane::Airplane::new(state_dir),
             audio: audio::Audio::with_devices(),
             network: network::Network::new(),
             bluetooth: bluetooth::Bluetooth::new(),

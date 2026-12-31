@@ -8,11 +8,12 @@ use std::rc::Rc;
 use glib::Variant;
 use glib::variant::{ObjectPath, ToVariant};
 
+use super::hotspot;
 use super::model::CONNECTION;
 use super::profile::{Credentials, Profile, Security, check_credentials};
 use super::{NAME, PATH, WIRELESS};
-use crate::Failure;
 use crate::bus::{Bus, Done};
+use crate::{Failure, Secret};
 
 const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
 const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
@@ -280,6 +281,112 @@ impl Control {
         );
         (self.changed)();
         Ok(())
+    }
+
+    /// Makes a hotspot and starts it on `device`.
+    pub fn new_hotspot(
+        self: &Rc<Self>,
+        device: &str,
+        settings: &hotspot::Settings,
+    ) -> Result<(), String> {
+        hotspot::check(settings, false)?;
+        let at_device = path(device).ok_or("That device is gone")?;
+        let none = path("/").ok_or("That device is gone")?;
+        let number = self.begin(&crate::plain(&settings.name), device, true, true);
+        let arguments = Variant::tuple_from_iter([
+            hotspot::profile(settings).to_variant(),
+            at_device.to_variant(),
+            none.to_variant(),
+        ]);
+        let weak = Rc::downgrade(self);
+        self.call(
+            PATH,
+            NAME,
+            "AddAndActivateConnection",
+            Some(arguments),
+            move |result| {
+                if let Some(control) = weak.upgrade() {
+                    control.started(number, result);
+                }
+            },
+        );
+        (self.changed)();
+        Ok(())
+    }
+
+    /// Changes a saved hotspot and starts it on `device` once the change is
+    /// saved.
+    pub fn saved_hotspot(
+        self: &Rc<Self>,
+        connection: &str,
+        device: &str,
+        settings: &hotspot::Settings,
+    ) -> Result<(), String> {
+        hotspot::check(settings, true)?;
+        let arguments = {
+            let state = self.state.borrow();
+            let cached = state
+                .saved
+                .get(connection)
+                .ok_or("The hotspot's connection is no longer there")?;
+            let mut profile = cached.profile.clone();
+            profile.strip_secrets();
+            hotspot::apply(&mut profile, settings);
+            Variant::tuple_from_iter([profile.to_variant()])
+        };
+        self.state.borrow_mut().error = None;
+        let weak = Rc::downgrade(self);
+        let (at, device) = (connection.to_owned(), device.to_owned());
+        self.call(
+            connection,
+            CONNECTION,
+            "Update",
+            Some(arguments),
+            move |result| {
+                let Some(control) = weak.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(_) => {
+                        control.load(&at);
+                        control.activate(&at, &device, "/");
+                    }
+                    Err(failure) => {
+                        control.state.borrow_mut().error = Some(explain(&failure));
+                        (control.changed)();
+                    }
+                }
+            },
+        );
+        (self.changed)();
+        Ok(())
+    }
+
+    /// The saved password of a Wi-Fi connection, to be shown on request.
+    pub fn password(
+        self: &Rc<Self>,
+        connection: &str,
+        done: impl FnOnce(Result<Secret, String>) + 'static,
+    ) {
+        let section = "802-11-wireless-security";
+        self.call(
+            connection,
+            CONNECTION,
+            "GetSecrets",
+            Some(Variant::tuple_from_iter([section.to_variant()])),
+            move |result| {
+                done(match result {
+                    Ok(reply) if reply.n_children() == 1 => {
+                        Profile::from_variant(&reply.child_value(0))
+                            .get::<String>(section, "psk")
+                            .map(Secret::new)
+                            .ok_or_else(|| "NetworkManager has no password for it".into())
+                    }
+                    Ok(_) => Err("NetworkManager has no password for it".into()),
+                    Err(failure) => Err(explain(&failure)),
+                });
+            },
+        );
     }
 
     pub fn delete(self: &Rc<Self>, connection: &str) {
@@ -767,6 +874,55 @@ mod tests {
             assert!(sent.contains(kept), "{sent}");
         }
         assert!(control.edit("/s/1", false, |p| p.set_id("  ")).is_err());
+    }
+
+    #[test]
+    fn a_hotspot_is_made_started_changed_and_asked_for_its_password() {
+        let settings = |password: Option<&str>| hotspot::Settings {
+            name: "den".into(),
+            password: password.map(Secret::new),
+            band: hotspot::Band::Automatic,
+        };
+        let (fake, control) = setup();
+        assert!(control.new_hotspot("/d/w", &settings(None)).is_err());
+        assert!(fake.methods().is_empty());
+        control
+            .new_hotspot("/d/w", &settings(Some("correct horse")))
+            .unwrap();
+        let sent = fake.arguments("AddAndActivateConnection");
+        let profile = Profile::from_variant(&sent.child_value(0));
+        assert!(hotspot::is_hotspot(&profile));
+        // One that fails is not left behind.
+        fake.answer("AddAndActivateConnection", paths("/s/9", "/a/1"));
+        control.device_state("/d/w", FAILED, 5);
+        assert_eq!(fake.methods(), ["AddAndActivateConnection", "Delete"]);
+
+        let (fake, control) = setup();
+        control.follow(&["/s/1".to_owned()]);
+        let reply = Variant::tuple_from_iter([profile.to_variant()]);
+        fake.answer("GetSettings", Ok(reply));
+        control
+            .saved_hotspot("/s/1", "/d/w", &settings(None))
+            .unwrap();
+        let sent = fake.arguments("Update").print(true).to_string();
+        assert!(!sent.contains("correct horse"), "{sent}");
+        // Started only once the change is saved.
+        assert!(!fake.methods().contains(&"ActivateConnection".to_owned()));
+        fake.answer("Update", unit());
+        assert!(fake.methods().contains(&"ActivateConnection".to_owned()));
+
+        let got = Rc::new(RefCell::new(None));
+        let kept = got.clone();
+        control.password("/s/1", move |found| *kept.borrow_mut() = Some(found));
+        let mut secrets = Profile::default();
+        secrets.set("802-11-wireless-security", "psk", "correct horse");
+        fake.answer(
+            "GetSecrets",
+            Ok(Variant::tuple_from_iter([secrets.to_variant()])),
+        );
+        let found = got.borrow_mut().take().unwrap().unwrap();
+        assert_eq!(found.expose(), "correct horse");
+        assert!(!format!("{found:?}").contains("horse"));
     }
 
     #[test]
