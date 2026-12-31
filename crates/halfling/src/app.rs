@@ -277,6 +277,7 @@ impl SimpleComponent for Shell {
         log_problems(&loaded, "");
 
         let services = Services::new(paths.state.as_deref());
+        let sound = services.audio.clone();
         let subscriptions = subscribe(&services, &input);
         let niri = Niri::from_env();
         let initial = loaded.clone();
@@ -307,7 +308,7 @@ impl SimpleComponent for Shell {
             system_state: system::State::default(),
             system_subscriptions: None,
             osd: Osd::default(),
-            panel: QuickSettings::new(&input),
+            panel: QuickSettings::new(&input, &sound),
             status_click: StatusClick::default(),
             popups: Popups::new(&input),
             center: NotificationCenter::new(&input),

@@ -90,7 +90,7 @@ impl Services {
     /// the process is kept in `state_dir`.
     pub fn new(state_dir: Option<&Path>) -> Self {
         Self {
-            audio: audio::Audio::new(),
+            audio: audio::Audio::with_devices(),
             network: network::Network::new(),
             bluetooth: bluetooth::Bluetooth::new(),
             battery: battery::Battery::new(),

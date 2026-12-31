@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
+use halfling_screen::streams::StreamList;
 use halfling_services::audio::{Audio, Devices, State};
 
 use super::View;
@@ -294,12 +295,32 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         row.offer(&audio.devices());
         row.show(&audio.state());
     }
+    let applications = adw::PreferencesGroup::new();
+    applications.set_title("Applications");
+    let streams = StreamList::new(&audio, true);
+    streams.set_max(store.loaded().config.audio.max);
+    let list = streams.widget();
+    list.set_margin_start(12);
+    list.set_margin_end(12);
+    list.set_margin_top(8);
+    list.set_margin_bottom(8);
+    let holder = adw::PreferencesRow::new();
+    holder.set_title("Application volumes");
+    holder.set_activatable(false);
+    holder.set_focusable(false);
+    holder.set_child(Some(list));
+    applications.add(&holder);
+    page.add(&applications);
     let offered = rows.clone();
+    let shown = streams.clone();
     let choices = audio.subscribe_devices(move |devices| {
         for row in &*offered {
             row.offer(devices);
         }
+        shown.show();
     });
+    let shown = streams.clone();
+    let playing = audio.subscribe_streams(move |_| shown.show());
     let subscription = audio.subscribe(move |state| {
         for row in &*rows {
             row.show(state);
@@ -320,7 +341,9 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     })
     .collect();
     let mut view = View::groups(&page, groups);
+    let held = store.clone();
+    view.also_apply(move || streams.set_max(held.loaded().config.audio.max));
     // Held for as long as the page.
-    view.keep((audio, subscription, choices));
+    view.keep((audio, subscription, choices, playing));
     view
 }

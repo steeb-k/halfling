@@ -14,7 +14,7 @@ use pulseaudio::protocol::{self, Command};
 use super::pulse::{HANDSHAKE, answer, handshake, invalid, read_message};
 
 /// Part of the argument of every module loaded here.
-const SINK: &str = "halfling_recording_mix";
+pub(super) const SINK: &str = "halfling_recording_mix";
 
 /// Loaded modules that make up the mix.
 #[derive(Debug, Clone)]

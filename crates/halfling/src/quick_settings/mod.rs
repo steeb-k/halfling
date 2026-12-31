@@ -15,8 +15,9 @@ use gtk::glib;
 use gtk::prelude::*;
 use halfling_config::Config;
 use halfling_screen::prompt::{self, Question};
+use halfling_screen::streams::StreamList;
 use halfling_services::Secret;
-use halfling_services::{audio, brightness};
+use halfling_services::{Subscription, audio, brightness};
 use relm4::adw;
 
 pub use model::{StatusClick, corner};
@@ -83,6 +84,10 @@ pub struct QuickSettings {
     /// Why the last switch did nothing.
     message: gtk::Label,
     volume: SliderRow,
+    /// The programs' own volumes, under a button that opens them.
+    applications: Applications,
+    /// Holds the whole panel, which scrolls where the screen is too low.
+    scroller: gtk::ScrolledWindow,
     brightness: SliderRow,
     grid: gtk::Grid,
     pills: Rc<[PillButton; 7]>,
@@ -96,6 +101,79 @@ pub struct QuickSettings {
     /// `audio.max` and `brightness.min`, in percent.
     volume_max: u32,
     brightness_min: u32,
+    /// The bar's thickness.
+    bar: u32,
+}
+
+/// The button under the volume slider, and what it opens.
+struct Applications {
+    button: gtk::ToggleButton,
+    revealer: gtk::Revealer,
+    list: StreamList,
+    _playing: Subscription,
+}
+
+impl Applications {
+    fn new(audio: &audio::Audio) -> Self {
+        let button = gtk::ToggleButton::new();
+        button.add_css_class("flat");
+        button.set_height_request(44);
+        button.update_property(&[Property::Label("Application volumes")]);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let label = gtk::Label::new(Some("Applications"));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        let arrow = gtk::Image::from_icon_name("pan-end-symbolic");
+        line.append(&label);
+        line.append(&arrow);
+        button.set_child(Some(&line));
+        let list = StreamList::new(audio, false);
+        let revealer = gtk::Revealer::new();
+        revealer.set_child(Some(list.widget()));
+        let opened = revealer.clone();
+        button.connect_toggled(move |button| {
+            let open = button.is_active();
+            arrow.set_icon_name(Some(if open {
+                "pan-down-symbolic"
+            } else {
+                "pan-end-symbolic"
+            }));
+            opened.set_reveal_child(open);
+        });
+        button.set_visible(!list.is_empty());
+        let (shown, expander, open) = (list.clone(), button.clone(), revealer.clone());
+        let playing = audio.subscribe_streams(move |_| {
+            shown.show();
+            expander.set_visible(!shown.is_empty());
+            if shown.is_empty() {
+                expander.set_active(false);
+                open.set_reveal_child(false);
+            }
+        });
+        Self {
+            button,
+            revealer,
+            list,
+            _playing: playing,
+        }
+    }
+
+    fn close(&self) {
+        self.button.set_active(false);
+        self.list.release();
+    }
+}
+
+/// The most the panel may be tall on the lowest screen there is, leaving room
+/// for the bar and margins.
+fn tallest(bar: u32) -> Option<i32> {
+    let monitors = gdk::Display::default()?.monitors();
+    let lowest = (0..monitors.n_items())
+        .filter_map(|at| monitors.item(at).and_downcast::<gdk::Monitor>())
+        .map(|monitor| monitor.geometry().height())
+        .min()?;
+    let taken = i32::try_from(bar).unwrap_or(0) + 4 * MARGIN + 16;
+    Some((lowest - taken).max(200))
 }
 
 /// Fails only during shutdown.
@@ -105,7 +183,7 @@ fn send(shell: &relm4::Sender<Msg>, message: PanelMsg) {
 
 impl QuickSettings {
     /// Builds the panel, hidden.
-    pub fn new(shell: &relm4::Sender<Msg>) -> Self {
+    pub fn new(shell: &relm4::Sender<Msg>, sound: &audio::Audio) -> Self {
         // Over fullscreen windows too, as it can be opened from the keyboard.
         // No zone of its own, and clear of the bar's.
         let window = layer::window(
@@ -173,6 +251,9 @@ impl QuickSettings {
             PanelMsg::Volume(percent / 100.0)
         });
         content.append(&volume.row);
+        let applications = Applications::new(sound);
+        content.append(&applications.button);
+        content.append(&applications.revealer);
 
         let sun = gtk::Image::from_icon_name("display-brightness-symbolic");
         // As wide as the mute button, so that the sliders line up.
@@ -215,7 +296,12 @@ impl QuickSettings {
         content.append(&message);
         surface.append(&power.revealer);
 
-        window.set_child(Some(&surface));
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_propagate_natural_height(true);
+        scroller.set_propagate_natural_width(true);
+        scroller.set_child(Some(&surface));
+        window.set_child(Some(&scroller));
         window.set_application(Some(&relm4::main_application()));
 
         let keys = gtk::EventControllerKey::new();
@@ -261,6 +347,9 @@ impl QuickSettings {
             asked: RefCell::default(),
             message,
             volume,
+            applications,
+            scroller,
+            bar: 32,
             brightness,
             grid,
             pills,
@@ -297,6 +386,8 @@ impl QuickSettings {
         };
         layer::anchor(&self.window, &[vertical, horizontal]);
         self.volume_max = config.audio.max;
+        self.applications.list.set_max(config.audio.max);
+        self.bar = config.bar.size;
         self.brightness_min = config.brightness.min;
         self.show_volume();
         self.show_brightness();
@@ -323,6 +414,11 @@ impl QuickSettings {
             self.power.close();
             self.message.set_visible(false);
             self.had_focus.set(false);
+            self.applications.close();
+            if let Some(height) = tallest(self.bar) {
+                self.scroller.set_max_content_height(height);
+            }
+            self.scroller.vadjustment().set_value(0.0);
             self.volume.reset();
             self.brightness.reset();
             self.show_volume();
@@ -345,6 +441,7 @@ impl QuickSettings {
         self.had_focus.set(false);
         self.window.set_visible(false);
         self.power.close();
+        self.applications.close();
         self.volume.reset();
         self.brightness.reset();
     }

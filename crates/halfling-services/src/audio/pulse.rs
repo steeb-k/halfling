@@ -15,6 +15,9 @@ use std::time::Duration;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use pulseaudio::protocol::{self, Command};
 
+use super::mix;
+use super::streams::{self, Raw, Stream, StreamId};
+
 /// Between attempts to connect.
 const RETRY: Duration = Duration::from_secs(1);
 /// For the server's answers while connecting.
@@ -25,7 +28,7 @@ const LARGEST: u32 = 16 << 20;
 /// the reader's own.
 const ASKED: u32 = 1 << 31;
 /// `pa_volume_t` for 100%. Its scale is the cubic one `wpctl` uses.
-const NORM: u32 = 0x10000;
+pub(super) const NORM: u32 = 0x10000;
 
 /// A sink or a source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +45,18 @@ pub(super) struct Device {
 }
 
 impl Device {
+    /// Only for the sums on its volumes.
+    pub fn of_volumes(volumes: &[u32]) -> Self {
+        Self {
+            index: 0,
+            name: String::new(),
+            monitor: None,
+            description: String::new(),
+            volumes: volumes.to_vec(),
+            muted: false,
+        }
+    }
+
     /// The loudest channel; 1.0 is 100%.
     pub fn level(&self) -> f64 {
         f64::from(self.volumes.iter().copied().max().unwrap_or(0)) / f64::from(NORM)
@@ -65,19 +80,23 @@ impl Device {
 /// A device that can be made the default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
+    /// The server's number for it, by which streams say where they are.
+    pub index: u32,
     /// The server's name for it.
     pub name: String,
     pub description: String,
 }
 
 /// The default devices. Both `None` while there is no server.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Snapshot {
     pub output: Option<Device>,
     pub input: Option<Device>,
     /// Every device, if they were asked for.
     pub outputs: Vec<Choice>,
     pub inputs: Vec<Choice>,
+    /// What programs play and record, if devices were asked for.
+    pub streams: Vec<Stream>,
 }
 
 type Request = (u32, Command);
@@ -87,7 +106,7 @@ type Request = (u32, Command);
 pub(super) struct Connection {
     writer: Arc<Mutex<Option<mpsc::Sender<Request>>>>,
     asked: Arc<AtomicU32>,
-    /// All devices are looked at, not the default ones alone.
+    /// All devices and streams are looked at, not the default devices alone.
     all: bool,
 }
 
@@ -229,6 +248,45 @@ impl Connection {
         self.ask(Command::SetDefaultSource(name));
     }
 
+    pub fn set_stream_volume(&self, id: StreamId, volumes: &[u32]) {
+        let mut volume = protocol::ChannelVolume::empty();
+        for &channel in volumes {
+            volume.push(protocol::Volume::from_u32_clamped(channel));
+        }
+        let parameters = protocol::SetStreamVolumeParams {
+            index: id.index,
+            volume,
+        };
+        self.ask(match id.direction {
+            streams::Direction::Playback => Command::SetSinkInputVolume(parameters),
+            streams::Direction::Recording => Command::SetSourceOutputVolume(parameters),
+        });
+    }
+
+    pub fn set_stream_muted(&self, id: StreamId, mute: bool) {
+        let parameters = protocol::SetStreamMuteParams {
+            index: id.index,
+            mute,
+        };
+        self.ask(match id.direction {
+            streams::Direction::Playback => Command::SetSinkInputMute(parameters),
+            streams::Direction::Recording => Command::SetSourceOutputMute(parameters),
+        });
+    }
+
+    /// Onto the sink or source that the server calls `device`.
+    pub fn move_stream(&self, id: StreamId, device: CString) {
+        let parameters = protocol::MoveStreamParams {
+            index: Some(id.index),
+            device_index: None,
+            device_name: Some(device),
+        };
+        self.ask(match id.direction {
+            streams::Direction::Playback => Command::MoveSinkInput(parameters),
+            streams::Direction::Recording => Command::MoveSourceOutput(parameters),
+        });
+    }
+
     pub fn set_output_muted(&self, output: &Device, mute: bool) {
         self.ask(Command::SetSinkMute(mute_parameters(output, mute)));
     }
@@ -327,6 +385,8 @@ enum Query {
     Source,
     Sinks,
     Sources,
+    Playing,
+    Recording,
 }
 
 #[derive(Default)]
@@ -342,6 +402,10 @@ struct Session {
     seq: u32,
     asked: BTreeMap<u32, Query>,
     found: Snapshot,
+    /// The streams of this round, before they are sifted.
+    streams: Vec<Raw>,
+    /// The number of halfling's recording mix.
+    mix_sink: Option<u32>,
     stale: bool,
     all: bool,
 }
@@ -355,10 +419,15 @@ impl Session {
             seq: 2,
             asked: BTreeMap::new(),
             found: Snapshot::default(),
+            streams: Vec::new(),
+            mix_sink: None,
             stale: false,
         };
         use protocol::SubscriptionMask as Mask;
-        let mask = Mask::SINK | Mask::SOURCE | Mask::SERVER;
+        let mut mask = Mask::SINK | Mask::SOURCE | Mask::SERVER;
+        if all {
+            mask |= Mask::SINK_INPUT | Mask::SOURCE_OUTPUT;
+        }
         let first = vec![
             session.ask(Query::Subscription, Command::Subscribe(mask)),
             session.ask(Query::Server, Command::GetServerInfo),
@@ -386,6 +455,8 @@ impl Session {
             self.stale = true;
         } else {
             self.found = Snapshot::default();
+            self.streams.clear();
+            self.mix_sink = None;
             step.send
                 .push(self.ask(Query::Server, Command::GetServerInfo));
         }
@@ -424,6 +495,8 @@ impl Session {
                         Err(error) => log::warn!("cannot read the microphone: {error}"),
                     },
                     Query::Sinks => self.found.outputs = self.choices(&mut cursor, false),
+                    Query::Playing => self.read_streams(&mut cursor, false),
+                    Query::Recording => self.read_streams(&mut cursor, true),
                     Query::Sources => self.found.inputs = self.choices(&mut cursor, true),
                 }
                 if query != Query::Subscription {
@@ -475,20 +548,27 @@ impl Session {
                 .push(self.ask(Query::Sinks, Command::GetSinkInfoList));
             step.send
                 .push(self.ask(Query::Sources, Command::GetSourceInfoList));
+            step.send
+                .push(self.ask(Query::Playing, Command::GetSinkInputInfoList));
+            step.send
+                .push(self.ask(Query::Recording, Command::GetSourceOutputInfoList));
         }
     }
 
     /// The devices of a list; of sources, without the monitors of outputs. What
     /// comes after one that cannot be read is left out.
-    fn choices(&self, cursor: &mut Cursor<&[u8]>, sources: bool) -> Vec<Choice> {
+    fn choices(&mut self, cursor: &mut Cursor<&[u8]>, sources: bool) -> Vec<Choice> {
         let mut choices = Vec::new();
         while cursor.position() < cursor.get_ref().len() as u64 {
             let read = device(cursor, self.version)
                 .and_then(|found| skip_rest(cursor, self.version).map(|()| found));
             match read {
                 Ok((device, monitor_of)) => {
-                    if !(sources && monitor_of.is_some()) {
+                    if !sources && device.name == mix::SINK {
+                        self.mix_sink = Some(device.index);
+                    } else if !(sources && (monitor_of.is_some() || device.name == mix::SINK)) {
                         choices.push(Choice {
+                            index: device.index,
                             name: device.name,
                             description: device.description,
                         });
@@ -503,10 +583,25 @@ impl Session {
         choices
     }
 
+    /// A list of streams. What comes after one that cannot be read is left
+    /// out.
+    fn read_streams(&mut self, cursor: &mut Cursor<&[u8]>, recording: bool) {
+        while cursor.position() < cursor.get_ref().len() as u64 {
+            match stream(cursor, self.version, recording) {
+                Ok(found) => self.streams.push(found),
+                Err(error) => {
+                    log::warn!("cannot read the list of audio streams: {error}");
+                    break;
+                }
+            }
+        }
+    }
+
     fn finish(&mut self, step: &mut Step) {
         if self.busy() {
             return;
         }
+        self.found.streams = streams::shown(self.streams.clone(), self.mix_sink);
         step.snapshot = Some(self.found.clone());
         if std::mem::take(&mut self.stale) {
             self.look_again(step);
@@ -553,6 +648,77 @@ fn device(cursor: &mut Cursor<&[u8]>, version: u16) -> io::Result<(Device, Optio
         muted,
     };
     Ok((device, monitor))
+}
+
+/// A sink input or source output, as the server writes it. The sound format at
+/// the end is passed over, for the same reason as a device's.
+fn stream(cursor: &mut Cursor<&[u8]>, version: u16, recording: bool) -> io::Result<Raw> {
+    let mut read = || -> Result<Raw, protocol::ProtocolError> {
+        let mut fields = protocol::TagStructReader::new(cursor, version);
+        let mut found = Raw {
+            recording,
+            adjustable: true,
+            ..Raw::default()
+        };
+        found.index = fields.read_u32()?;
+        let name = fields.read_string()?;
+        found.owner_module = fields.read_index()?;
+        let _client = fields.read_index()?;
+        found.device = fields.read_u32()?;
+        let _: protocol::SampleSpec = fields.read()?;
+        let _: protocol::ChannelMap = fields.read()?;
+        let mut volume = None;
+        if !recording {
+            volume = Some(fields.read::<protocol::ChannelVolume>()?);
+        }
+        fields.read_usec()?;
+        fields.read_usec()?;
+        fields.read_string()?;
+        fields.read_string()?;
+        if !recording {
+            found.muted = fields.read_bool()?;
+        }
+        let properties: protocol::Props = fields.read()?;
+        if version >= 19 {
+            fields.read_bool()?;
+        }
+        if recording {
+            if version >= 22 {
+                volume = Some(fields.read::<protocol::ChannelVolume>()?);
+                found.muted = fields.read_bool()?;
+                let has = fields.read_bool()?;
+                found.adjustable = fields.read_bool()? && has;
+            }
+        } else if version >= 20 {
+            let has = fields.read_bool()?;
+            found.adjustable = fields.read_bool()? && has;
+        }
+        if version >= if recording { 22 } else { 21 } {
+            fields.read_tag()?;
+            fields.read_u8()?;
+            let _: protocol::Props = fields.read()?;
+        }
+        found.volumes = volume
+            .iter()
+            .flat_map(|volume| volume.channels())
+            .map(|v| v.as_u32())
+            .collect();
+        let value = |key: &std::ffi::CStr| {
+            properties.get_bytes(key).map_or_else(String::new, |bytes| {
+                String::from_utf8_lossy(bytes.strip_suffix(&[0]).unwrap_or(bytes)).into_owned()
+            })
+        };
+        found.name = name.map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        found.app_name = value(c"application.name");
+        found.app_icon = value(c"application.icon_name");
+        found.app_id = value(c"application.id");
+        found.binary = value(c"application.process.binary");
+        found.media_name = value(c"media.name");
+        found.media_role = value(c"media.role");
+        found.link_group = value(c"node.link-group");
+        Ok(found)
+    };
+    read().map_err(invalid)
 }
 
 /// Passes over what follows [`device`] in a list.
@@ -723,7 +889,9 @@ mod tests {
             step.send[2..],
             [
                 (_, Command::GetSinkInfoList),
-                (_, Command::GetSourceInfoList)
+                (_, Command::GetSourceInfoList),
+                (_, Command::GetSinkInputInfoList),
+                (_, Command::GetSourceOutputInfoList)
             ]
         ));
         let mut second = sink();
@@ -746,7 +914,54 @@ mod tests {
             .handle(&reply(step.send[1].0, &source(None)))
             .unwrap();
         session.handle(&sinks).unwrap();
-        let found = session.handle(&sources).unwrap().snapshot.unwrap();
+        session.handle(&sources).unwrap();
+
+        let mut props = protocol::Props::new();
+        props.set(protocol::Prop::ApplicationName, c"Player");
+        props.set(protocol::Prop::MediaName, c"Song");
+        let playing = protocol::SinkInputInfo {
+            index: 12,
+            name: c"stream".into(),
+            sink_index: 3,
+            sample_spec: sink().sample_spec,
+            channel_map: sink().channel_map,
+            cvolume: sink().cvolume,
+            props: props.clone(),
+            muted: true,
+            has_volume: true,
+            volume_writable: true,
+            ..Default::default()
+        };
+        let recording = protocol::SourceOutputInfo {
+            index: 13,
+            name: c"stream".into(),
+            source_index: 7,
+            sample_spec: sink().sample_spec,
+            channel_map: sink().channel_map,
+            cvolume: sink().cvolume,
+            props,
+            has_volume: true,
+            volume_writable: false,
+            ..Default::default()
+        };
+        session
+            .handle(&reply(step.send[4].0, &vec![playing.clone(), playing]))
+            .unwrap();
+        let found = session
+            .handle(&reply(step.send[5].0, &vec![recording]))
+            .unwrap()
+            .snapshot
+            .unwrap();
+        let streams = &found.streams;
+        assert_eq!(streams.len(), 3);
+        assert_eq!(
+            (streams[0].app.as_str(), streams[0].title.as_str()),
+            ("Player", "Song")
+        );
+        assert_eq!((streams[0].id.index, streams[0].device), (12, 3));
+        assert!(streams[0].muted && streams[0].adjustable);
+        assert_eq!(streams[2].device, 7);
+        assert!(!streams[2].muted && !streams[2].adjustable);
         let names = |list: &[Choice]| -> Vec<String> {
             list.iter().map(|one| one.description.clone()).collect()
         };

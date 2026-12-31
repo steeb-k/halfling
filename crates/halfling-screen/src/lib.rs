@@ -11,6 +11,7 @@ mod indicator;
 pub mod picture;
 pub mod power;
 pub mod prompt;
+pub mod streams;
 mod widgets;
 
 pub use confirm::Confirmation;

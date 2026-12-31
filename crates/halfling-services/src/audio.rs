@@ -3,6 +3,7 @@
 
 mod mix;
 mod pulse;
+mod streams;
 
 use std::cell::RefCell;
 use std::ffi::CString;
@@ -15,6 +16,7 @@ pub use halfling_ipc::state::Audio as State;
 
 pub use self::pulse::Choice;
 use self::pulse::{Connection, Device, Snapshot};
+pub use self::streams::{Direction, Order, Row, Stream, StreamId};
 use crate::pending::{PATIENCE, Pending, close};
 use crate::store::Store;
 use crate::{Error, Subscription};
@@ -43,6 +45,7 @@ pub struct Devices {
 struct Inner {
     store: Store<State>,
     devices: Store<Devices>,
+    streams: Store<Vec<Stream>>,
     /// The latest from the server, with what has been asked of it since.
     snapshot: RefCell<Snapshot>,
     connection: Connection,
@@ -53,16 +56,12 @@ struct Inner {
 pub struct Audio(Rc<Inner>);
 
 impl Audio {
-    pub(crate) fn new() -> Self {
+    /// For a program that only follows the volume, without the other services.
+    pub fn watch() -> Self {
         Self::open(false)
     }
 
-    /// For a program that only follows the volume, without the other services.
-    pub fn watch() -> Self {
-        Self::new()
-    }
-
-    /// With the list of devices, for a program that lets one be chosen.
+    /// With the lists of devices and streams, for a program that shows them.
     pub fn with_devices() -> Self {
         Self::open(true)
     }
@@ -73,6 +72,7 @@ impl Audio {
         let inner = Rc::new(Inner {
             store: Store::new(),
             devices: Store::new(),
+            streams: Store::new(),
             snapshot: RefCell::default(),
             connection,
             requested: RefCell::default(),
@@ -88,6 +88,7 @@ impl Audio {
             while let Some(snapshot) = snapshots.next().await {
                 let Some(inner) = weak.upgrade() else { break };
                 inner.devices.publish(devices_of(&snapshot));
+                inner.streams.publish(snapshot.streams.clone());
                 inner.snapshot.replace(snapshot);
                 inner.store.invalidate();
             }
@@ -123,6 +124,59 @@ impl Audio {
         if let Ok(name) = CString::new(name) {
             self.0.connection.set_default_input(name);
         }
+    }
+
+    /// What programs play and record. Empty unless made by
+    /// [`Self::with_devices`].
+    pub fn streams(&self) -> Vec<Stream> {
+        self.0.streams.get()
+    }
+
+    pub fn subscribe_streams(&self, callback: impl Fn(&Vec<Stream>) + 'static) -> Subscription {
+        self.0.streams.subscribe(callback)
+    }
+
+    /// As [`Self::set_volume`], for one program's stream. A muted one that is
+    /// turned up is unmuted.
+    pub fn set_stream_volume(&self, id: StreamId, volume: f64) {
+        let volume = volume.clamp(0.0, 1.5);
+        let changed = self.change_stream(id, |stream| {
+            let mut level = Device::of_volumes(&stream.volumes);
+            level.set_level(volume);
+            stream.volumes = level.volumes;
+            stream.volume = volume;
+        });
+        let Some(stream) = changed else { return };
+        self.0.connection.set_stream_volume(id, &stream.volumes);
+        if stream.muted && volume > 0.0 {
+            self.set_stream_muted(id, false);
+        }
+    }
+
+    pub fn set_stream_muted(&self, id: StreamId, muted: bool) {
+        if self
+            .change_stream(id, |stream| stream.muted = muted)
+            .is_some()
+        {
+            self.0.connection.set_stream_muted(id, muted);
+        }
+    }
+
+    /// Moves a stream to the output or microphone called `device`.
+    pub fn move_stream(&self, id: StreamId, device: &str) {
+        if let Ok(device) = CString::new(device) {
+            self.0.connection.move_stream(id, device);
+        }
+    }
+
+    /// Shows what was asked for at once.
+    fn change_stream(&self, id: StreamId, change: impl FnOnce(&mut Stream)) -> Option<Stream> {
+        let mut streams = self.0.streams.get();
+        let stream = streams.iter_mut().find(|stream| stream.id == id)?;
+        change(stream);
+        let changed = stream.clone();
+        self.0.streams.publish(streams);
+        Some(changed)
     }
 
     /// What a recorder is to listen to.
