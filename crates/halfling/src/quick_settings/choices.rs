@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use halfling_services::network::{Attempt, Phase, Security, WifiNetwork};
+use halfling_services::network::{Attempt, Phase, Security, WifiNetwork, visible_name};
 use halfling_services::{bluetooth, network, power_profile};
 
 use super::lists::List;
@@ -59,15 +59,6 @@ fn key(network: &WifiNetwork) -> String {
     format!("{} {:?}", network.security == Security::Open, network.ssid)
 }
 
-/// What to call a network: some have a name nobody can see.
-pub fn title(network: &WifiNetwork) -> &str {
-    if network.name.trim().is_empty() {
-        "Network with a blank name"
-    } else {
-        &network.name
-    }
-}
-
 fn signal(strength: u8) -> (&'static str, &'static str) {
     match strength {
         70.. => ("network-wireless-signal-excellent-symbolic", "Strong"),
@@ -81,7 +72,10 @@ fn signal(strength: u8) -> (&'static str, &'static str) {
 pub fn networks(snapshot: &network::Snapshot) -> Choices {
     let details = &snapshot.details;
     let error = match &snapshot.attempt {
-        Attempt::Failed(name, why) => Some(format!("Could not connect to {name}. {why}")),
+        Attempt::Failed(name, why) => Some(format!(
+            "Could not connect to {}. {why}",
+            visible_name(name)
+        )),
         _ => snapshot.error.clone(),
     };
     if !details.wifi_enabled || !details.wifi_allowed {
@@ -128,7 +122,7 @@ pub fn networks(snapshot: &network::Snapshot) -> Choices {
             Item {
                 key: key(network),
                 icon,
-                title: title(network).into(),
+                title: visible_name(&network.name).into(),
                 subtitle: if network.phase == Some(Phase::Connecting) {
                     state.into()
                 } else {
@@ -164,7 +158,7 @@ pub fn rescan(open: Option<List>, snapshot: &network::Snapshot) -> Rescan {
         Rescan::Stop
     } else if !snapshot.details.wifi_enabled
         || !snapshot.details.wifi_allowed
-        || matches!(snapshot.attempt, Attempt::Connecting(_))
+        || (snapshot.details.networks.iter()).any(|n| n.phase == Some(Phase::Connecting))
     {
         Rescan::Wait
     } else {
@@ -507,21 +501,21 @@ mod tests {
 
     #[test]
     fn networks_are_looked_for_only_while_somebody_looks() {
-        let mut snapshot = around(vec![]);
-        // Ten seconds a step: the list, Wi-Fi, an attempt.
+        let mut snapshot = around(vec![wifi("home", Security::Wpa, true)]);
+        // Ten seconds a step: the list, Wi-Fi, how far a connection is.
         let open = Some(List::Networks);
-        let connecting = || Attempt::Connecting("home".into());
+        let (connecting, connected) = (Some(Phase::Connecting), Some(Phase::Connected));
         let steps = [
-            (open, true, Attempt::None, Rescan::Scan),
-            (open, true, connecting(), Rescan::Wait),
-            (open, false, Attempt::None, Rescan::Wait),
-            (open, true, Attempt::None, Rescan::Scan),
-            (Some(List::Devices), true, Attempt::None, Rescan::Stop),
-            (None, true, Attempt::None, Rescan::Stop),
+            (open, true, None, Rescan::Scan),
+            (open, true, connecting, Rescan::Wait),
+            (open, true, connected, Rescan::Scan),
+            (open, false, None, Rescan::Wait),
+            (Some(List::Devices), true, None, Rescan::Stop),
+            (None, true, None, Rescan::Stop),
         ];
-        for (list, enabled, attempt, expected) in steps {
+        for (list, enabled, phase, expected) in steps {
             snapshot.details.wifi_enabled = enabled;
-            snapshot.attempt = attempt;
+            snapshot.details.networks[0].phase = phase;
             assert_eq!(rescan(list, &snapshot), expected);
         }
     }

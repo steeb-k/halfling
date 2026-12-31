@@ -32,6 +32,15 @@ use crate::pending::{PATIENCE, Pending};
 use crate::store::Store;
 use crate::{Error, Secret, Subscription, bus, dbus};
 
+/// What to call a network: some have a name nobody can see.
+pub fn visible_name(name: &str) -> &str {
+    if name.trim().is_empty() {
+        "Network with a blank name"
+    } else {
+        name
+    }
+}
+
 const NAME: &str = "org.freedesktop.NetworkManager";
 const PATH: &str = "/org/freedesktop/NetworkManager";
 /// Where its object manager is.

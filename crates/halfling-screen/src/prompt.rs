@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use halfling_services::Secret;
 use halfling_services::bluetooth::{Answer, Ask, PairingRequest};
-use halfling_services::network::{SecretKind, SecretRequest};
+use halfling_services::network::{SecretKind, SecretRequest, visible_name};
 
 /// The choice that goes on, and the one that does not.
 pub const YES: &str = "yes";
@@ -70,7 +70,7 @@ impl Question {
             Some(problem) => format!("{problem}."),
             None => "Enter the network's password.".into(),
         };
-        Self::of(name.into(), body, Input::Password, "Connect")
+        Self::of(visible_name(name).into(), body, Input::Password, "Connect")
     }
 
     /// For what NetworkManager wants typed.
@@ -85,7 +85,8 @@ impl Question {
         } else {
             body
         };
-        Self::of(request.name.clone(), body, Input::Password, "Connect")
+        let name = visible_name(&request.name).into();
+        Self::of(name, body, Input::Password, "Connect")
     }
 
     /// For what BlueZ wants of a pairing with the device called `name`.

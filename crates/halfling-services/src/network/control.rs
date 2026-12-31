@@ -26,6 +26,8 @@ const FAILED: u32 = 120;
 // And an active connection's.
 const ACTIVE_UP: u32 = 2;
 const ACTIVE_ENDED: u32 = 4;
+/// Why it ended: disconnected, or its settings deleted, by somebody.
+const ENDED_ON_PURPOSE: [u32; 2] = [2, 11];
 
 /// Why something did not work, in words for a person.
 pub fn explain(failure: &Failure) -> String {
@@ -595,11 +597,20 @@ impl Control {
     /// device, such as a VPN, comes up or fails there.
     pub fn active_state(&self, active: &str, new: u32, why: u32) {
         let mut state = self.state.borrow_mut();
-        let ours = state
-            .running
-            .as_ref()
-            .is_some_and(|r| r.device == "/" && r.active.as_deref() == Some(active));
-        if !ours || !matches!(new, ACTIVE_UP | ACTIVE_ENDED) {
+        let of_device = match &state.running {
+            Some(running) if running.active.as_deref() == Some(active) => running.device != "/",
+            _ => return,
+        };
+        // The device tells how it went, but not that somebody called it off in
+        // another program.
+        if of_device && new == ACTIVE_ENDED && ENDED_ON_PURPOSE.contains(&why) {
+            state.running = None;
+            state.attempt = Attempt::None;
+            drop(state);
+            (self.changed)();
+            return;
+        }
+        if of_device || !matches!(new, ACTIVE_UP | ACTIVE_ENDED) {
             return;
         }
         let Some(running) = state.running.take() else {
@@ -739,6 +750,19 @@ mod tests {
         assert_eq!(fake.methods(), ["AddAndActivateConnection"]);
         control.dismiss();
         assert_eq!(control.attempt(), Attempt::None);
+    }
+
+    #[test]
+    fn an_attempt_called_off_elsewhere_is_over() {
+        for (why, over) in [(2, true), (11, true), (9, false)] {
+            let (fake, control) = setup();
+            connect(&control);
+            fake.answer("AddAndActivateConnection", paths("/s/9", "/a/1"));
+            control.active_state("/a/0", ACTIVE_ENDED, why);
+            assert!(matches!(control.attempt(), Attempt::Connecting(_)));
+            control.active_state("/a/1", ACTIVE_ENDED, why);
+            assert_eq!(control.attempt() == Attempt::None, over, "{why}");
+        }
     }
 
     #[test]

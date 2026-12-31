@@ -26,9 +26,7 @@ use halfling_services::{
 };
 use relm4::adw;
 
-pub use choices::{
-    NetworkPick, Rescan, double_press, pick_network, rescan, still_there, title as network_title,
-};
+pub use choices::{NetworkPick, Rescan, double_press, pick_network, rescan, still_there};
 pub use lists::List;
 pub use model::{StatusClick, corner};
 

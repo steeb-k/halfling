@@ -21,7 +21,7 @@ use relm4::gtk;
 
 use super::{Msg, Shell};
 use crate::quick_settings::{
-    List, NetworkPick, Rescan, double_press, network_title, pick_network, rescan, still_there,
+    List, NetworkPick, Rescan, double_press, pick_network, rescan, still_there,
 };
 use crate::session::{self, SessionAction};
 
@@ -258,7 +258,7 @@ impl Shell {
         if let Some(joining) = &self.system_state.joining {
             return Some((
                 About::Joining(joining.id),
-                Question::password(network_title(&joining.network), joining.problem.as_deref()),
+                Question::password(&joining.network.name, joining.problem.as_deref()),
             ));
         }
         if let Some(request) = self.services.network.secret_requests().first() {
