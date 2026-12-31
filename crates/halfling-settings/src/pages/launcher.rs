@@ -40,7 +40,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["launcher", "overview_search"],
         title: "Type to search in the overview",
-        subtitle: "Typing while the overview is open starts an application search",
+        subtitle: "Typing right after you open the overview searches applications; needs halfling's niri",
         kind: Kind::Switch {
             get: |config| config.launcher.overview_search,
         },

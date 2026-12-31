@@ -206,6 +206,8 @@ pub struct Shell {
     launcher: Launcher,
     /// The output the launcher waits on for typing in the overview.
     standby_output: Option<String>,
+    /// Whether it may, since the overview was opened.
+    overview_arm: crate::launcher::arm::Arm,
     /// The launcher has been on screen once, so that waiting starts quickly.
     launcher_warmed: bool,
     picker: Picker,
@@ -322,6 +324,7 @@ impl SimpleComponent for Shell {
             center_click: StatusClick::default(),
             launcher: Launcher::new(&input, usage.clone()),
             standby_output: None,
+            overview_arm: Default::default(),
             launcher_warmed: false,
             picker: Picker::new(&input),
             rule_picker: RulePicker::new(&input),

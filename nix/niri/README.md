@@ -18,6 +18,7 @@ own source tag.
 | `0010-power-key-reload` | The power key inhibitor follows `disable-power-key-handling` on a config reload |
 | `0011-key-repeat-focus` | A held key stops repeating when the keyboard focus moves to another surface, which is not told of it either |
 | `0012-maximize-request-column` | `maximize-request-fills-column`: a window's maximize request toggles the column's full width, as `maximize-column` does |
+| `0013-overview-search-guard` | `focus-on-type-in-overview` acts only in an overview the user opened, and only while nothing has asked for the keyboard since |
 
 Each file starts with what it adds, why, what uses it and how to detect it.
 There is no `0003`: niri 26.12 does what it did (`send_notification` /

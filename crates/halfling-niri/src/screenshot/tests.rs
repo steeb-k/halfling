@@ -40,6 +40,7 @@ const ALL: Features = Features {
     swipe_lock: false,
     swipe_lock_only: false,
     maximize_request: false,
+    overview_guard: false,
     swipe_progress: false,
 };
 

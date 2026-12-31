@@ -2,7 +2,7 @@
 //! them and answering `halflingctl apps`.
 
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use halfling_ipc::Response;
 use halfling_ipc::apps::{ActionEntry, AppEntry, LauncherAction};
@@ -11,6 +11,7 @@ use halfling_services::apps::{self, App, Environment, SessionBus, Spawner, Start
 
 use super::{Msg, Shell};
 use crate::launcher::LauncherMsg;
+use crate::launcher::arm::Facts;
 use crate::panels::Panel;
 use halfling_config::watch;
 
@@ -63,15 +64,31 @@ impl Shell {
     }
 
     /// Has the launcher wait for typing while the overview is open and nothing
-    /// else of halfling's is.
+    /// has asked for the keyboard since it was opened.
     pub(super) fn sync_standby(&mut self) {
-        let wanted = waits_for_typing(
-            self.config.launcher.overview_search,
-            self.snapshot.overview,
-            // What is typed at a password prompt is not to appear in a search.
-            self.session_lock.locked || self.snapshot.password_prompt,
-            self.open_panel(),
+        // Without the patch the key may be gone before halfling hears of the
+        // window it was meant for.
+        let set = self.config.launcher.overview_search && self.niri_features.overview_guard;
+        let open = self.open_panel();
+        let locked = self.session_lock.locked;
+        let armed = self.overview_arm.see(
+            Facts {
+                overview: self.snapshot.overview,
+                focused: self.snapshot.focused(),
+                windows: &self.snapshot.windows,
+                urgent: &self.snapshot.urgent,
+                barred: locked
+                    || self.snapshot.password_prompt
+                    || open.is_some_and(|panel| panel != Panel::Launcher),
+            },
+            Instant::now(),
         );
+        // What was opened by typing goes when something else asks for the
+        // keyboard, and what was typed with it.
+        if self.snapshot.overview && !armed && self.launcher.opened_by_typing() {
+            self.launcher.hide();
+        }
+        let wanted = waits_for_typing(set, armed, self.open_panel());
         let output = wanted
             .then(|| self.snapshot.focused().map(|(name, _)| name.to_owned()))
             .flatten();
@@ -87,7 +104,7 @@ impl Shell {
         self.standby_output = output;
         if !self.launcher_warmed
             && !wanted
-            && self.config.launcher.overview_search
+            && set
             && self.apps.is_some()
             && self.snapshot.focused().is_some()
             && !self.session_lock.locked
@@ -235,8 +252,8 @@ fn leaves_overview(started: &Started) -> bool {
 }
 
 /// Whether the launcher is to wait for typing.
-fn waits_for_typing(set: bool, overview: bool, barred: bool, open: Option<Panel>) -> bool {
-    set && overview && !barred && open.is_none()
+fn waits_for_typing(set: bool, armed: bool, open: Option<Panel>) -> bool {
+    set && armed && open.is_none()
 }
 
 #[cfg(test)]
@@ -251,13 +268,28 @@ mod tests {
     }
 
     #[test]
-    fn typing_is_waited_for_only_in_a_bare_overview() {
-        assert!(waits_for_typing(true, true, false, None));
-        assert!(!waits_for_typing(false, true, false, None));
-        assert!(!waits_for_typing(true, false, false, None));
-        assert!(!waits_for_typing(true, true, true, None));
+    fn typing_is_waited_for_only_while_armed_and_nothing_is_open() {
+        assert!(waits_for_typing(true, true, None));
+        assert!(!waits_for_typing(false, true, None));
+        assert!(!waits_for_typing(true, false, None));
         for panel in [Panel::Launcher, Panel::QuickSettings, Panel::Clipboard] {
-            assert!(!waits_for_typing(true, true, false, Some(panel)));
+            assert!(!waits_for_typing(true, true, Some(panel)));
+        }
+    }
+
+    /// What is typed is not logged: the launcher's own code logs nothing.
+    #[test]
+    fn the_launcher_logs_nothing_it_is_given() {
+        for source in [
+            include_str!("../launcher/mod.rs"),
+            include_str!("../launcher/keys.rs"),
+            include_str!("../launcher/rows.rs"),
+            include_str!("../launcher/icons.rs"),
+            include_str!("../launcher/arm.rs"),
+        ] {
+            for way in ["log::", "print!", "println!", "dbg!"] {
+                assert!(!source.contains(way), "{way}");
+            }
         }
     }
 }

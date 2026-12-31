@@ -12,6 +12,8 @@ pub struct Snapshot {
     pub outputs: BTreeMap<String, OutputState>,
     /// The ids of every window there is.
     pub windows: BTreeSet<u64>,
+    /// Those that ask for attention.
+    pub urgent: BTreeSet<u64>,
     /// Whether the overview is open.
     pub overview: bool,
     /// The window in front on the focused workspace asks for a password.
@@ -78,6 +80,10 @@ impl Tracker {
 
         let mut snapshot = Snapshot {
             windows: self.state.windows.windows.keys().copied().collect(),
+            urgent: (self.state.windows.windows.values())
+                .filter(|window| window.is_urgent)
+                .map(|window| window.id)
+                .collect(),
             overview: self.state.overview.is_open,
             ..Snapshot::default()
         };
@@ -206,6 +212,18 @@ mod tests {
                 &format!(r#"{{"OverviewOpenedOrClosed":{{"is_open":{open}}}}}"#),
             );
             assert_eq!(tracker.snapshot().overview, open);
+        }
+    }
+
+    #[test]
+    fn urgency_is_followed() {
+        let mut tracker = two_outputs();
+        for urgent in [true, false] {
+            apply(
+                &mut tracker,
+                &format!(r#"{{"WindowUrgencyChanged":{{"id":11,"urgent":{urgent}}}}}"#),
+            );
+            assert_eq!(tracker.snapshot().urgent.contains(&11), urgent);
         }
     }
 

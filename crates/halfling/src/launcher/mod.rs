@@ -5,6 +5,7 @@
 //! The surface covers the output so that a click outside the card, which closes
 //! it, can be seen: with the keyboard held exclusively there is no other sign.
 
+pub mod arm;
 pub mod icons;
 pub mod keys;
 pub mod rows;
@@ -300,6 +301,12 @@ impl Launcher {
         entry.set_placeholder_text(Some("Search applications"));
         entry.update_property(&[Property::Label("Search applications")]);
         card.append(&entry);
+        // What was typed is not to come back, by undo or from what an input
+        // method learned: it may have been meant for somewhere else.
+        if let Some(text) = entry.delegate().and_downcast::<gtk::Text>() {
+            text.set_enable_undo(false);
+            text.set_input_hints(gtk::InputHints::PRIVATE);
+        }
 
         let message = gtk::Label::new(None);
         message.add_css_class("error");
@@ -482,6 +489,14 @@ impl Launcher {
     /// Whether it is open; standing by is not.
     pub fn visible(&self) -> bool {
         matches!(self.0.mode.get(), Mode::Open { .. })
+    }
+
+    /// Whether it is open because of typing in the overview.
+    pub fn opened_by_typing(&self) -> bool {
+        self.0.mode.get()
+            == Mode::Open {
+                from_overview: true,
+            }
     }
 
     /// Opens it, on the output niri has focused, with nothing typed.

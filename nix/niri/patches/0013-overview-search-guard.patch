@@ -1,0 +1,851 @@
+`focus-on-type-in-overview` acts only in an overview that the user opened (a
+bind, the swipe, a hot corner; not IPC), and only while nothing has asked for
+the keyboard since: no window mapped, asked for activation or set urgent, no
+change of the window in front, no other surface taking the keyboard. It stays
+off until the user opens the overview again. It does not act either while the
+window in front was mapped or activated in the last 5 seconds, has a parent or
+is of a fixed height.
+
+Why: what is typed at a password prompt must not go into a search field. Only
+niri can tell this without a race, as it handles the window and the key.
+
+Used by: crates/halfling-niri/src/render.rs writes the rule, and
+crates/halfling/src/app/launcher.rs waits for typing, only with this patch.
+
+Present at run time: the `Features` IPC request lists "overview-search-guard".
+
+diff --git a/src/handlers/compositor.rs b/src/handlers/compositor.rs
+index 1a9672d..893d3a5 100644
+--- a/src/handlers/compositor.rs
++++ b/src/handlers/compositor.rs
+@@ -231,6 +231,7 @@ impl CompositorHandler for State {
+                         activate,
+                     );
+                     let output = output.cloned();
++                    self.niri.disarm_overview_search();
+ 
+                     // The window state cannot contain Fullscreen and Maximized at once. Therefore,
+                     // if the window ended up fullscreen, then we only know that it is also
+diff --git a/src/handlers/layer_shell.rs b/src/handlers/layer_shell.rs
+index d9edfe3..4d65bca 100644
+--- a/src/handlers/layer_shell.rs
++++ b/src/handlers/layer_shell.rs
+@@ -164,6 +164,16 @@ impl State {
+                 }
+             }
+ 
++            // Another surface that wants the keyboard is asking for it.
++            let takes_keys = layer.cached_state().keyboard_interactivity
++                != wlr_layer::KeyboardInteractivity::None;
++            if was_unmapped && takes_keys {
++                let mapped = self.niri.mapped_layer_surfaces.get(layer);
++                if !mapped.is_some_and(|mapped| mapped.rules().focus_on_type_in_overview) {
++                    self.niri.disarm_overview_search();
++                }
++            }
++
+             // Give focus to newly mapped on-demand surfaces. Some launchers like lxqt-runner rely
+             // on this behavior. While this behavior doesn't make much sense for other clients like
+             // panels, the consensus seems to be that it's not a big deal since panels generally
+diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
+index bdcd35a..e0b21e5 100644
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -981,6 +981,8 @@ impl XdgActivationHandler for State {
+         if token_data.timestamp.elapsed() < XDG_ACTIVATION_TOKEN_TIMEOUT {
+             if let Some((mapped, _)) = self.niri.layout.find_window_and_output_mut(&surface) {
+                 let window = mapped.window.clone();
++                mapped.note_asked();
++                self.niri.overview_search = None;
+                 match mapped.rules().on_xdg_activate {
+                     Some(niri_config::OnXdgActivate::Ignore) => {}
+                     Some(niri_config::OnXdgActivate::SetUrgent) => {
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 201652b..32ab6c2 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -943,7 +943,7 @@ impl State {
+             return;
+         };
+ 
+-        self.do_action(action, allowed_when_locked, time);
++        self.by_the_user(|state| state.do_action(action, allowed_when_locked, time));
+     }
+ 
+     /// Forgets all held inputs, running the release actions of anything that was still held.
+@@ -2820,21 +2820,27 @@ impl State {
+             Action::StopCast(session_id) => {
+                 self.niri.stop_cast(CastSessionId::from(session_id));
+             }
++            // Disarmed here, as these may come over IPC. What the user did arms
++            // it again, in by_the_user().
+             Action::ToggleOverview => {
+                 self.niri.layout.toggle_overview();
++                self.niri.disarm_overview_search();
+                 self.niri.queue_redraw_all();
+             }
+             Action::OpenOverview => {
+                 if self.niri.layout.open_overview() {
++                    self.niri.disarm_overview_search();
+                     self.niri.queue_redraw_all();
+                 }
+             }
+             Action::CloseOverview => {
+                 if self.niri.layout.close_overview() {
++                    self.niri.disarm_overview_search();
+                     self.niri.queue_redraw_all();
+                 }
+             }
+             Action::ToggleWindowUrgent(id) => {
++                self.niri.disarm_overview_search();
+                 let window = self
+                     .niri
+                     .layout
+@@ -2847,6 +2853,7 @@ impl State {
+                 self.niri.queue_redraw_all();
+             }
+             Action::SetWindowUrgent(id) => {
++                self.niri.disarm_overview_search();
+                 let window = self
+                     .niri
+                     .layout
+@@ -3351,7 +3358,7 @@ impl State {
+                     .with_grab(|_, grab| grab_allows_hot_corner(grab))
+                     .unwrap_or(true)
+             {
+-                self.niri.layout.toggle_overview();
++                self.by_the_user(|state| state.niri.layout.toggle_overview());
+             }
+             self.niri.pointer_inside_hot_corner = true;
+         }
+@@ -3445,7 +3452,7 @@ impl State {
+                     .with_grab(|_, grab| grab_allows_hot_corner(grab))
+                     .unwrap_or(true)
+             {
+-                self.niri.layout.toggle_overview();
++                self.by_the_user(|state| state.niri.layout.toggle_overview());
+             }
+             self.niri.pointer_inside_hot_corner = true;
+         }
+@@ -4892,7 +4899,8 @@ impl State {
+             handled = true;
+         }
+ 
+-        let res = self.niri.layout.overview_gesture_end();
++        let mut res = false;
++        self.by_the_user(|state| res = state.niri.layout.overview_gesture_end());
+         if res {
+             self.niri.queue_redraw_all();
+             handled = true;
+@@ -5327,6 +5335,12 @@ impl State {
+             return false;
+         }
+ 
++        // Nothing has asked for the keyboard since the user opened the overview.
++        let focus = self.niri.keyboard_focus.clone();
++        if !self.niri.check_overview_search(&focus) {
++            return false;
++        }
++
+         if !keysym.is_some_and(is_typed_keysym) {
+             return false;
+         }
+diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
+index 546912f..7542606 100644
+--- a/src/input/swipe_split.rs
++++ b/src/input/swipe_split.rs
+@@ -252,7 +252,9 @@ impl State {
+         if let Some(output) = self.niri.layout.view_offset_gesture_end(Some(true)) {
+             self.niri.queue_redraw(&output);
+         }
+-        if self.niri.layout.overview_gesture_end() {
++        let mut moved = false;
++        self.by_the_user(|state| moved = state.niri.layout.overview_gesture_end());
++        if moved {
+             self.niri.queue_redraw_all();
+         }
+         self.niri.split_swipe = Some(SplitSwipe::Inert);
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index 6299cde..b1aa4ac 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -52,6 +52,7 @@ const FEATURES: &[&str] = &[
+     "swipe-lock",
+     "swipe-lock-only",
+     "maximize-request-column",
++    "overview-search-guard",
+ ];
+ 
+ pub struct IpcServer {
+diff --git a/src/lib.rs b/src/lib.rs
+index c0b1c13..2a8ab4e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -16,6 +16,7 @@ pub mod ipc;
+ pub mod layer;
+ pub mod layout;
+ pub mod niri;
++pub mod overview_search;
+ pub mod protocols;
+ pub mod render_helpers;
+ pub mod rubber_band;
+diff --git a/src/niri.rs b/src/niri.rs
+index 0e56191..8de8f38 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -388,6 +388,8 @@ pub struct Niri {
+     pub bind_repeat_timer: Option<RegistrationToken>,
+     pub key_repeat: KeyRepeat<State>,
+     pub keyboard_focus: KeyboardFocus,
++    /// Whether `focus-on-type-in-overview` may act.
++    pub overview_search: Option<crate::overview_search::Armed>,
+     pub layer_shell_on_demand_focus: Option<LayerSurface>,
+     pub idle_inhibiting_surfaces: HashSet<WlSurface>,
+     pub is_fdo_idle_inhibited: Arc<AtomicBool>,
+@@ -1546,6 +1548,8 @@ impl State {
+             KeyboardFocus::Layout { surface: None }
+         };
+ 
++        self.niri.check_overview_search(&focus);
++
+         let keyboard = self.niri.seat.get_keyboard().unwrap();
+         if self.niri.keyboard_focus != focus {
+             trace!(
+@@ -3198,6 +3202,7 @@ impl Niri {
+ 
+             seat,
+             keyboard_focus: KeyboardFocus::Layout { surface: None },
++            overview_search: None,
+             layer_shell_on_demand_focus: None,
+             idle_inhibiting_surfaces: HashSet::new(),
+             is_fdo_idle_inhibited: Arc::new(AtomicBool::new(false)),
+diff --git a/src/overview_search.rs b/src/overview_search.rs
+new file mode 100644
+index 0000000..d64d631
+--- /dev/null
++++ b/src/overview_search.rs
+@@ -0,0 +1,99 @@
++//! When a key typed in the overview may be handed to a
++//! `focus-on-type-in-overview` layer surface.
++//!
++//! What is typed at a prompt must not end up elsewhere, so the rule only acts in
++//! an overview that the user opened, and only while nothing has asked for the
++//! keyboard since. Once that no longer holds, it does not act until the user
++//! opens the overview again.
++
++use std::time::Duration;
++
++use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
++use smithay::wayland::compositor::with_states;
++use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface};
++
++use crate::niri::{KeyboardFocus, Niri, State};
++use crate::utils::get_monotonic_time;
++use crate::window::mapped::MappedId;
++use crate::window::Mapped;
++
++/// A window that was mapped or asked for activation this recently may be a
++/// prompt that the user is about to answer.
++const RECENT: Duration = Duration::from_secs(5);
++
++/// Present while the rule may act.
++#[derive(Debug)]
++pub struct Armed {
++    /// The window in front when the user opened the overview.
++    window: Option<MappedId>,
++}
++
++/// Windows with a parent, or of a fixed height, which niri floats by default.
++fn is_dialog(toplevel: &ToplevelSurface) -> bool {
++    if toplevel.parent().is_some() {
++        return true;
++    }
++
++    with_states(toplevel.wl_surface(), |state| {
++        let mut guard = state.cached_state.get::<SurfaceCachedState>();
++        let current = guard.current();
++        current.min_size.h > 0 && current.min_size.h == current.max_size.h
++    })
++}
++
++fn may_be_a_prompt(mapped: &Mapped) -> bool {
++    get_monotonic_time().saturating_sub(mapped.asked_at()) < RECENT || is_dialog(mapped.toplevel())
++}
++
++impl State {
++    /// Runs something the user did. If that opened the overview, arms the rule.
++    pub fn by_the_user(&mut self, action: impl FnOnce(&mut Self)) {
++        let was_open = self.niri.layout.is_overview_open();
++        action(self);
++        if !was_open && self.niri.layout.is_overview_open() {
++            self.niri.arm_overview_search();
++        }
++    }
++}
++
++impl Niri {
++    fn arm_overview_search(&mut self) {
++        let front = self.layout.focus();
++        self.overview_search = (!front.is_some_and(may_be_a_prompt)).then(|| Armed {
++            window: front.map(Mapped::id),
++        });
++    }
++
++    /// Until the user next opens the overview.
++    pub fn disarm_overview_search(&mut self) {
++        self.overview_search = None;
++    }
++
++    fn is_search_surface(&self, surface: &WlSurface) -> bool {
++        self.mapped_layer_surfaces.iter().any(|(layer, mapped)| {
++            layer.wl_surface() == surface && mapped.rules().focus_on_type_in_overview
++        })
++    }
++
++    /// Disarms the rule if the window in front or the keyboard focus is no
++    /// longer as it was, and returns whether it may still act.
++    pub fn check_overview_search(&mut self, focus: &KeyboardFocus) -> bool {
++        let Some(armed) = &self.overview_search else {
++            return false;
++        };
++
++        let same_window = self.layout.focus().map(Mapped::id) == armed.window;
++        let undisturbed = match focus {
++            KeyboardFocus::Overview => true,
++            // What the rule itself focused.
++            KeyboardFocus::LayerShell { surface } => self.is_search_surface(surface),
++            _ => false,
++        };
++
++        let holds = self.layout.is_overview_open() && same_window && undisturbed;
++        if !holds {
++            self.disarm_overview_search();
++        }
++        holds
++    }
++}
+diff --git a/src/tests/key_repeat.rs b/src/tests/key_repeat.rs
+index b09ff76..5f3d96f 100644
+--- a/src/tests/key_repeat.rs
++++ b/src/tests/key_repeat.rs
+@@ -392,7 +392,7 @@ fn modifiers_are_passed_on_and_held_keys_are_not() {
+ fn typing_in_the_overview_repeats_into_the_surface_it_focuses() {
+     let (mut f, id) = set_up();
+     f.niri_state()
+-        .do_action(Action::OpenOverview, false, InputTime::now());
++        .by_the_user(|state| state.do_action(Action::OpenOverview, false, InputTime::now()));
+     let panel = layer(&mut f, id, KeyboardInteractivity::None);
+     let layer = f.client(id).layer(&panel);
+     layer.set_configure_props(LayerConfigureProps {
+diff --git a/src/tests/layer_shell.rs b/src/tests/layer_shell.rs
+index 8f81740..d327150 100644
+--- a/src/tests/layer_shell.rs
++++ b/src/tests/layer_shell.rs
+@@ -397,7 +397,8 @@ fn focus_on_type_in_overview() {
+     let id = f.add_client();
+ 
+     // Open the overview.
+-    f.niri().layout.toggle_overview();
++    f.niri_state()
++        .by_the_user(|state| state.niri.layout.toggle_overview());
+ 
+     // Spawn a None->OnDemand layer surface (no automatic keyboard focus).
+     let layer = f.client(id).create_layer(None, Layer::Overlay, "");
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index 8a63510..290cf45 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -10,6 +10,7 @@ mod binds;
+ mod floating;
+ mod fullscreen;
+ mod key_repeat;
++mod overview_search;
+ mod layer_shell;
+ mod maximize_request;
+ mod pointer_warping;
+diff --git a/src/tests/overview_search.rs b/src/tests/overview_search.rs
+new file mode 100644
+index 0000000..cc8b724
+--- /dev/null
++++ b/src/tests/overview_search.rs
+@@ -0,0 +1,428 @@
++//! `focus-on-type-in-overview` acts only in an overview that the user opened,
++//! and only while nothing has asked for the keyboard since.
++
++use niri_config::{Action, Bind, BoundAction, Config, Key, Modifiers, Trigger};
++use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
++use smithay::input::keyboard::Keysym;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
++use smithay::wayland::xdg_activation::{XdgActivationHandler as _, XdgActivationToken};
++use wayland_client::protocol::wl_surface::WlSurface;
++
++use crate::tests::client::{ClientId, LayerConfigureProps};
++use crate::tests::fixture::Fixture;
++use crate::tests::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
++
++// XKB key code.
++const A: u32 = 38;
++
++const CONFIG: &str = r#"
++layer-rule {
++    match namespace="^search$"
++    focus-on-type-in-overview true
++}
++"#;
++
++struct Setup {
++    f: Fixture,
++    id: ClientId,
++    search: WlSurface,
++}
++
++fn layer(
++    f: &mut Fixture,
++    id: ClientId,
++    namespace: &str,
++    interactivity: KeyboardInteractivity,
++) -> WlSurface {
++    let layer = f.client(id).create_layer(None, Layer::Overlay, namespace);
++    let surface = layer.surface.clone();
++    layer.set_configure_props(LayerConfigureProps {
++        size: Some((100, 100)),
++        kb_interactivity: Some(KeyboardInteractivity::None),
++        ..Default::default()
++    });
++    layer.commit();
++    f.roundtrip(id);
++    let layer = f.client(id).layer(&surface);
++    layer.attach_new_buffer();
++    layer.set_size(100, 100);
++    layer.ack_last_and_commit();
++    layer.set_configure_props(LayerConfigureProps {
++        kb_interactivity: Some(interactivity),
++        ..Default::default()
++    });
++    layer.commit();
++    f.double_roundtrip(id);
++    surface
++}
++
++/// A surface that asks for the keyboard from the start, mapped and gone again.
++fn comes_and_goes(f: &mut Fixture, id: ClientId, interactivity: KeyboardInteractivity) {
++    let layer = f.client(id).create_layer(None, Layer::Overlay, "prompt");
++    let surface = layer.surface.clone();
++    layer.set_configure_props(LayerConfigureProps {
++        size: Some((100, 100)),
++        kb_interactivity: Some(interactivity),
++        ..Default::default()
++    });
++    layer.commit();
++    f.roundtrip(id);
++    let layer = f.client(id).layer(&surface);
++    layer.attach_new_buffer();
++    layer.set_size(100, 100);
++    layer.ack_last_and_commit();
++    f.double_roundtrip(id);
++    let layer = f.client(id).layer(&surface);
++    layer.surface.attach(None, 0, 0);
++    layer.commit();
++    f.double_roundtrip(id);
++}
++
++fn window(f: &mut Fixture, id: ClientId, before_mapping: impl FnOnce(&mut Fixture)) -> WlSurface {
++    let window = f.client(id).create_window();
++    let surface = window.surface.clone();
++    window.commit();
++    f.roundtrip(id);
++    before_mapping(f);
++    let window = f.client(id).window(&surface);
++    window.attach_new_buffer();
++    window.ack_last_and_commit();
++    f.double_roundtrip(id);
++    surface
++}
++
++/// A window that has been there for a while, and a search surface that stands by.
++fn set_up() -> Setup {
++    let mut f = Fixture::with_config(Config::parse_mem(CONFIG).unwrap());
++    f.add_output(1, (1920, 1080));
++    let id = f.add_client();
++    f.roundtrip(id);
++    window(&mut f, id, |_| ());
++    let search = layer(&mut f, id, "search", KeyboardInteractivity::OnDemand);
++    // It took the keyboard by mapping; hand it back.
++    f.niri().layer_shell_on_demand_focus = None;
++    f.double_roundtrip(id);
++    age(&mut f);
++    let mut setup = Setup { f, id, search };
++    setup.got();
++    setup
++}
++
++fn age(f: &mut Fixture) {
++    for ws in f.niri().layout.workspaces_mut() {
++        for window in ws.windows_mut() {
++            window.forget_asked_at();
++        }
++    }
++}
++
++impl Setup {
++    fn user_opens(&mut self) {
++        self.f
++            .niri_state()
++            .by_the_user(|state| state.do_action(Action::OpenOverview, false, InputTime::now()));
++        self.f.double_roundtrip(self.id);
++    }
++
++    fn action(&mut self, action: Action) {
++        self.f
++            .niri_state()
++            .do_action(action, false, InputTime::now());
++        self.f.double_roundtrip(self.id);
++    }
++
++    fn close(&mut self) {
++        self.action(Action::CloseOverview);
++    }
++
++    /// Without the client having been answered since.
++    fn send(&mut self, state: KeyState) {
++        self.f
++            .niri_state()
++            .process_input_event(InputEvent::<TestInputBackend>::Keyboard {
++                event: TestKeyboardKeyEvent {
++                    time: InputTime::from_micros(0),
++                    code: Keycode::new(A),
++                    state,
++                    count: 1,
++                },
++            });
++    }
++
++    /// What the search surface was told of the keyboard since the last call.
++    fn got(&mut self) -> String {
++        self.f
++            .client(self.id)
++            .state
++            .format_recent_keyboard_events(&self.search)
++    }
++
++    /// Types a letter and says whether the search surface got it.
++    fn types(&mut self) -> bool {
++        self.got();
++        self.send(KeyState::Pressed);
++        self.send(KeyState::Released);
++        self.f.double_roundtrip(self.id);
++        let got = self.got().contains("key pressed");
++        // Back to the overview for the next one.
++        self.f.niri().layer_shell_on_demand_focus = None;
++        self.f.double_roundtrip(self.id);
++        got
++    }
++}
++
++#[test]
++fn a_key_is_taken_in_an_overview_the_user_opened() {
++    let mut s = set_up();
++    s.user_opens();
++    assert!(s.types());
++    // Given back to the overview, the next one is taken as well.
++    assert!(s.types());
++}
++
++#[test]
++fn an_overview_opened_by_a_program_takes_no_key() {
++    let mut s = set_up();
++    s.action(Action::OpenOverview);
++    assert!(!s.types());
++    s.close();
++    s.action(Action::ToggleOverview);
++    assert!(!s.types());
++}
++
++#[test]
++fn a_bind_arms() {
++    let mut s = set_up();
++    s.f.niri_state().handle_bind(
++        Bind {
++            key: Key {
++                trigger: Trigger::Keysym(Keysym::o),
++                modifiers: Modifiers::SUPER,
++            },
++            action: BoundAction::Press(Action::ToggleOverview),
++            repeat: false,
++            cooldown: None,
++            allow_when_locked: false,
++            allow_inhibiting: true,
++            pass_through: None,
++            hotkey_overlay_title: None,
++        },
++        true,
++        InputTime::now(),
++    );
++    s.f.double_roundtrip(s.id);
++    assert!(s.types());
++}
++
++/// Each of these disarms until the user opens the overview again.
++fn disarms(disturb: impl Fn(&mut Setup)) {
++    let mut s = set_up();
++    s.user_opens();
++    disturb(&mut s);
++    assert!(!s.types());
++    assert!(!s.types());
++
++    s.close();
++    age(&mut s.f);
++    s.user_opens();
++    assert!(s.types(), "not armed again");
++}
++
++#[test]
++fn a_window_mapped_in_the_overview_disarms() {
++    disarms(|s| {
++        window(&mut s.f, s.id, |_| ());
++    });
++}
++
++#[test]
++fn a_key_before_anything_else_happens_is_not_taken_from_a_new_window() {
++    let mut s = set_up();
++    s.user_opens();
++    // The client's commit is handled, and the key with nothing in between.
++    window(&mut s.f, s.id, |_| ());
++    s.got();
++    s.send(KeyState::Pressed);
++    s.f.double_roundtrip(s.id);
++    assert_eq!(s.got(), "");
++}
++
++#[test]
++fn a_window_mapped_and_closed_again_leaves_it_disarmed() {
++    disarms(|s| {
++        let surface = window(&mut s.f, s.id, |_| ());
++        let window = s.f.client(s.id).window(&surface);
++        window.attach_null();
++        window.commit();
++        s.f.double_roundtrip(s.id);
++    });
++}
++
++#[test]
++fn a_request_for_activation_disarms() {
++    disarms(|s| {
++        let surface = {
++            let niri = s.f.niri();
++            niri.layout.focus().unwrap().toplevel().wl_surface().clone()
++        };
++        s.f.niri_state().request_activation(
++            XdgActivationToken::from(String::from("t")),
++            Default::default(),
++            surface,
++        );
++        s.f.double_roundtrip(s.id);
++    });
++}
++
++#[test]
++fn an_urgent_window_disarms() {
++    disarms(|s| {
++        let id = s.f.niri().layout.focus().unwrap().id().get();
++        s.action(Action::SetWindowUrgent(id));
++    });
++}
++
++#[test]
++fn a_focus_change_disarms_even_when_undone() {
++    let mut s = set_up();
++    window(&mut s.f, s.id, |_| ());
++    age(&mut s.f);
++    s.user_opens();
++    s.action(Action::FocusColumnLeft);
++    s.action(Action::FocusColumnRight);
++    assert!(!s.types());
++}
++
++#[test]
++fn another_surface_that_takes_the_keyboard_disarms() {
++    for interactivity in [
++        KeyboardInteractivity::Exclusive,
++        KeyboardInteractivity::OnDemand,
++    ] {
++        disarms(|s| comes_and_goes(&mut s.f, s.id, interactivity));
++    }
++}
++
++#[test]
++fn a_surface_without_the_keyboard_does_not_disarm() {
++    let mut s = set_up();
++    s.user_opens();
++    layer(&mut s.f, s.id, "osd", KeyboardInteractivity::None);
++    assert!(s.types());
++}
++
++#[test]
++fn a_window_that_just_appeared_keeps_it_disarmed() {
++    let mut s = set_up();
++    window(&mut s.f, s.id, |_| ());
++    s.user_opens();
++    assert!(!s.types());
++}
++
++#[test]
++fn a_window_that_is_mapped_while_the_overview_opens_disarms() {
++    let mut s = set_up();
++    // Asked for before the overview opens, shown after.
++    window(&mut s.f, s.id, |f| {
++        f.niri_state()
++            .by_the_user(|state| state.do_action(Action::OpenOverview, false, InputTime::now()));
++    });
++    assert!(!s.types());
++}
++
++#[test]
++fn a_dialog_in_front_keeps_it_disarmed() {
++    for fixed_height in [false, true] {
++        let mut s = set_up();
++        let parent = window(&mut s.f, s.id, |_| ());
++        let parent = s.f.client(s.id).window(&parent).xdg_toplevel.clone();
++        let child = s.f.client(s.id).create_window();
++        let surface = child.surface.clone();
++        if fixed_height {
++            child.xdg_toplevel.set_min_size(300, 200);
++            child.xdg_toplevel.set_max_size(300, 200);
++        } else {
++            child.set_parent(Some(&parent));
++        }
++        child.commit();
++        s.f.roundtrip(s.id);
++        let child = s.f.client(s.id).window(&surface);
++        child.attach_new_buffer();
++        child.set_size(300, 200);
++        child.ack_last_and_commit();
++        s.f.double_roundtrip(s.id);
++        age(&mut s.f);
++        s.user_opens();
++        assert!(!s.types(), "fixed height: {fixed_height}");
++    }
++}
++
++/// Whatever happens after the rule is disarmed, in any order, no key is taken
++/// until the user opens the overview again.
++#[test]
++fn nothing_arms_it_again_but_the_user() {
++    // A small generator, the same on every run.
++    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
++    let mut next = move |n: u64| {
++        seed ^= seed << 13;
++        seed ^= seed >> 7;
++        seed ^= seed << 17;
++        seed % n
++    };
++
++    for run in 0..30 {
++        let mut s = set_up();
++        // Whether the rule may act, as this test reckons it.
++        let mut open = false;
++        let mut armed = false;
++        let mut young = false;
++        let mut done = Vec::new();
++        for _ in 0..12 {
++            let step = next(8);
++            done.push(step);
++            match step {
++                0 => {
++                    s.user_opens();
++                    if !open {
++                        armed = !young;
++                    }
++                    open = true;
++                }
++                1 => {
++                    s.action(Action::OpenOverview);
++                    if !open {
++                        armed = false;
++                    }
++                    open = true;
++                }
++                2 => {
++                    s.close();
++                    open = false;
++                    armed = false;
++                }
++                3 => {
++                    window(&mut s.f, s.id, |_| ());
++                    armed = false;
++                    young = true;
++                }
++                4 => {
++                    if let Some(id) = s.f.niri().layout.focus().map(|m| m.id().get()) {
++                        s.action(Action::SetWindowUrgent(id));
++                        armed = false;
++                    }
++                }
++                5 => {
++                    comes_and_goes(&mut s.f, s.id, KeyboardInteractivity::Exclusive);
++                    armed = false;
++                }
++                6 => {
++                    age(&mut s.f);
++                    young = false;
++                }
++                _ => (),
++            }
++            assert_eq!(s.types(), open && armed, "run {run}: {done:?}");
++        }
++    }
++}
+diff --git a/src/window/mapped.rs b/src/window/mapped.rs
+index 3d9d36a..e62a447 100644
+--- a/src/window/mapped.rs
++++ b/src/window/mapped.rs
+@@ -46,7 +46,7 @@ use crate::render_helpers::{background_effect, BakedBuffer, RenderCtx};
+ use crate::utils::id::IdCounter;
+ use crate::utils::transaction::Transaction;
+ use crate::utils::{
+-    get_credentials_for_surface, send_scale_transform, update_tiled_state,
++    get_credentials_for_surface, get_monotonic_time, send_scale_transform, update_tiled_state,
+     with_toplevel_last_uncommitted_configure, with_toplevel_role, with_toplevel_role_and_current,
+     ResizeEdge,
+ };
+@@ -94,6 +94,9 @@ pub struct Mapped {
+     /// Whether this has an urgent indicator.
+     is_urgent: bool,
+ 
++    /// When it was mapped, or last asked for activation.
++    asked_at: Duration,
++
+     /// Whether this window has the keyboard focus.
+     is_focused: bool,
+ 
+@@ -310,6 +313,7 @@ impl Mapped {
+             needs_frame_callback: false,
+             offscreen_data: RefCell::new(None),
+             is_urgent: false,
++            asked_at: get_monotonic_time(),
+             is_focused: false,
+             is_active_in_column: true,
+             is_floating: false,
+@@ -614,6 +618,20 @@ impl Mapped {
+         self.is_windowed_fullscreen
+     }
+ 
++    pub fn asked_at(&self) -> Duration {
++        self.asked_at
++    }
++
++    pub fn note_asked(&mut self) {
++        self.asked_at = get_monotonic_time();
++    }
++
++    /// As if it had been around for a while.
++    #[cfg(test)]
++    pub fn forget_asked_at(&mut self) {
++        self.asked_at = Duration::ZERO;
++    }
++
+     pub fn set_urgent(&mut self, urgent: bool) {
+         if self.is_focused && urgent {
+             return;
