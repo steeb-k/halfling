@@ -39,6 +39,7 @@ const ALL: Features = Features {
     swipes: false,
     swipe_lock: false,
     swipe_lock_only: false,
+    maximize_request: false,
     swipe_progress: false,
 };
 

@@ -150,6 +150,11 @@ impl Drop for Scratch {
     }
 }
 
+/// What `niri validate` says of a file holding `text`.
+pub(crate) fn ask(text: &str, validate: &dyn Fn(&Path) -> Validation) -> Option<Validation> {
+    Scratch::new().ok()?.ask(text, validate)
+}
+
 /// Whether this niri takes the section at all, asked of `niri validate`.
 pub fn understood(validate: &dyn Fn(&Path) -> Validation) -> bool {
     let answer = Scratch::new().map(|scratch| scratch.ask("gestures { swipes; }\n", validate));

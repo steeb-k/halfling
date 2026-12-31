@@ -62,6 +62,29 @@ impl Shell {
         self.popups.raise();
     }
 
+    /// Has the launcher wait for typing while the overview is open and nothing
+    /// else of halfling's is.
+    pub(super) fn sync_standby(&mut self) {
+        let wanted = waits_for_typing(
+            self.config.launcher.overview_search,
+            self.snapshot.overview,
+            self.session_lock.locked,
+            self.open_panel(),
+        );
+        let output = wanted
+            .then(|| self.snapshot.focused().map(|(name, _)| name.to_owned()))
+            .flatten();
+        // The surface stays on the output it was mapped on, and niri only looks
+        // on the focused one.
+        if !wanted || output != self.standby_output {
+            self.launcher.stand_down();
+        }
+        if wanted {
+            self.launcher.stand_by();
+        }
+        self.standby_output = output;
+    }
+
     pub(super) fn launcher_request(&mut self, action: LauncherAction) -> Response {
         match action {
             LauncherAction::Toggle if self.launcher.visible() => self.launcher.hide(),
@@ -113,6 +136,10 @@ impl Shell {
         match message {
             LauncherMsg::Launch { id, action } => self.launch(id, action.as_deref()),
             LauncherMsg::Close | LauncherMsg::FocusLost => self.launcher.hide(),
+            LauncherMsg::Typed => {
+                self.close_others(Panel::Launcher);
+                self.popups.raise();
+            }
         }
     }
 
@@ -145,6 +172,9 @@ impl Shell {
                 result,
             });
         });
+        if leaves_overview(&started) {
+            self.leave_overview();
+        }
         match started {
             Started::Now(Ok(())) => {
                 self.launcher.hide();
@@ -153,6 +183,14 @@ impl Shell {
             Started::Now(Err(reason)) => self.not_started(&name, &reason),
             Started::Later => self.launcher.hide(),
         }
+    }
+
+    /// What was started is to be seen, not the overview. niri gives it the
+    /// focus as its activation rules have it.
+    pub(super) fn leave_overview(&mut self) {
+        self.niri.close_overview();
+        // Before niri says so, so that nothing waits for typing meanwhile.
+        self.snapshot.overview = false;
     }
 
     fn not_started(&mut self, name: &str, reason: &str) {
@@ -173,6 +211,40 @@ impl Shell {
                 self.show_launcher();
                 self.not_started(name, &reason);
             }
+        }
+    }
+}
+
+/// Whether what came of a launch leaves the overview: anything on its way does,
+/// whether or not a window ever follows. A refusal stays to be read.
+fn leaves_overview(started: &Started) -> bool {
+    !matches!(started, Started::Now(Err(_)))
+}
+
+/// Whether the launcher is to wait for typing.
+fn waits_for_typing(set: bool, overview: bool, locked: bool, open: Option<Panel>) -> bool {
+    set && overview && !locked && open.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launch_leaves_the_overview_unless_refused() {
+        assert!(leaves_overview(&Started::Now(Ok(()))));
+        assert!(leaves_overview(&Started::Later));
+        assert!(!leaves_overview(&Started::Now(Err("no program".into()))));
+    }
+
+    #[test]
+    fn typing_is_waited_for_only_in_a_bare_overview() {
+        assert!(waits_for_typing(true, true, false, None));
+        assert!(!waits_for_typing(false, true, false, None));
+        assert!(!waits_for_typing(true, false, false, None));
+        assert!(!waits_for_typing(true, true, true, None));
+        for panel in [Panel::Launcher, Panel::QuickSettings, Panel::Clipboard] {
+            assert!(!waits_for_typing(true, true, false, Some(panel)));
         }
     }
 }

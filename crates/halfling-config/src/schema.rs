@@ -67,6 +67,7 @@ impl Config {
         }
         self.power.apply(&mut niri);
         let terminal = &self.terminal;
+        niri.overview_search = self.launcher.overview_search;
         niri.terminal_blur =
             (terminal.enabled && terminal.wants_blur(false)).then_some(terminal.blur_strength);
         niri
@@ -390,6 +391,9 @@ pub struct Launcher {
     pub max_results: u32,
     /// Whether the further actions of an application are offered.
     pub show_actions: bool,
+    /// Typing while niri's overview is open opens the launcher with what was
+    /// typed.
+    pub overview_search: bool,
 }
 
 impl Default for Launcher {
@@ -398,6 +402,7 @@ impl Default for Launcher {
             terminal: "kitty".into(),
             max_results: 50,
             show_actions: true,
+            overview_search: true,
         }
     }
 }

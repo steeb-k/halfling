@@ -232,6 +232,12 @@ window.halfling-launcher {
     background: none;
 }
 
+/* Waiting for typing in the overview: not to be seen, but not nothing, which
+   GTK would not map. */
+window.halfling-launcher.standby {
+    background: rgb(0 0 0 / 0.4%);
+}
+
 .halfling-launcher .launcher-content {
     margin: 8px;
     padding: 12px;

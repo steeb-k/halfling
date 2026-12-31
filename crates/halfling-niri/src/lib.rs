@@ -5,6 +5,7 @@
 mod displays;
 pub mod gestures;
 mod install;
+pub mod maximize;
 mod render;
 pub mod rules;
 mod screenshot;
@@ -52,6 +53,7 @@ pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> 
         swipes: request.swipes || gestures::supported(),
         swipe_lock: request.swipe_lock || gestures::lock_supported(),
         swipe_lock_only: request.swipe_lock_only || gestures::lock_only_supported(),
+        maximize_request: request.maximize_request || maximize::supported(),
         ..request
     };
     let report = match &paths.niri {
@@ -222,6 +224,11 @@ impl Niri {
 
     /// Has niri start a program, so that it is not halfling's child. Does not
     /// block. False if there is no niri to ask.
+    /// Does nothing if the overview is closed.
+    pub fn close_overview(&self) {
+        watch::send_action(self.socket.clone(), niri_ipc::Action::CloseOverview {});
+    }
+
     pub fn spawn(&self, command: Vec<String>) -> bool {
         watch::send_action(self.socket.clone(), niri_ipc::Action::Spawn { command });
         self.socket.is_some()

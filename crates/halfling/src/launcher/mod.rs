@@ -14,16 +14,19 @@ use std::rc::{Rc, Weak};
 
 use gtk::accessible::Property;
 use gtk::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{cairo, gdk, gio, glib};
+use gtk4_layer_shell::LayerShell;
 use halfling_services::apps::{self, App, Usage};
 
 use crate::app::Msg;
 use crate::layer::{self, KeyboardMode, Layer, Zone};
 use icons::Icons;
-use keys::{Act, Context, Key};
+use keys::{Act, Context, Key, Standby};
 use rows::Row;
 
 const NAMESPACE: &str = "halfling-launcher";
+/// The style class of the window while it stands by.
+const STANDBY: &str = "standby";
 
 /// What the launcher asks of the shell.
 #[derive(Debug, Clone)]
@@ -35,6 +38,21 @@ pub enum LauncherMsg {
     Close,
     /// The keyboard focus went elsewhere.
     FocusLost,
+    /// Typing in the overview opened it.
+    Typed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Closed,
+    /// Mapped, unseen and clicked through, for niri to hand the keyboard to at
+    /// the first character typed in the overview. Being the surface that is
+    /// then shown, nothing typed has to be passed on.
+    Standby,
+    Open {
+        from_overview: bool,
+    },
 }
 
 /// Fails only during shutdown.
@@ -57,6 +75,7 @@ struct Content {
 struct View {
     shell: relm4::Sender<Msg>,
     window: gtk::Window,
+    card: gtk::Box,
     entry: gtk::SearchEntry,
     message: gtk::Label,
     status: gtk::Label,
@@ -69,6 +88,10 @@ struct View {
     /// The entry is being emptied; that is not the user typing.
     resetting: Cell<bool>,
     had_focus: Cell<bool>,
+    mode: Cell<Mode>,
+    /// The wait for a frame after which the standing-by surface takes the
+    /// keyboard when niri offers it.
+    arming: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
 }
 
 pub struct Launcher(Rc<View>);
@@ -89,6 +112,33 @@ fn has_open_menu(widget: &gtk::Widget) -> bool {
         child = widget.next_sibling();
     }
     false
+}
+
+/// Whether the key only changes what other keys mean.
+fn is_modifier(key: gdk::Key) -> bool {
+    use gdk::Key as K;
+    matches!(
+        key,
+        K::Shift_L
+            | K::Shift_R
+            | K::Control_L
+            | K::Control_R
+            | K::Alt_L
+            | K::Alt_R
+            | K::Meta_L
+            | K::Meta_R
+            | K::Super_L
+            | K::Super_R
+            | K::Hyper_L
+            | K::Hyper_R
+            | K::Caps_Lock
+            | K::Shift_Lock
+            | K::Num_Lock
+            | K::ISO_Level3_Shift
+            | K::ISO_Level5_Shift
+            | K::ISO_Next_Group
+            | K::Mode_switch
+    )
 }
 
 /// The widgets of one row, which is used again for others.
@@ -297,6 +347,7 @@ impl Launcher {
         let view = Rc::new(View {
             shell: shell.clone(),
             window,
+            card: card.clone(),
             entry,
             message,
             status,
@@ -315,6 +366,8 @@ impl Launcher {
             }),
             resetting: Cell::new(false),
             had_focus: Cell::new(false),
+            mode: Cell::default(),
+            arming: RefCell::default(),
         });
         view.list.set_factory(Some(&factory(Rc::downgrade(&view))));
 
@@ -323,6 +376,10 @@ impl Launcher {
             if let Some(view) = weak.upgrade()
                 && !view.resetting.get()
             {
+                // An input method may type without a key.
+                if view.mode.get() == Mode::Standby && !view.entry.text().trim().is_empty() {
+                    view.open_from_overview();
+                }
                 view.message.set_visible(false);
                 view.content.borrow_mut().expanded = None;
                 view.fill(0);
@@ -356,6 +413,9 @@ impl Launcher {
             let Some(view) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if view.mode.get() == Mode::Standby {
+                return view.standby_key(key, modifiers);
+            }
             if view.key(key, modifiers) {
                 glib::Propagation::Stop
             } else {
@@ -367,7 +427,9 @@ impl Launcher {
         let weak = Rc::downgrade(&view);
         view.window.connect_is_active_notify(move |window| {
             let Some(view) = weak.upgrade() else { return };
-            if window.is_active() {
+            if !matches!(view.mode.get(), Mode::Open { .. }) {
+                // Waiting for text: the keyboard comes and goes.
+            } else if window.is_active() {
                 view.had_focus.set(true);
             } else if has_open_menu(view.entry.upcast_ref()) {
                 // The field's own menu has the keyboard, and gives it back.
@@ -414,8 +476,9 @@ impl Launcher {
         }
     }
 
+    /// Whether it is open; standing by is not.
     pub fn visible(&self) -> bool {
-        self.0.window.is_visible()
+        matches!(self.0.mode.get(), Mode::Open { .. })
     }
 
     /// Opens it, on the output niri has focused, with nothing typed.
@@ -425,8 +488,15 @@ impl Launcher {
         }
         let view = &self.0;
         view.had_focus.set(false);
-        view.reset();
-        view.window.present();
+        if view.mode.get() == Mode::Standby {
+            view.uncover(false);
+        } else {
+            view.reset();
+            view.mode.set(Mode::Open {
+                from_overview: false,
+            });
+            view.window.present();
+        }
         view.entry.grab_focus();
         view.announce_count();
     }
@@ -435,9 +505,47 @@ impl Launcher {
         // Before hiding, so that it does not count as losing the focus.
         self.0.had_focus.set(false);
         if self.visible() {
+            self.0.mode.set(Mode::Closed);
             self.0.window.set_visible(false);
             self.prepare();
         }
+    }
+
+    /// Waits, unseen, for something to be typed in the overview. Does nothing
+    /// while it is open.
+    pub fn stand_by(&self) {
+        let view = &self.0;
+        if view.mode.get() != Mode::Closed {
+            return;
+        }
+        view.reset();
+        view.mode.set(Mode::Standby);
+        // GTK draws nothing, and so maps nothing, for what is wholly clear.
+        // The card is, and the style sheet gives the window a trace to draw.
+        view.card.set_opacity(0.0);
+        view.window.add_css_class(STANDBY);
+        // niri focuses a surface that is mapped with `on-demand`; one that
+        // turns to it later only when typed to.
+        view.window.set_keyboard_mode(KeyboardMode::None);
+        WidgetExt::realize(&view.window);
+        if let Some(surface) = view.window.surface() {
+            surface.set_input_region(Some(&cairo::Region::create()));
+        }
+        view.window.present();
+        view.entry.grab_focus();
+        view.arm();
+    }
+
+    /// Stops waiting. Leaves an open launcher alone.
+    pub fn stand_down(&self) {
+        let view = &self.0;
+        if view.mode.get() != Mode::Standby {
+            return;
+        }
+        view.disarm();
+        view.mode.set(Mode::Closed);
+        view.window.set_visible(false);
+        view.restore_surface();
     }
 
     /// Soon makes a closed launcher ready to open as it is then, so that opening
@@ -447,7 +555,7 @@ impl Launcher {
         let weak = Rc::downgrade(&self.0);
         glib::idle_add_local_once(move || {
             if let Some(view) = weak.upgrade()
-                && !view.window.is_visible()
+                && view.mode.get() == Mode::Closed
             {
                 view.reset();
             }
@@ -466,6 +574,83 @@ impl Launcher {
 }
 
 impl View {
+    /// As it is when open: seen, clickable, holding the keyboard.
+    fn restore_surface(&self) {
+        self.card.set_opacity(1.0);
+        self.window.remove_css_class(STANDBY);
+        if let Some(surface) = self.window.surface() {
+            surface.set_input_region(None);
+        }
+        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
+        // The input region goes with the next frame.
+        self.window.queue_draw();
+    }
+
+    /// Lets niri hand the standing-by surface the keyboard, once the surface is
+    /// mapped without.
+    fn arm(self: &Rc<Self>) {
+        self.disarm();
+        let Some(clock) = self.window.frame_clock() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let handler = clock.connect_after_paint(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.disarm();
+                if view.mode.get() == Mode::Standby {
+                    view.window.set_keyboard_mode(KeyboardMode::OnDemand);
+                    view.window.queue_draw();
+                }
+            }
+        });
+        *self.arming.borrow_mut() = Some((clock, handler));
+        self.window.queue_draw();
+    }
+
+    fn disarm(&self) {
+        let armed = self.arming.borrow_mut().take();
+        if let Some((clock, handler)) = armed {
+            clock.disconnect(handler);
+        }
+    }
+
+    /// Turns the standing-by surface into the open launcher.
+    fn uncover(&self, from_overview: bool) {
+        self.disarm();
+        self.mode.set(Mode::Open { from_overview });
+        self.restore_surface();
+        self.had_focus.set(self.window.is_active());
+    }
+
+    fn open_from_overview(&self) {
+        self.uncover(true);
+        send(&self.shell, LauncherMsg::Typed);
+    }
+
+    /// A key reached the standing-by surface.
+    fn standby_key(
+        self: &Rc<Self>,
+        key: gdk::Key,
+        modifiers: gdk::ModifierType,
+    ) -> glib::Propagation {
+        use gdk::ModifierType as M;
+        let chord = modifiers.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK);
+        match keys::standby(key.to_unicode(), chord, is_modifier(key)) {
+            Standby::Open => {
+                self.open_from_overview();
+                // The field's to type.
+                glib::Propagation::Proceed
+            }
+            Standby::Wait => glib::Propagation::Proceed,
+            Standby::GiveBack => {
+                // Dropping the interactivity gives the keyboard back to niri.
+                self.window.set_keyboard_mode(KeyboardMode::None);
+                self.arm();
+                glib::Propagation::Stop
+            }
+        }
+    }
+
     /// Nothing typed, no message, everything listed.
     fn reset(&self) {
         self.message.set_visible(false);
@@ -661,6 +846,10 @@ impl View {
             expanded: self.content.borrow().expanded.is_some(),
             can_expand: selected.as_ref().is_some_and(|row| row.can_expand),
             on_action: selected.is_some_and(|row| row.action.is_some()),
+            from_overview: self.mode.get()
+                == Mode::Open {
+                    from_overview: true,
+                },
         };
         let Some(act) = keys::act(key, control, context) else {
             return false;

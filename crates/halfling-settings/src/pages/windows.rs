@@ -360,6 +360,16 @@ pub const WINDOWS: &[Setting] = &[
         "prefer_no_csd"
     ),
     setting!(
+        "Maximizing keeps the border",
+        "For a double-clicked title bar or a maximize button. Off fills the screen edge to edge. Needs halfling’s niri",
+        Kind::Switch {
+            get: |c| c.niri.window.maximize_keeps_border
+        },
+        "niri",
+        "window",
+        "maximize_keeps_border"
+    ),
+    setting!(
         "Return to the previous workspace",
         "Asking for the workspace already shown goes back",
         Kind::Switch {

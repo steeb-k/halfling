@@ -502,6 +502,13 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
     if niri.window.prefer_no_csd {
         text.push_str("prefer-no-csd\n");
     }
+    // Only a niri with patch `0012` takes this.
+    if niri.window.maximize_keeps_border && niri.maximize_request {
+        text.push_str(MAXIMIZE_REQUEST);
+    }
+    if niri.overview_search {
+        text.push_str(&overview_search());
+    }
     if let Some(path) = screenshot_path {
         let _ = writeln!(text, "screenshot-path {}", quote(path));
     }
@@ -509,6 +516,22 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
         text.push_str(&terminal_blur(strength));
     }
     text
+}
+
+/// A window's maximize request fills its column.
+pub(crate) const MAXIMIZE_REQUEST: &str = "maximize-request-fills-column\n";
+
+/// The layer surface of the launcher.
+const LAUNCHER: &str = "halfling-launcher";
+
+/// niri gives the launcher the keyboard at the first character typed in the
+/// overview, and the character with it.
+fn overview_search() -> String {
+    let matched = format!("match namespace=\"^{LAUNCHER}$\"");
+    block(
+        "layer-rule",
+        &[matched, "focus-on-type-in-overview true".into()],
+    )
 }
 
 /// The terminal asks for the blur itself, for the part of it on screen. niri
@@ -627,8 +650,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn typing_in_the_overview_is_asked_for_while_set() {
+        let mut config = halfling_config::Config::default();
+        let misc = |config: &halfling_config::Config| {
+            let files = render(&config.effective_niri(), None, false).unwrap();
+            parse(&files["halfling/misc.kdl"]);
+            files["halfling/misc.kdl"].clone()
+        };
+        let text = misc(&config);
+        assert!(text.contains("namespace=\"^halfling-launcher$\""), "{text}");
+        assert!(text.contains("focus-on-type-in-overview true"), "{text}");
+        config.launcher.overview_search = false;
+        assert!(!misc(&config).contains("focus-on-type-in-overview"));
+    }
+
+    #[test]
+    fn a_maximize_request_fills_the_column_only_where_niri_can() {
+        let mut niri = Niri::default();
+        let written = |niri: &Niri| {
+            let files = render(niri, None, false).unwrap();
+            files["halfling/misc.kdl"].contains("maximize-request-fills-column")
+        };
+        assert!(!written(&niri), "not for a niri without the patch");
+        niri.maximize_request = true;
+        assert!(written(&niri));
+        niri.window.maximize_keeps_border = false;
+        assert!(!written(&niri));
+    }
+
+    #[test]
     fn the_terminals_blur_is_written_only_when_asked_for() {
         let mut config = halfling_config::Config::default();
+        // The launcher has a rule of its own.
+        config.launcher.overview_search = false;
         let misc = |config: &halfling_config::Config| {
             let files = render(&config.effective_niri(), None, false).unwrap();
             parse(&files["halfling/misc.kdl"]);

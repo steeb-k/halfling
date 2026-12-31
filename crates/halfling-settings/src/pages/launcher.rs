@@ -37,6 +37,14 @@ pub const SETTINGS: &[Setting] = &[
             get: |config| config.launcher.show_actions,
         },
     },
+    Setting {
+        key: &["launcher", "overview_search"],
+        title: "Type to search in the overview",
+        subtitle: "Typing while the overview is open starts an application search",
+        kind: Kind::Switch {
+            get: |config| config.launcher.overview_search,
+        },
+    },
 ];
 
 pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {

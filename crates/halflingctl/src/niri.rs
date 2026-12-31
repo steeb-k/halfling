@@ -46,6 +46,7 @@ pub fn run(command: NiriCommand) -> ExitCode {
                         swipes: halfling_niri::gestures::supported(),
                         swipe_lock: halfling_niri::gestures::lock_supported(),
                         swipe_lock_only: halfling_niri::gestures::lock_only_supported(),
+                        maximize_request: halfling_niri::maximize::supported(),
                         ..request
                     };
                     generate(&loaded, dir, request, &validate_with_niri)

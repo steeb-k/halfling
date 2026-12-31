@@ -175,6 +175,9 @@ pub struct Request {
     /// And the one that lets the lock be all the section says
     /// ([`crate::gestures::lock_only_supported`]).
     pub swipe_lock_only: bool,
+    /// The niri that reads the files can fill the column on a window's maximize
+    /// request ([`crate::maximize::supported`]).
+    pub maximize_request: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,7 +431,10 @@ impl Generator<'_> {
         screenshot_path: Option<&str>,
         backdrop: bool,
     ) -> Result<Report, String> {
-        let mut files = render::render(niri, screenshot_path, backdrop).map_err(|error| error.0)?;
+        let mut niri = niri.clone();
+        niri.maximize_request = self.request.maximize_request;
+        let mut files =
+            render::render(&niri, screenshot_path, backdrop).map_err(|error| error.0)?;
         if let Some(gestures) = gestures {
             let text = crate::gestures::file(
                 gestures,

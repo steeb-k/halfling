@@ -36,6 +36,14 @@ pub struct Niri {
     /// `[terminal]`, never read.
     #[serde(skip)]
     pub terminal_blur: Option<u32>,
+    /// Typing in the overview searches applications. Set from `[launcher]`,
+    /// never read.
+    #[serde(skip)]
+    pub overview_search: bool,
+    /// The niri that reads the files takes what `window.maximize_keeps_border`
+    /// asks for. Set by the generator, never read.
+    #[serde(skip)]
+    pub maximize_request: bool,
 }
 
 impl Default for Niri {
@@ -53,6 +61,8 @@ impl Default for Niri {
             binds: default_binds(),
             window_rules: Vec::new(),
             terminal_blur: None,
+            overview_search: false,
+            maximize_request: false,
         }
     }
 }
@@ -605,6 +615,10 @@ pub struct Window {
     #[serde(deserialize_with = "line_width")]
     pub corner_radius: u32,
     pub prefer_no_csd: bool,
+    /// A window that asks to be maximized (a double click on its title bar,
+    /// its maximize button) fills its column as `maximize-column` does, keeping
+    /// gaps and border. Off, it fills the screen edge to edge.
+    pub maximize_keeps_border: bool,
 }
 
 impl Default for Window {
@@ -612,6 +626,7 @@ impl Default for Window {
         Self {
             corner_radius: 12,
             prefer_no_csd: true,
+            maximize_keeps_border: true,
         }
     }
 }

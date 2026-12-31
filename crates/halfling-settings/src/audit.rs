@@ -91,6 +91,7 @@ fn sample() -> Config {
             terminal: d.launcher.terminal,
             max_results: 10,
             show_actions: true,
+            overview_search: false,
         },
         clipboard: Clipboard {
             enabled: true,
@@ -244,6 +245,7 @@ fn sample() -> Config {
             window: Window {
                 corner_radius: 0,
                 prefer_no_csd: false,
+                maximize_keeps_border: false,
             },
             cursor: Cursor {
                 theme: "Adwaita".into(),
@@ -264,6 +266,8 @@ fn sample() -> Config {
             binds: d.niri.binds,
             window_rules: d.niri.window_rules,
             terminal_blur: None,
+            overview_search: false,
+            maximize_request: false,
         },
     }
 }

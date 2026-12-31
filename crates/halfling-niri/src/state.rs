@@ -12,6 +12,8 @@ pub struct Snapshot {
     pub outputs: BTreeMap<String, OutputState>,
     /// The ids of every window there is.
     pub windows: BTreeSet<u64>,
+    /// Whether the overview is open.
+    pub overview: bool,
 }
 
 impl Snapshot {
@@ -65,6 +67,7 @@ impl Tracker {
 
         let mut snapshot = Snapshot {
             windows: self.state.windows.windows.keys().copied().collect(),
+            overview: self.state.overview.is_open,
             ..Snapshot::default()
         };
         for ws in workspaces {
@@ -173,6 +176,19 @@ mod tests {
 
         apply(&mut tracker, r#"{"WindowClosed":{"id":11}}"#);
         assert_eq!(title(&tracker, "eDP-1"), None);
+    }
+
+    #[test]
+    fn the_overview_is_followed() {
+        let mut tracker = two_outputs();
+        assert!(!tracker.snapshot().overview);
+        for open in [true, false] {
+            apply(
+                &mut tracker,
+                &format!(r#"{{"OverviewOpenedOrClosed":{{"is_open":{open}}}}}"#),
+            );
+            assert_eq!(tracker.snapshot().overview, open);
+        }
     }
 
     #[test]

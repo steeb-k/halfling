@@ -34,6 +34,8 @@ pub struct Features {
     /// And the section can say that unlocked swipes stay as upstream (patch
     /// `0009`).
     pub swipe_lock_only: bool,
+    /// A window's maximize request can fill its column (patch `0012`).
+    pub maximize_request: bool,
 }
 
 impl Features {
@@ -46,6 +48,7 @@ impl Features {
             swipe_lock: has("swipe-lock"),
             swipe_lock_only: has("swipe-lock-only"),
             swipe_progress: has("swipe-progress"),
+            maximize_request: has("maximize-request-column"),
         }
     }
 }

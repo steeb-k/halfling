@@ -821,6 +821,7 @@ fn gestures_are_written_only_for_a_niri_that_knows_them() {
     assert!(!text.contains("swipes"), "{text}");
     let only = Request {
         swipe_lock_only: true,
+        maximize_request: true,
         ..locks
     };
     dir.run(off, only, &accept);

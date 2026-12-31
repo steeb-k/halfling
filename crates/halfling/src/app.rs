@@ -204,6 +204,8 @@ pub struct Shell {
     center: NotificationCenter,
     center_click: StatusClick,
     launcher: Launcher,
+    /// The output the launcher waits on for typing in the overview.
+    standby_output: Option<String>,
     picker: Picker,
     rule_picker: RulePicker,
     rule_pick: Option<rules::Pick>,
@@ -317,6 +319,7 @@ impl SimpleComponent for Shell {
             center: NotificationCenter::new(&input),
             center_click: StatusClick::default(),
             launcher: Launcher::new(&input, usage.clone()),
+            standby_output: None,
             picker: Picker::new(&input),
             rule_picker: RulePicker::new(&input),
             rule_pick: None,
@@ -536,6 +539,7 @@ impl SimpleComponent for Shell {
             }
         }
         self.sync_panels();
+        self.sync_standby();
     }
 }
 
@@ -691,7 +695,8 @@ impl Shell {
     }
 
     /// Starts or raises the settings application, at `page` if given.
-    fn open_settings(&self, page: Option<SettingsPage>, more: &[&str]) -> Response {
+    fn open_settings(&mut self, page: Option<SettingsPage>, more: &[&str]) -> Response {
+        self.leave_overview();
         // Installed beside the shell; else whatever `PATH` has.
         let program = std::env::current_exe()
             .ok()
