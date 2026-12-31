@@ -300,7 +300,11 @@ pub fn face(user: String, done: impl FnOnce(Availability) + 'static) {
                 },
             );
         };
-        ask("IsCameraAvailable", None, "No camera for face unlock");
+        ask(
+            "IsCameraAvailable",
+            None,
+            "The camera belongs to another session",
+        );
         ask(
             "HasEnrolledFaces",
             Some((user,).to_variant()),

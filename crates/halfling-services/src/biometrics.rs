@@ -687,6 +687,8 @@ pub fn delete_finger(
 /// Gaze's camera and the faces it has of a user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Faces {
+    /// It is this session's to use. Gaze does not say beforehand whether one is
+    /// connected.
     pub camera: bool,
     pub names: Vec<String>,
 }

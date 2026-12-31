@@ -183,7 +183,7 @@ impl Biometrics {
                     });
                 }
                 let subtitle = match (faces.camera, faces.names.is_empty()) {
-                    (false, _) => "Gaze finds no camera",
+                    (false, _) => "The camera belongs to another session",
                     (true, true) => "None enrolled yet",
                     (true, false) => "Another look, such as with glasses",
                 };
