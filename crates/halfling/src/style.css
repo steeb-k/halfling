@@ -156,7 +156,7 @@ window.halfling-quick-settings {
 }
 
 .halfling-quick-settings .qs-body {
-    padding: 0 8px;
+    padding: 0 4px 0 8px;
     border-radius: 14px;
     font-weight: normal;
 }

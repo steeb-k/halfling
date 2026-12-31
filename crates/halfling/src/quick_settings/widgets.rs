@@ -94,6 +94,8 @@ impl Tile {
         let mut tile = Self::button();
         let arrow = gtk::Image::new();
         if let Some(content) = tile.main.child().and_downcast::<gtk::Box>() {
+            // In line with those of the split tiles.
+            arrow.set_margin_end(4);
             content.append(&arrow);
         }
         tile.opener = Some((tile.main.clone(), arrow));

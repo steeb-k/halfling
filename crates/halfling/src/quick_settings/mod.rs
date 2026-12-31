@@ -167,6 +167,13 @@ impl Applications {
         let list = StreamList::new(audio, false);
         let revealer = gtk::Revealer::new();
         revealer.set_child(Some(list.widget()));
+        // Closed, it takes no spacing either.
+        revealer.set_visible(false);
+        revealer.connect_child_revealed_notify(|revealer| {
+            if !revealer.reveals_child() {
+                revealer.set_visible(false);
+            }
+        });
         let opened = revealer.clone();
         button.connect_toggled(move |button| {
             let open = button.is_active();
@@ -175,6 +182,9 @@ impl Applications {
             } else {
                 "pan-end-symbolic"
             }));
+            if open {
+                opened.set_visible(true);
+            }
             opened.set_reveal_child(open);
         });
         button.set_visible(!list.is_empty());
