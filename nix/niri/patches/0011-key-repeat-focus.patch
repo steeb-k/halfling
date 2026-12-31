@@ -1,0 +1,706 @@
+Compositor-side key repeat ends when the keyboard focus moves to a different surface. A key held
+down when a surface gets the focus never repeats into it, only after it is released and pressed
+again. Binds with `repeat=true` go on as before, also across focus changes they cause.
+
+Why: niri repeats keys itself, and the repeat followed the focus. Enter held a moment too long after
+a password repeated into the window behind the lock screen.
+
+A popup grab moves the focus only when the next key or repeat reaches it, so the repeat also ends
+before it would do that. The repeat now starts after the key is delivered, as delivering it can move
+the focus.
+
+Used by: the lock screen and the panels, which close on a key. No feature name: nothing asks.
+
+diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
+index e09900db..bdcd35a8 100644
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -114,6 +114,11 @@ impl SeatHandler for State {
+     }
+ 
+     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
++        // A key already held must not repeat into the surface that now has the focus. Smithay calls
++        // this for every move to a surface, including those made by popup grabs. A move to no
++        // surface needs nothing: repeats go nowhere, and the next surface gets here.
++        self.niri.key_repeat.stop();
++
+         let dh = &self.niri.display_handle;
+         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
+         set_data_device_focus(dh, seat, client.clone());
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index b370ff6c..94160a19 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -552,42 +552,6 @@ impl State {
+             event.key_code(),
+             event.state(),
+             |this, mods, keysym| {
+-                // Start/stop compositor-side key repeat.
+-                //
+-                // We do it here inside the input_intercept() filter closure because by now
+-                // input_intercept() had reconciled keys from different keyboard `source`s.
+-                //
+-                // Keys that are consumed_by_a11y don't make it to suppressed_keys,
+-                // so we need to check for it explicitly.
+-                //
+-                // !pressed is not strictly needed but it's good to have just in case
+-                // (it can only cancel an ongoing repeat).
+-                if !*consumed_by_a11y || !pressed {
+-                    // Past this point, a key press that doesn't make it to the client will end up
+-                    // in suppressed_keys, so we can start the compositor-side key repeat helper.
+-                    this.niri.key_repeat.key_event(
+-                        &keyboard,
+-                        event.key_code(),
+-                        event.state(),
+-                        time,
+-                        |state, key_code, time| {
+-                            if state.niri.suppressed_keys.contains(&key_code) {
+-                                return;
+-                            }
+-
+-                            let keyboard = state.niri.seat.get_keyboard().unwrap();
+-                            let serial = SERIAL_COUNTER.next_serial();
+-                            keyboard.input_repeat(
+-                                state,
+-                                key_code,
+-                                serial,
+-                                time,
+-                                |_state, _mods, _keysym| FilterResult::<()>::Forward,
+-                            );
+-                        },
+-                    );
+-                }
+-
+                 let key_code = keysym.raw_code();
+                 let modifiers = modifiers_from_state(*mods);
+ 
+@@ -818,6 +782,51 @@ impl State {
+             keyboard.advertise_modifier_state(self);
+         }
+ 
++        // Start/stop compositor-side key repeat.
++        //
++        // Only now that the key has been delivered: delivering it can move the focus, which stops
++        // the repeat, and the surface that got the press is the one to repeat into.
++        //
++        // input_intercept() returned early for keys already held or released by another keyboard
++        // source, so those don't get here.
++        //
++        // Keys that are consumed_by_a11y don't make it to suppressed_keys, so we need to check for
++        // it explicitly.
++        //
++        // !pressed is not strictly needed but it's good to have just in case (it can only cancel an
++        // ongoing repeat).
++        if !*consumed_by_a11y || !pressed {
++            // A key press that didn't make it to the client is in suppressed_keys.
++            self.niri.key_repeat.key_event(
++                &keyboard,
++                event.key_code(),
++                event.state(),
++                time,
++                |state, key_code, time| {
++                    if state.niri.suppressed_keys.contains(&key_code) {
++                        return;
++                    }
++
++                    // A popup grab moves the focus only when a key or a repeat reaches it, so stop
++                    // here rather than letting this repeat move it.
++                    if state.popup_grab_will_move_focus() {
++                        state.niri.key_repeat.stop();
++                        return;
++                    }
++
++                    let keyboard = state.niri.seat.get_keyboard().unwrap();
++                    let serial = SERIAL_COUNTER.next_serial();
++                    keyboard.input_repeat(
++                        state,
++                        key_code,
++                        serial,
++                        time,
++                        |_state, _mods, _keysym| FilterResult::<()>::Forward,
++                    );
++                },
++            );
++        }
++
+         // Handle the bind, if the result came with one.
+         if let Some(bind) = result.into_bind() {
+             if pressed && bind.repeat {
+diff --git a/src/niri.rs b/src/niri.rs
+index 2432337d..e4430fe8 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -1357,13 +1357,30 @@ impl State {
+     }
+ 
+     pub fn refresh_popup_grab(&mut self) {
+-        if let Some(grab) = &mut self.niri.popup_grab {
+-            if grab.grab.has_ended() {
+-                self.niri.popup_grab = None;
++        if self
++            .niri
++            .popup_grab
++            .as_ref()
++            .is_some_and(|g| g.grab.has_ended())
++        {
++            // The focus stays on the popup until the next key or repeat; a repeat must not be what
++            // takes it back.
++            if self.popup_grab_will_move_focus() {
++                self.niri.key_repeat.stop();
+             }
++            self.niri.popup_grab = None;
+         }
+     }
+ 
++    /// Whether the popup keyboard grab will move the keyboard focus on the next key or repeat.
++    pub fn popup_grab_will_move_focus(&self) -> bool {
++        let keyboard = self.niri.seat.get_keyboard().unwrap();
++        self.niri.popup_grab.as_ref().is_some_and(|g| {
++            // The current grab is the topmost popup, or the root once the grab has ended.
++            g.has_keyboard_grab && g.grab.current_grab() != keyboard.current_focus()
++        })
++    }
++
+     pub fn update_keyboard_focus(&mut self) {
+         // Clean up on-demand layer surface focus if necessary.
+         if let Some(surface) = &self.niri.layer_shell_on_demand_focus {
+diff --git a/src/tests/client.rs b/src/tests/client.rs
+index 2e2ef114..17103d39 100644
+--- a/src/tests/client.rs
++++ b/src/tests/client.rs
+@@ -19,6 +19,8 @@ use smithay::reexports::wayland_protocols::wp::pointer_gestures::zv1::client::zw
+ use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
+ use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+ use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
++use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
++use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner;
+ use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
+ use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
+ use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+@@ -42,6 +44,9 @@ use wayland_client::protocol::wl_pointer::WlPointer;
+ use wayland_client::protocol::wl_registry::{self, WlRegistry};
+ use wayland_client::protocol::wl_seat::{self, WlSeat};
+ use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
++use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v1::{
++    self, ExtSessionLockSurfaceV1,
++};
+ use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
+ use wayland_client::protocol::wl_surface::{self, WlSurface};
+ use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
+@@ -195,6 +200,22 @@ pub struct LayerConfigureProps {
+     pub exclusive_edge: Option<zwlr_layer_surface_v1::Anchor>,
+ }
+ 
++/// A surface that attaches a buffer as soon as it is configured.
++pub struct AutoSurface {
++    surface: WlSurface,
++    viewport: WpViewport,
++    spbm: WpSinglePixelBufferManagerV1,
++}
++
++impl AutoSurface {
++    fn show(&self, width: i32, height: i32, qh: &QueueHandle<State>) {
++        let buffer = self.spbm.create_u32_rgba_buffer(0, 0, 0, 0, qh, ());
++        self.surface.attach(Some(&buffer), 0, 0);
++        self.viewport.set_destination(width, height);
++        self.surface.commit();
++    }
++}
++
+ #[derive(Default)]
+ pub struct SyncData {
+     pub done: AtomicBool,
+@@ -372,6 +393,34 @@ impl Client {
+         manager.lock(&self.qh, ())
+     }
+ 
++    /// Creates a lock surface that shows a buffer of the configured size once configured.
++    pub fn lock_surface(&mut self, lock: &ExtSessionLockV1, output: &WlOutput) -> WlSurface {
++        let surface = self.state.create_surface();
++        let data = self.state.auto_surface(&surface);
++        lock.get_lock_surface(&surface, output, &self.qh, data);
++        surface
++    }
++
++    /// Creates a popup of a window with an explicit grab, mapped once configured.
++    pub fn grabbing_popup(&mut self, parent: &WlSurface) -> (WlSurface, XdgSurface, XdgPopup) {
++        let surface = self.state.create_surface();
++        let data = self.state.auto_surface(&surface);
++
++        let xdg_wm_base = self.state.xdg_wm_base.as_ref().unwrap();
++        let positioner = xdg_wm_base.create_positioner(&self.qh, ());
++        positioner.set_size(100, 100);
++        positioner.set_anchor_rect(0, 0, 1, 1);
++        let xdg_surface = xdg_wm_base.get_xdg_surface(&surface, &self.qh, data);
++
++        let parent = self.state.windows.iter().find(|w| w.surface == *parent);
++        let parent = &parent.unwrap().xdg_surface;
++        let popup = xdg_surface.get_popup(Some(parent), &positioner, &self.qh, ());
++        popup.grab(self.state.seats.keys().next().unwrap(), 0);
++        surface.commit();
++
++        (surface, xdg_surface, popup)
++    }
++
+     pub fn output(&mut self, name: &str) -> WlOutput {
+         self.state
+             .outputs
+@@ -397,6 +446,18 @@ impl State {
+         surface
+     }
+ 
++    fn auto_surface(&self, surface: &WlSurface) -> AutoSurface {
++        AutoSurface {
++            surface: surface.clone(),
++            viewport: self
++                .viewporter
++                .as_ref()
++                .unwrap()
++                .get_viewport(surface, &self.qh, ()),
++            spbm: self.spbm.clone().unwrap(),
++        }
++    }
++
+     pub fn create_window(&mut self) -> &mut Window {
+         let surface = self.create_surface();
+ 
+@@ -1290,3 +1351,65 @@ impl Dispatch<ExtSessionLockV1, ()> for State {
+     ) {
+     }
+ }
++
++impl Dispatch<ExtSessionLockSurfaceV1, AutoSurface> for State {
++    fn event(
++        _state: &mut Self,
++        lock_surface: &ExtSessionLockSurfaceV1,
++        event: <ExtSessionLockSurfaceV1 as wayland_client::Proxy>::Event,
++        data: &AutoSurface,
++        _conn: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        match event {
++            ext_session_lock_surface_v1::Event::Configure {
++                serial,
++                width,
++                height,
++            } => {
++                lock_surface.ack_configure(serial);
++                data.show(width as i32, height as i32, qh);
++            }
++            _ => unreachable!(),
++        }
++    }
++}
++
++impl Dispatch<XdgSurface, AutoSurface> for State {
++    fn event(
++        _state: &mut Self,
++        xdg_surface: &XdgSurface,
++        event: <XdgSurface as wayland_client::Proxy>::Event,
++        data: &AutoSurface,
++        _conn: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        match event {
++            xdg_surface::Event::Configure { serial } => {
++                xdg_surface.ack_configure(serial);
++                data.show(100, 100, qh);
++            }
++            _ => unreachable!(),
++        }
++    }
++}
++
++impl Dispatch<XdgPopup, ()> for State {
++    fn event(
++        _state: &mut Self,
++        _proxy: &XdgPopup,
++        event: <XdgPopup as wayland_client::Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
++        match event {
++            xdg_popup::Event::Configure { .. }
++            | xdg_popup::Event::PopupDone
++            | xdg_popup::Event::Repositioned { .. } => (),
++            _ => unreachable!(),
++        }
++    }
++}
++
++wayland_client::delegate_noop!(State: XdgPositioner);
+diff --git a/src/tests/key_repeat.rs b/src/tests/key_repeat.rs
+new file mode 100644
+index 00000000..255f671a
+--- /dev/null
++++ b/src/tests/key_repeat.rs
+@@ -0,0 +1,356 @@
++//! Compositor-side key repeat ends when the keyboard focus moves.
++
++use std::thread::sleep;
++use std::time::Duration;
++
++use niri_config::Config;
++use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
++use smithay::reexports::wayland_server::Resource as _;
++use wayland_client::protocol::wl_surface::WlSurface;
++use wayland_client::Proxy as _;
++
++use crate::niri::LockState;
++use crate::tests::client::{ClientId, LayerConfigureProps};
++use crate::tests::fixture::Fixture;
++use crate::tests::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
++
++// XKB key codes.
++const ENTER: u32 = 36;
++const A: u32 = 38;
++const LEFT: u32 = 113;
++const SUPER: u32 = 133;
++
++const CONFIG: &str = r#"
++input { keyboard { repeat-delay 100; repeat-rate 50; }; }
++binds { Mod+Left { focus-column-left; }; }
++"#;
++
++fn set_up() -> (Fixture, ClientId) {
++    let mut f = Fixture::with_config(Config::parse_mem(CONFIG).unwrap());
++    f.add_output(1, (1920, 1080));
++    let id = f.add_client();
++    f.roundtrip(id);
++    (f, id)
++}
++
++fn window(f: &mut Fixture, id: ClientId) -> WlSurface {
++    let window = f.client(id).create_window();
++    let surface = window.surface.clone();
++    window.commit();
++    f.roundtrip(id);
++    let window = f.client(id).window(&surface);
++    window.attach_new_buffer();
++    window.ack_last_and_commit();
++    f.double_roundtrip(id);
++    surface
++}
++
++fn layer(f: &mut Fixture, id: ClientId, interactivity: KeyboardInteractivity) -> WlSurface {
++    let layer = f.client(id).create_layer(None, Layer::Top, "panel");
++    let surface = layer.surface.clone();
++    layer.set_configure_props(LayerConfigureProps {
++        size: Some((100, 100)),
++        kb_interactivity: Some(interactivity),
++        ..Default::default()
++    });
++    layer.commit();
++    f.roundtrip(id);
++    let layer = f.client(id).layer(&surface);
++    layer.attach_new_buffer();
++    layer.set_size(100, 100);
++    layer.ack_last_and_commit();
++    f.double_roundtrip(id);
++    surface
++}
++
++fn key(f: &mut Fixture, id: ClientId, code: u32, state: KeyState) {
++    f.niri_state()
++        .process_input_event(InputEvent::<TestInputBackend>::Keyboard {
++            event: TestKeyboardKeyEvent {
++                time: InputTime::from_micros(0),
++                code: Keycode::new(code),
++                state,
++                count: 1,
++            },
++        });
++    f.double_roundtrip(id);
++}
++
++fn press(f: &mut Fixture, id: ClientId, code: u32) {
++    key(f, id, code, KeyState::Pressed);
++}
++
++fn release(f: &mut Fixture, id: ClientId, code: u32) {
++    key(f, id, code, KeyState::Released);
++}
++
++/// Lets several repeats come due. The timers run when the client makes the server dispatch.
++fn wait(f: &mut Fixture, id: ClientId) {
++    for _ in 0..10 {
++        sleep(Duration::from_millis(30));
++        f.roundtrip(id);
++    }
++}
++
++/// How many repeats the surface got since the last call.
++fn repeats(f: &mut Fixture, id: ClientId, surface: &WlSurface) -> usize {
++    f.client(id)
++        .state
++        .recent_keyboard_events(surface)
++        .filter(|event| event.to_string().starts_with("key repeated"))
++        .count()
++}
++
++fn assert_repeats(f: &mut Fixture, id: ClientId, surface: &WlSurface) {
++    repeats(f, id, surface);
++    wait(f, id);
++    assert!(repeats(f, id, surface) > 1, "{surface:?} got no repeats");
++}
++
++fn assert_no_repeats(f: &mut Fixture, id: ClientId, surface: &WlSurface) {
++    wait(f, id);
++    assert_eq!(repeats(f, id, surface), 0, "{surface:?} got repeats");
++}
++
++/// The key stays down: nothing repeats into the surface, until it is released and pressed again.
++fn assert_repeats_only_after_a_new_press(
++    f: &mut Fixture,
++    id: ClientId,
++    surface: &WlSurface,
++    code: u32,
++) {
++    assert_focus(f, surface);
++    assert_no_repeats(f, id, surface);
++    release(f, id, code);
++    press(f, id, code);
++    assert_repeats(f, id, surface);
++    release(f, id, code);
++}
++
++fn assert_focus(f: &mut Fixture, surface: &WlSurface) {
++    let keyboard = f.niri().seat.get_keyboard().unwrap();
++    let focus = keyboard.current_focus().expect("nothing has the focus");
++    assert_eq!(focus.id().protocol_id(), surface.id().protocol_id());
++}
++
++#[test]
++fn a_held_key_repeats_until_released() {
++    let (mut f, id) = set_up();
++    let surface = window(&mut f, id);
++    press(&mut f, id, A);
++    assert_repeats(&mut f, id, &surface);
++    release(&mut f, id, A);
++    repeats(&mut f, id, &surface);
++    assert_no_repeats(&mut f, id, &surface);
++}
++
++#[test]
++fn a_new_window_takes_no_held_key() {
++    let (mut f, id) = set_up();
++    let first = window(&mut f, id);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &first);
++    let second = window(&mut f, id);
++    assert_repeats_only_after_a_new_press(&mut f, id, &second, ENTER);
++}
++
++#[test]
++fn an_unmapped_window_passes_on_no_held_key() {
++    let (mut f, id) = set_up();
++    let first = window(&mut f, id);
++    let second = window(&mut f, id);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &second);
++
++    let closing = f.client(id).window(&second);
++    closing.attach_null();
++    closing.commit();
++    f.double_roundtrip(id);
++    assert_repeats_only_after_a_new_press(&mut f, id, &first, ENTER);
++}
++
++fn destroy_window(f: &mut Fixture, id: ClientId, surface: &WlSurface) {
++    let window = f.client(id).window(surface);
++    window.xdg_toplevel.destroy();
++    window.xdg_surface.destroy();
++    window.surface.destroy();
++    f.double_roundtrip(id);
++}
++
++#[test]
++fn a_destroyed_window_passes_on_no_held_key() {
++    let (mut f, id) = set_up();
++    let first = window(&mut f, id);
++    let second = window(&mut f, id);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &second);
++    destroy_window(&mut f, id, &second);
++    assert_repeats_only_after_a_new_press(&mut f, id, &first, ENTER);
++}
++
++#[test]
++fn a_held_key_does_not_outlast_having_no_focus() {
++    let (mut f, id) = set_up();
++    let first = window(&mut f, id);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &first);
++    destroy_window(&mut f, id, &first);
++    let keyboard = f.niri().seat.get_keyboard().unwrap();
++    assert!(keyboard.current_focus().is_none());
++    wait(&mut f, id);
++
++    let second = window(&mut f, id);
++    assert_repeats_only_after_a_new_press(&mut f, id, &second, ENTER);
++}
++
++fn layer_takes_and_gives_back(interactivity: KeyboardInteractivity) {
++    let (mut f, id) = set_up();
++    let window = window(&mut f, id);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &window);
++
++    // Opening.
++    let panel = layer(&mut f, id, interactivity);
++    assert_repeats_only_after_a_new_press(&mut f, id, &panel, ENTER);
++
++    // Closing.
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &panel);
++    let closing = f.client(id).layer(&panel);
++    closing.attach_null();
++    closing.commit();
++    f.double_roundtrip(id);
++    assert_repeats_only_after_a_new_press(&mut f, id, &window, ENTER);
++}
++
++#[test]
++fn an_exclusive_layer_surface_takes_and_passes_on_no_held_key() {
++    layer_takes_and_gives_back(KeyboardInteractivity::Exclusive);
++}
++
++#[test]
++fn an_on_demand_layer_surface_takes_and_passes_on_no_held_key() {
++    layer_takes_and_gives_back(KeyboardInteractivity::OnDemand);
++}
++
++#[test]
++fn a_layer_surface_that_gives_up_the_keyboard_passes_on_no_held_key() {
++    let (mut f, id) = set_up();
++    let window = window(&mut f, id);
++    let panel = layer(&mut f, id, KeyboardInteractivity::Exclusive);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &panel);
++
++    let layer = f.client(id).layer(&panel);
++    layer.set_configure_props(LayerConfigureProps {
++        kb_interactivity: Some(KeyboardInteractivity::None),
++        ..Default::default()
++    });
++    layer.commit();
++    f.double_roundtrip(id);
++    assert_repeats_only_after_a_new_press(&mut f, id, &window, ENTER);
++}
++
++#[test]
++fn locking_and_unlocking_end_a_held_key() {
++    let (mut f, id) = set_up();
++    let window = window(&mut f, id);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &window);
++
++    let lock = f.client(id).lock();
++    let output = f.client(id).output("headless-1");
++    let lock_surface = f.client(id).lock_surface(&lock, &output);
++    f.double_roundtrip(id);
++    f.double_roundtrip(id);
++    assert!(matches!(f.niri().lock_state, LockState::Locked(_)));
++    assert_repeats_only_after_a_new_press(&mut f, id, &lock_surface, ENTER);
++
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &lock_surface);
++    lock.unlock_and_destroy();
++    f.double_roundtrip(id);
++    assert_repeats_only_after_a_new_press(&mut f, id, &window, ENTER);
++}
++
++#[test]
++fn a_grabbing_popup_takes_no_held_key_and_repeats_its_own() {
++    let (mut f, id) = set_up();
++    let window = window(&mut f, id);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &window);
++
++    let (popup, _, _) = f.client(id).grabbing_popup(&window);
++    f.double_roundtrip(id);
++    repeats(&mut f, id, &window);
++    wait(&mut f, id);
++    assert_eq!(repeats(&mut f, id, &popup), 0);
++    assert_eq!(repeats(&mut f, id, &window), 0);
++
++    // The first key pressed is what moves the focus to the popup, and it repeats there.
++    release(&mut f, id, ENTER);
++    press(&mut f, id, A);
++    assert_focus(&mut f, &popup);
++    assert_repeats(&mut f, id, &popup);
++    release(&mut f, id, A);
++}
++
++fn closing_a_popup_passes_on_no_held_key(destroy_surface: bool) {
++    let (mut f, id) = set_up();
++    let window = window(&mut f, id);
++    let (popup, xdg_surface, role) = f.client(id).grabbing_popup(&window);
++    f.double_roundtrip(id);
++    press(&mut f, id, ENTER);
++    assert_repeats(&mut f, id, &popup);
++
++    role.destroy();
++    if destroy_surface {
++        xdg_surface.destroy();
++        popup.destroy();
++    }
++    f.double_roundtrip(id);
++    repeats(&mut f, id, &window);
++    assert_no_repeats(&mut f, id, &window);
++
++    release(&mut f, id, ENTER);
++    press(&mut f, id, ENTER);
++    assert_focus(&mut f, &window);
++    assert_repeats(&mut f, id, &window);
++}
++
++#[test]
++fn a_hidden_popup_passes_on_no_held_key() {
++    closing_a_popup_passes_on_no_held_key(false);
++}
++
++#[test]
++fn a_destroyed_popup_passes_on_no_held_key() {
++    closing_a_popup_passes_on_no_held_key(true);
++}
++
++#[test]
++fn a_held_bind_keeps_walking_across_the_focus_changes_it_causes() {
++    let (mut f, id) = set_up();
++    let surfaces = [
++        window(&mut f, id),
++        window(&mut f, id),
++        window(&mut f, id),
++        window(&mut f, id),
++    ];
++    for surface in &surfaces {
++        repeats(&mut f, id, surface);
++    }
++
++    press(&mut f, id, SUPER);
++    press(&mut f, id, LEFT);
++    wait(&mut f, id);
++    release(&mut f, id, LEFT);
++    release(&mut f, id, SUPER);
++
++    assert_focus(&mut f, &surfaces[0]);
++    for surface in &surfaces {
++        assert_eq!(repeats(&mut f, id, surface), 0);
++    }
++}
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index dfd811b2..a52db0c8 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -9,6 +9,7 @@ mod animations;
+ mod binds;
+ mod floating;
+ mod fullscreen;
++mod key_repeat;
+ mod layer_shell;
+ mod pointer_warping;
+ mod remove_output;
