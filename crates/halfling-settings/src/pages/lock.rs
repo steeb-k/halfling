@@ -3,7 +3,6 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use halfling_config::edit;
 use halfling_lockinfo::factors::{self, Availability};
 use halfling_lockinfo::user;
 
@@ -93,38 +92,11 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let again = probe.clone();
     let enrolled = biometrics::Biometrics::new(&page, move || again());
 
-    let login = adw::PreferencesGroup::new();
-    login.set_title("Login screen");
-    login.set_description(Some(&gtk::glib::markup_escape_text(&format!(
-        "Only {} is read there, so these are changed there, or in \
-         programs.halfling.settings.",
-        store.paths().system.display()
-    ))));
-    let list = line(&login, "List of users", "");
-    let session = line(&login, "Session offered first", "");
-    page.add(&login);
-
     let advanced = Group::new(store, "Advanced", written);
     advanced.add_all(ADVANCED);
     page.add(&advanced.widget);
 
     let mut view = View::groups(&page, vec![unlocking, advanced]);
-    let store = store.clone();
-    let fill = move || {
-        let greeter = edit::without_user(store.paths()).config.greeter;
-        list.set_subtitle(if greeter.show_user_list {
-            "Shown"
-        } else {
-            "Hidden: the name is typed"
-        });
-        session.set_subtitle(if greeter.default_session.is_empty() {
-            "halfling"
-        } else {
-            &greeter.default_session
-        });
-    };
-    fill();
-    view.also_apply(fill);
     // Asks again. Nothing is claimed by asking.
     view.also_refresh(move || {
         probe();

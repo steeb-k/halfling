@@ -205,6 +205,7 @@ pub enum SettingsPage {
     Sound,
     Idle,
     Lock,
+    Login,
     Network,
     Bluetooth,
     Power,
@@ -213,7 +214,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// In the order they are listed.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Appearance,
         Self::Wallpaper,
         Self::Bar,
@@ -235,6 +236,7 @@ impl SettingsPage {
         Self::Power,
         Self::Idle,
         Self::Lock,
+        Self::Login,
         Self::About,
     ];
 
@@ -258,6 +260,7 @@ impl SettingsPage {
             Self::Mouse => "mouse",
             Self::Sound => "sound",
             Self::Lock => "lock",
+            Self::Login => "login",
             Self::About => "about",
             Self::Network => "network",
             Self::Bluetooth => "bluetooth",

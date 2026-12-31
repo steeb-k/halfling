@@ -16,14 +16,6 @@ use crate::pages;
 /// Keys no page writes, and why.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "greeter.show_user_list",
-        "the login screen reads the system file alone; shown on Lock screen and login",
-    ),
-    (
-        "greeter.default_session",
-        "the login screen reads the system file alone; shown on Lock screen and login",
-    ),
-    (
         "wallpaper.directories",
         "the folders are managed in the shell's wallpaper browser, which the Wallpaper page opens",
     ),

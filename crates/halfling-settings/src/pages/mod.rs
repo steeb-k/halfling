@@ -14,6 +14,7 @@ pub mod idle;
 pub mod keyboard;
 pub mod launcher;
 pub mod lock;
+pub mod login;
 pub mod mouse;
 pub mod network;
 pub mod notifications;
@@ -142,6 +143,7 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Sound => ("Sound and brightness", "audio-volume-high-symbolic"),
         SettingsPage::Idle => ("Idle and sleep", "weather-clear-night-symbolic"),
         SettingsPage::Lock => ("Lock screen and login", "system-lock-screen-symbolic"),
+        SettingsPage::Login => ("Login screen", "system-users-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
         SettingsPage::Network => ("Network", "network-wireless-symbolic"),
         SettingsPage::Bluetooth => ("Bluetooth", "bluetooth-active-symbolic"),
@@ -168,6 +170,7 @@ pub fn section(page: SettingsPage) -> &'static str {
         | SettingsPage::Sound
         | SettingsPage::Idle
         | SettingsPage::Lock
+        | SettingsPage::Login
         | SettingsPage::Network
         | SettingsPage::Bluetooth
         | SettingsPage::Power
@@ -223,6 +226,7 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
         SettingsPage::Sound => listed(sound::settings()),
         SettingsPage::Idle => listed(idle::SETTINGS),
         SettingsPage::Lock => listed(lock::settings()),
+        SettingsPage::Login => login::KEYS.map(<[_]>::to_vec).into(),
         SettingsPage::About => listed(about::SETTINGS),
         // These change what their services keep, not halfling's config.
         SettingsPage::Network | SettingsPage::Bluetooth => Vec::new(),
@@ -295,6 +299,7 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
         SettingsPage::Idle => idle::build(store, written),
         SettingsPage::Terminal => terminal::build(store, written),
         SettingsPage::Lock => lock::build(store, written),
+        SettingsPage::Login => login::build(store),
         SettingsPage::About => {
             let about = Rc::new(about::About::new(store));
             let group = Group::new(store, "", written);
