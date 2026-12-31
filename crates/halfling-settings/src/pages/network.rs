@@ -908,7 +908,7 @@ pub fn build() -> View {
         message,
         radio,
         airplane,
-        switch: Airplane::new(halfling_config::Paths::from_env().state.as_deref()),
+        switch: Airplane::new(halfling_config::Paths::from_env().state.as_deref(), false),
         hotspot,
         hidden,
         rescan,

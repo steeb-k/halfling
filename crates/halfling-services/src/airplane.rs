@@ -28,6 +28,8 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const MODEM: u32 = 8;
 /// How long radios get to follow a press before what they say is shown again.
 const SETTLING: Duration = Duration::from_secs(4);
+/// How long after an adapter came BlueZ may be the one that switches it on.
+const NEW: Duration = Duration::from_secs(6);
 
 /// One radio.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -180,19 +182,18 @@ fn leave(radios: &Radios, saved: Option<&Saved>) -> Vec<Change> {
 }
 
 /// Whether somebody else ended airplane mode: all was off, and one of those
-/// radios is on now. A radio that only now appears says nothing.
-fn ended(before: &Radios, now: &Radios) -> bool {
+/// radios is on now. A `new` one says nothing.
+fn ended(before: &Radios, now: &Radios, new: impl Fn(&str) -> bool) -> bool {
     before.airplane()
-        && now
-            .all()
-            .any(|(name, radio)| radio.transmits() && before.all().any(|(known, _)| known == name))
+        && now.all().any(|(name, radio)| {
+            radio.transmits() && !new(name) && before.all().any(|(known, _)| known == name)
+        })
 }
 
-/// Bluetooth adapters that have just appeared switched on while everything else
-/// is off: BlueZ does that by itself when it starts, also after a boot in
-/// airplane mode.
-fn woken(before: &Radios, now: &Radios) -> Vec<Change> {
-    let new = |name: &str| !before.all().any(|(known, _)| known == name);
+/// Bluetooth adapters that have just come and are now switched on, while
+/// everything else is off: BlueZ does that by itself with every adapter it
+/// finds, at a boot in airplane mode or as one returns after a sleep.
+fn woken(before: &Radios, now: &Radios, new: impl Fn(&str) -> bool) -> Vec<Change> {
     let elsewhere = now
         .all()
         .any(|(name, radio)| radio.transmits() && !(now.bluetooth.contains_key(name) && new(name)));
@@ -201,7 +202,10 @@ fn woken(before: &Radios, now: &Radios) -> Vec<Change> {
     }
     now.bluetooth
         .iter()
-        .filter(|(address, adapter)| adapter.radio.transmits() && new(address))
+        .filter(|(address, adapter)| {
+            let was_on = |known: &Adapter| known.radio.transmits();
+            adapter.radio.transmits() && !before.bluetooth.get(*address).is_some_and(was_on)
+        })
         .map(|(_, adapter)| Change::Bluetooth(adapter.path.clone(), false))
         .collect()
 }
@@ -245,6 +249,10 @@ struct Switch {
     pressed: RefCell<Option<(bool, Instant)>>,
     /// What the last press sent, and when: the radios follow one by one.
     asked: RefCell<Option<(Vec<Change>, Instant)>>,
+    /// When each Bluetooth adapter came.
+    came: RefCell<BTreeMap<String, Instant>>,
+    /// Switches off again what BlueZ switched on: for one process alone.
+    keeps: bool,
     error: RefCell<Option<String>>,
     changed: Box<dyn Fn()>,
 }
@@ -256,14 +264,26 @@ impl Switch {
             .borrow()
             .is_some_and(|(_, at)| now.duration_since(at) < SETTLING);
         let before = self.seen.replace(radios.clone());
+        let mut came = self.came.borrow_mut();
+        came.retain(|address, _| radios.bluetooth.contains_key(address));
+        for address in radios.bluetooth.keys() {
+            came.entry(address.clone()).or_insert(now);
+        }
+        let new = |address: &str| {
+            came.get(address)
+                .is_some_and(|at| now.duration_since(*at) < NEW)
+        };
         let Some(file) = self.file.as_deref().filter(|_| !settling) else {
             return;
         };
-        if ended(&before, &radios) {
+        if ended(&before, &radios, new) {
             remove_file(file);
             return;
         }
-        let woken = woken(&before, &radios);
+        if !self.keeps {
+            return;
+        }
+        let woken = woken(&before, &radios, new);
         if !woken.is_empty() && read_file(file).is_some() {
             for change in woken {
                 self.send(change);
@@ -422,8 +442,9 @@ struct Inner {
 pub struct Airplane(Rc<Inner>);
 
 impl Airplane {
-    /// What was on is kept in `state_dir`.
-    pub fn new(state_dir: Option<&Path>) -> Self {
+    /// What was on is kept in `state_dir`. The shell, which always runs, also
+    /// `keeps` the mode where BlueZ would end it by itself.
+    pub fn new(state_dir: Option<&Path>, keeps: bool) -> Self {
         let store = Store::<State>::new();
         let notify = store.notifier();
         let switch = Rc::new(Switch {
@@ -433,6 +454,8 @@ impl Airplane {
             seen: RefCell::default(),
             pressed: RefCell::default(),
             asked: RefCell::default(),
+            came: RefCell::default(),
+            keeps,
             error: RefCell::default(),
             changed: Box::new(notify),
         });
@@ -552,6 +575,8 @@ mod tests {
             seen: RefCell::default(),
             pressed: RefCell::default(),
             asked: RefCell::default(),
+            came: RefCell::default(),
+            keeps: true,
             error: RefCell::default(),
             changed: Box::new(|| {}),
         })
@@ -625,17 +650,25 @@ mod tests {
         after.observe(all, now);
         assert_eq!(sent(&s.bluetooth), ["Powered=false"]);
         assert!(file.exists());
-        // Known and switched on by somebody: that ends it.
-        after.observe(radios_of(Some(false), None, &[("A", false)]), now);
-        after.observe(radios_of(Some(false), None, &[("A", true)]), now);
-        assert_eq!(sent(&s.bluetooth).len(), 1);
+        // Back after a sleep, off at first.
+        let off = radios_of(Some(false), None, &[("A", false)]);
+        let on = radios_of(Some(false), None, &[("A", true)]);
+        after.observe(radios_of(Some(false), None, &[]), now);
+        after.observe(off.clone(), now);
+        after.observe(on.clone(), now);
+        assert_eq!(sent(&s.bluetooth), ["Powered=false"; 2]);
+        assert!(file.exists());
+        // There for a while and switched on by somebody: that ends it.
+        after.observe(off, now);
+        after.observe(on, now + NEW);
+        assert_eq!(sent(&s.bluetooth).len(), 2);
         assert!(!file.exists());
 
         // Wi-Fi is on: not airplane mode.
         write_file(&file, &Saved::default()).unwrap();
         let after = switch_in(&s.dir, &s.network, &s.bluetooth);
         after.observe(radios_of(Some(true), None, &[("A", true)]), now);
-        assert_eq!(sent(&s.bluetooth).len(), 1);
+        assert_eq!(sent(&s.bluetooth).len(), 2);
     }
 
     #[test]
