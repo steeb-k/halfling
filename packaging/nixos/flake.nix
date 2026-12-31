@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # A commit that has been tried out. Without it: the newest.
-    halfling.url = "github:steeb-k/halfling/dbb592d";
+    halfling.url = "github:steeb-k/halfling/0ee0fba";
   };
 
   outputs =
