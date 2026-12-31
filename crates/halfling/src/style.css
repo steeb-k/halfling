@@ -124,6 +124,12 @@ window.halfling-quick-settings {
     margin-top: 12px;
 }
 
+/* On is one color, whether it is a toggle that is on or the arrow beside it. */
+.halfling-quick-settings .qs-pill.suggested-action:checked:not(:hover):not(:active) {
+    background-image: none;
+    background-color: var(--accent-bg-color);
+}
+
 /* A switch and the arrow beside it make one pill. */
 .halfling-quick-settings .qs-split {
     padding-right: 4px;

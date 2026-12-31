@@ -352,25 +352,23 @@ impl QuickSettings {
         scroller.set_overflow(gtk::Overflow::Hidden);
         window.set_child(Some(&scroller));
         // What was just opened is brought into view, on a screen too low.
-        let (view, inside) = (scroller.downgrade(), surface.downgrade());
+        let view = scroller.downgrade();
         lists.widget.connect_child_revealed_notify(move |list| {
             if !list.is_child_revealed() {
                 return;
             }
-            let (list, view, inside) = (list.downgrade(), view.clone(), inside.clone());
+            let (list, view) = (list.downgrade(), view.clone());
             // Once it has its size.
             glib::timeout_add_local_once(Duration::from_millis(50), move || {
-                let (Some(list), Some(view), Some(inside)) =
-                    (list.upgrade(), view.upgrade(), inside.upgrade())
-                else {
+                let (Some(list), Some(view)) = (list.upgrade(), view.upgrade()) else {
                     return;
                 };
-                if let Some(bounds) = list.compute_bounds(&inside) {
+                if let Some(bounds) = list.compute_bounds(&view) {
                     let at = view.vadjustment();
                     let top = f64::from(bounds.y());
-                    let bottom = top + f64::from(bounds.height());
-                    if bottom > at.value() + at.page_size() {
-                        at.set_value((bottom - at.page_size()).min(top));
+                    let below = top + f64::from(bounds.height()) + 12.0 - at.page_size();
+                    if below > 0.0 {
+                        at.set_value(at.value() + below.min(top));
                     }
                 }
             });
@@ -562,10 +560,10 @@ impl QuickSettings {
             self.question.append(&prompt::card(question, chosen));
         }
         self.question.set_visible(question.is_some());
-        // It may have come of a press further down.
-        if question.is_some() && self.visible() {
+        // It may have come of a press further down. What is to be typed takes
+        // the keyboard by itself.
+        if question.is_some() {
             self.scroller.vadjustment().set_value(0.0);
-            self.question.child_focus(gtk::DirectionType::TabForward);
         }
     }
 

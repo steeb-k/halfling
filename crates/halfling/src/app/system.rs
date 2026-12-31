@@ -3,7 +3,9 @@
 //! `[power]` has halfling act on them.
 
 use std::os::fd::OwnedFd;
+use std::time::Duration;
 
+use gtk::glib;
 use gtk::prelude::*;
 use halfling_config::{Power as PowerConfig, PowerAction};
 use halfling_ipc::{PowerKey, Response, SettingsPage};
@@ -21,6 +23,9 @@ use super::{Msg, Shell};
 use crate::quick_settings::{List, NetworkPick, pick_network};
 use crate::session::{self, SessionAction};
 
+/// How often networks are looked for while their list is open.
+const RESCAN: Duration = Duration::from_secs(10);
+
 #[derive(Debug)]
 pub enum SystemMsg {
     /// Requests for passwords or pairings came or went.
@@ -33,6 +38,8 @@ pub enum SystemMsg {
     Power(Box<Snapshot>),
     /// Airplane mode, a network or a Bluetooth device changed.
     Radios,
+    /// Time to look for networks again, while the list of them is open.
+    Rescan,
     /// logind handed over the keys and the lid, or would not.
     Inhibitor(String, Option<OwnedFd>),
 }
@@ -73,6 +80,8 @@ struct Joining {
 pub struct State {
     /// The power button was pressed and nothing is chosen yet.
     pub asking_power: bool,
+    /// Looks for networks every so often.
+    rescan: Option<glib::SourceId>,
     joining: Option<Joining>,
     /// How many have been asked, so that no two questions are taken for one.
     joined: u64,
@@ -382,7 +391,17 @@ impl Shell {
     pub(super) fn toggle_list(&mut self, list: List) {
         self.panel.toggle_list(list);
         match self.panel.list() {
-            Some(List::Networks) => self.services.network.scan(),
+            Some(List::Networks) => {
+                self.services.network.scan();
+                if self.system_state.rescan.is_none() {
+                    let input = self.input.clone();
+                    let timer = glib::timeout_add_local(RESCAN, move || {
+                        let _ = input.send(Msg::System(SystemMsg::Rescan));
+                        glib::ControlFlow::Continue
+                    });
+                    self.system_state.rescan = Some(timer);
+                }
+            }
             Some(_) => {}
             // What went wrong has been read.
             None if list == List::Networks => self.services.network.dismiss_error(),
@@ -484,6 +503,13 @@ impl Shell {
         match message {
             SystemMsg::Asked => self.show_question(),
             SystemMsg::Radios => self.show_radios(),
+            SystemMsg::Rescan => {
+                if self.panel.list() == Some(List::Networks) {
+                    self.services.network.scan();
+                } else if let Some(timer) = self.system_state.rescan.take() {
+                    timer.remove();
+                }
+            }
             SystemMsg::Chosen(key, id, typed) => self.chosen(key, id, typed),
             SystemMsg::Notified(shown, key) => {
                 if key == prompt::YES || key == prompt::NO {
