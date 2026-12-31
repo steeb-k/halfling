@@ -2,7 +2,7 @@
 
 What a package has to install, what has to be running, and how to try halfling
 without changing the login or lock setup you already have. NixOS users do not
-need this: the flake's module does it.
+need this: see `nixos/README.md`.
 
 `arch/halfling/` builds halfling for Arch Linux. `arch/niri-halfling/` builds
 niri with halfling's patches, which is optional.
