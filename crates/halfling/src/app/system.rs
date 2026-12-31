@@ -3,7 +3,7 @@
 //! `[power]` has halfling act on them.
 
 use std::os::fd::OwnedFd;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -14,13 +14,15 @@ use halfling_screen::prompt::{self, Look, Question, choice};
 use halfling_services::Secret;
 use halfling_services::bluetooth::{Ask, PairingRequest};
 use halfling_services::network::hotspot::{self, Plan, Settings};
-use halfling_services::network::{Credentials, WifiNetwork};
+use halfling_services::network::{Attempt, Credentials, WifiNetwork};
 use halfling_services::notifications::{DEFAULT, Post, Slot};
 use halfling_services::power::{Logind, Snapshot};
 use relm4::gtk;
 
 use super::{Msg, Shell};
-use crate::quick_settings::{List, NetworkPick, pick_network};
+use crate::quick_settings::{
+    List, NetworkPick, Rescan, double_press, network_title, pick_network, rescan, still_there,
+};
 use crate::session::{self, SessionAction};
 
 /// How often networks are looked for while their list is open.
@@ -85,6 +87,11 @@ pub struct State {
     joining: Option<Joining>,
     /// How many have been asked, so that no two questions are taken for one.
     joined: u64,
+    /// When a network was last pressed.
+    picked: Option<Instant>,
+    /// Whether the open list has said what went wrong with networks, and with
+    /// Bluetooth.
+    told: (bool, bool),
     pub lid_closed: Option<bool>,
     pub logind: Logind,
     pub on_battery: bool,
@@ -246,14 +253,16 @@ impl Shell {
         if self.system_state.asking_power {
             return Some((About::Power, power_question()));
         }
-        if let Some(request) = self.services.network.secret_requests().first() {
-            return Some((About::Secret(request.id), Question::secret(request)));
-        }
+        // Before what NetworkManager asks by itself, which would else take the
+        // place of a password half typed, and the rest of it.
         if let Some(joining) = &self.system_state.joining {
             return Some((
                 About::Joining(joining.id),
-                Question::password(&joining.network.name, joining.problem.as_deref()),
+                Question::password(network_title(&joining.network), joining.problem.as_deref()),
             ));
+        }
+        if let Some(request) = self.services.network.secret_requests().first() {
+            return Some((About::Secret(request.id), Question::secret(request)));
         }
         let request = self
             .services
@@ -273,6 +282,14 @@ impl Shell {
             // Closed without a choice: it is not asked about later.
             self.system_state.asking_power = false;
             self.system_state.joining = None;
+            // What went wrong has been read, and is not said again next time.
+            let (network, bluetooth) = std::mem::take(&mut self.system_state.told);
+            if network {
+                self.services.network.dismiss_error();
+            }
+            if bluetooth {
+                self.services.bluetooth.dismiss_error();
+            }
         }
         let waiting = self.waiting();
         let key = waiting.as_ref().map_or(0, |(about, _)| about.key());
@@ -374,15 +391,23 @@ impl Shell {
         self.show_question();
     }
 
-    pub(super) fn show_radios(&self) {
+    pub(super) fn show_radios(&mut self) {
         let snapshot = self.services.network.details();
         self.panel.show_radios(
             &self.services.airplane.state(),
             snapshot.details.hotspot.as_ref(),
         );
         match self.panel.list() {
-            Some(List::Networks) => self.panel.show_networks(&snapshot),
-            Some(List::Devices) => self.panel.show_devices(&self.services.bluetooth.details()),
+            Some(List::Networks) => {
+                self.system_state.told.0 =
+                    snapshot.error.is_some() || matches!(snapshot.attempt, Attempt::Failed(..));
+                self.panel.show_networks(&snapshot);
+            }
+            Some(List::Devices) => {
+                let snapshot = self.services.bluetooth.details();
+                self.system_state.told.1 = snapshot.error.is_some();
+                self.panel.show_devices(&snapshot);
+            }
             Some(List::PowerModes) | None => {}
         }
     }
@@ -412,6 +437,11 @@ impl Shell {
 
     /// Carries out a press on a network in the panel's list.
     pub(super) fn pick_network(&mut self, key: &str) {
+        let now = Instant::now();
+        if double_press(self.system_state.picked, now) {
+            return;
+        }
+        self.system_state.picked = Some(now);
         let network = &self.services.network;
         self.system_state.joining = None;
         let result = match pick_network(&network.details(), key) {
@@ -455,8 +485,14 @@ impl Shell {
         };
         let credentials = typed.map_or(Credentials::None, Credentials::Password);
         let network = &self.services.network;
-        if let Err(error) = network.connect(&joining.network, &credentials) {
-            joining.problem = Some(error.to_string());
+        let result = still_there(&network.details(), &joining.network)
+            .map_err(str::to_owned)
+            .and_then(|there| {
+                let sent = network.connect(&there, &credentials);
+                sent.map_err(|error| error.to_string())
+            });
+        if let Err(problem) = result {
+            joining.problem = Some(problem);
             self.system_state.joining = Some(joining);
         }
     }
@@ -504,10 +540,14 @@ impl Shell {
             SystemMsg::Asked => self.show_question(),
             SystemMsg::Radios => self.show_radios(),
             SystemMsg::Rescan => {
-                if self.panel.list() == Some(List::Networks) {
-                    self.services.network.scan();
-                } else if let Some(timer) = self.system_state.rescan.take() {
-                    timer.remove();
+                match rescan(self.panel.list(), &self.services.network.details()) {
+                    Rescan::Scan => self.services.network.scan(),
+                    Rescan::Wait => {}
+                    Rescan::Stop => {
+                        if let Some(timer) = self.system_state.rescan.take() {
+                            timer.remove();
+                        }
+                    }
                 }
             }
             SystemMsg::Chosen(key, id, typed) => self.chosen(key, id, typed),

@@ -26,7 +26,9 @@ use halfling_services::{
 };
 use relm4::adw;
 
-pub use choices::{NetworkPick, pick_network};
+pub use choices::{
+    NetworkPick, Rescan, double_press, pick_network, rescan, still_there, title as network_title,
+};
 pub use lists::List;
 pub use model::{StatusClick, corner};
 
@@ -111,6 +113,8 @@ pub struct QuickSettings {
     /// Where a password or a pairing is asked, and what is being asked.
     question: gtk::Box,
     asked: RefCell<Option<(u64, Question)>>,
+    /// Where the keyboard was when it was asked.
+    asked_from: glib::WeakRef<gtk::Widget>,
     /// Why the last switch did nothing.
     message: gtk::Label,
     /// The last one shown of airplane mode.
@@ -221,6 +225,24 @@ fn tallest(bar: u32) -> Option<i32> {
         .min()?;
     let taken = i32::try_from(bar).unwrap_or(0) + 4 * MARGIN + 16;
     Some((lowest - taken).max(200))
+}
+
+/// Scrolls down to all of `shown`, or as much as fits, once it has its size.
+fn bring_into_view(view: &gtk::ScrolledWindow, shown: &impl IsA<gtk::Widget>) {
+    let (view, shown) = (view.downgrade(), shown.as_ref().downgrade());
+    glib::timeout_add_local_once(Duration::from_millis(50), move || {
+        let (Some(view), Some(shown)) = (view.upgrade(), shown.upgrade()) else {
+            return;
+        };
+        if let Some(bounds) = shown.compute_bounds(&view) {
+            let at = view.vadjustment();
+            let top = f64::from(bounds.y());
+            let below = top + f64::from(bounds.height()) + 12.0 - at.page_size();
+            if below > 0.0 {
+                at.set_value(at.value() + below.min(top));
+            }
+        }
+    });
 }
 
 /// Fails only during shutdown.
@@ -362,27 +384,16 @@ impl QuickSettings {
         scroller.set_overflow(gtk::Overflow::Hidden);
         window.set_child(Some(&scroller));
         // What was just opened is brought into view, on a screen too low.
-        let view = scroller.downgrade();
-        lists.widget.connect_child_revealed_notify(move |list| {
-            if !list.is_child_revealed() {
-                return;
-            }
-            let (list, view) = (list.downgrade(), view.clone());
-            // Once it has its size.
-            glib::timeout_add_local_once(Duration::from_millis(50), move || {
-                let (Some(list), Some(view)) = (list.upgrade(), view.upgrade()) else {
-                    return;
-                };
-                if let Some(bounds) = list.compute_bounds(&view) {
-                    let at = view.vadjustment();
-                    let top = f64::from(bounds.y());
-                    let below = top + f64::from(bounds.height()) + 12.0 - at.page_size();
-                    if below > 0.0 {
-                        at.set_value(at.value() + below.min(top));
-                    }
+        for opened in [&lists.widget, &power.revealer] {
+            let view = scroller.downgrade();
+            opened.connect_child_revealed_notify(move |opened| {
+                if opened.is_child_revealed()
+                    && let Some(view) = view.upgrade()
+                {
+                    bring_into_view(&view, opened);
                 }
             });
-        });
+        }
         window.set_application(Some(&relm4::main_application()));
 
         let keys = gtk::EventControllerKey::new();
@@ -426,6 +437,7 @@ impl QuickSettings {
             mute,
             question,
             asked: RefCell::default(),
+            asked_from: glib::WeakRef::new(),
             message,
             airplane_error: RefCell::default(),
             volume,
@@ -562,7 +574,19 @@ impl QuickSettings {
         if *self.asked.borrow() == asked {
             return;
         }
-        self.asked.replace(asked);
+        let was_asked = self.asked.replace(asked).is_some();
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let answering = focus
+            .as_ref()
+            .is_some_and(|focus| focus.is_ancestor(&self.question));
+        if !was_asked {
+            self.asked_from.set(focus.as_ref());
+        }
+        // Before the box that has it goes: GTK otherwise loses track, and Tab
+        // does nothing from then on.
+        if answering {
+            gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+        }
         while let Some(child) = self.question.first_child() {
             self.question.remove(&child);
         }
@@ -574,6 +598,12 @@ impl QuickSettings {
         // the keyboard by itself.
         if question.is_some() {
             self.scroller.vadjustment().set_value(0.0);
+        } else if answering
+            && self.visible()
+            && let Some(from) = self.asked_from.upgrade()
+        {
+            // Back to the row that was pressed, which also brings it in view.
+            from.grab_focus();
         }
     }
 
@@ -583,6 +613,7 @@ impl QuickSettings {
         // The whole of it, where it does not fit.
         self.message.set_tooltip_text(Some(message));
         self.message.set_visible(true);
+        bring_into_view(&self.scroller, &self.message);
     }
 
     pub fn update(&mut self, update: &Update) {
@@ -649,9 +680,10 @@ impl QuickSettings {
         }
     }
 
-    /// The list that is open.
+    /// The list that is open, and seen: the compositor can take the window
+    /// away, with its monitor.
     pub fn list(&self) -> Option<List> {
-        self.lists.current()
+        self.lists.current().filter(|_| self.visible())
     }
 
     /// Opens `list` under its switch, or closes it if it is open.

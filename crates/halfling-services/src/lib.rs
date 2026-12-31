@@ -32,7 +32,8 @@ use std::fmt;
 use std::path::Path;
 
 /// A name that came from a device or network nearby, fit to be shown: nothing
-/// in it can end the text, break the line or turn its direction around.
+/// in it can end the text, break the line, turn its direction around or be
+/// there without being seen, for a name that looks like another.
 pub(crate) fn plain(name: &str) -> String {
     name.chars()
         .map(|c| match c {
@@ -40,7 +41,14 @@ pub(crate) fn plain(name: &str) -> String {
             | '\u{200e}'
             | '\u{200f}'
             | '\u{2028}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' => char::REPLACEMENT_CHARACTER,
+            | '\u{2066}'..='\u{2069}'
+            // Of no width, but for the joiners, which emoji need.
+            | '\u{ad}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{3164}'
+            | '\u{feff}' => char::REPLACEMENT_CHARACTER,
             c if c.is_control() => char::REPLACEMENT_CHARACTER,
             c => c,
         })
@@ -129,5 +137,9 @@ mod tests {
         );
         assert_eq!(plain("a\0b\n\x1b[31m"), "a\u{fffd}b\u{fffd}\u{fffd}[31m");
         assert_eq!(plain("x\u{202e}y\u{2066}"), "x\u{fffd}y\u{fffd}");
+        // One that would pass for "Home"; the joiner in an emoji stays.
+        assert_eq!(plain("Home\u{200b}\u{feff}"), "Home\u{fffd}\u{fffd}");
+        let emoji = "\u{1f468}\u{200d}\u{1f4bb}";
+        assert_eq!(plain(emoji), emoji);
     }
 }

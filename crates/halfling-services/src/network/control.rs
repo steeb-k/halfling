@@ -10,7 +10,7 @@ use glib::variant::{ObjectPath, ToVariant};
 
 use super::hotspot;
 use super::model::CONNECTION;
-use super::profile::{Credentials, Profile, Security, check_credentials};
+use super::profile::{Credentials, Profile, Security, WIFI, check_credentials};
 use super::{NAME, PATH, WIRELESS};
 use crate::bus::{Bus, Done};
 use crate::{Failure, Secret};
@@ -483,8 +483,10 @@ impl Control {
         (self.changed)();
     }
 
-    /// Connects to a network not yet saved. A hidden one has no access point
-    /// (`/`) and is given by name in `profile`.
+    /// Connects to a network not yet saved, whose `ssid` the access point must
+    /// have: NetworkManager numbers access points anew when it restarts, and a
+    /// password must not go to the one that has the number now. A hidden
+    /// network has no access point (`/`) nor `ssid`, and goes by `name`.
     pub fn connect_new(
         self: &Rc<Self>,
         name: &str,
@@ -492,16 +494,17 @@ impl Control {
         access_point: &str,
         security: Security,
         credentials: &Credentials,
-        hidden: bool,
+        ssid: Option<&[u8]>,
     ) -> Result<(), String> {
         check_credentials(security, credentials)?;
-        if hidden && !(1..=32).contains(&name.len()) {
-            return Err("A network's name has 1 to 32 bytes".into());
-        }
-        let profile = if hidden {
+        let profile = if let Some(ssid) = ssid {
+            let mut profile = Profile::wifi(security, credentials);
+            profile.set(WIFI, "ssid", ssid.to_vec());
+            profile
+        } else if (1..=32).contains(&name.len()) {
             Profile::hidden(name, security, credentials)
         } else {
-            Profile::wifi(security, credentials)
+            return Err("A network's name has 1 to 32 bytes".into());
         };
         let (Some(at_device), Some(at_point)) = (path(device), path(access_point)) else {
             return Err("That network is gone".into());
@@ -654,6 +657,8 @@ mod tests {
     use crate::Secret;
     use crate::bus::fake::{Fake, refused, unit};
 
+    const HOME: Option<&[u8]> = Some(b"home");
+
     fn setup() -> (Rc<Fake>, Rc<Control>) {
         let fake = Rc::new(Fake::default());
         let control = Control::new(fake.clone(), || {});
@@ -673,7 +678,7 @@ mod tests {
 
     fn connect(control: &Rc<Control>) {
         control
-            .connect_new("home", "/d/w", "/ap/1", Security::Wpa, &password(), false)
+            .connect_new("home", "/d/w", "/ap/1", Security::Wpa, &password(), HOME)
             .unwrap();
     }
 
@@ -787,15 +792,25 @@ mod tests {
         let short = Credentials::Password(Secret::new("x"));
         assert!(
             control
-                .connect_new("home", "/d/w", "/ap/1", Security::Wpa, &short, false)
+                .connect_new("home", "/d/w", "/ap/1", Security::Wpa, &short, HOME)
                 .is_err()
         );
         assert!(
             control
-                .connect_new("", "/d/w", "/", Security::Open, &Credentials::None, true)
+                .connect_new("", "/d/w", "/", Security::Open, &Credentials::None, None)
                 .is_err()
         );
         assert!(fake.methods().is_empty());
+    }
+
+    #[test]
+    fn the_password_goes_with_the_name_of_its_network() {
+        let (fake, control) = setup();
+        connect(&control);
+        let sent = fake.arguments("AddAndActivateConnection");
+        let sent = Profile::from_variant(&sent.child_value(0));
+        assert_eq!(sent.ssid().as_deref(), HOME);
+        assert_eq!(sent.get::<bool>(WIFI, "hidden"), None);
     }
 
     #[test]

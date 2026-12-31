@@ -301,7 +301,7 @@ impl Network {
                     access_point,
                     network.security,
                     credentials,
-                    false,
+                    Some(&network.ssid),
                 )
                 .map_err(Error::Invalid),
         }
@@ -316,7 +316,7 @@ impl Network {
         let control = self.control()?;
         let device = self.wifi_device()?;
         control
-            .connect_new(name, &device, "/", security, credentials, true)
+            .connect_new(name, &device, "/", security, credentials, None)
             .map_err(Error::Invalid)
     }
 

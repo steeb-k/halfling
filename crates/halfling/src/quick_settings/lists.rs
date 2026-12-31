@@ -115,8 +115,8 @@ pub struct Lists {
     note: gtk::Label,
     list: gtk::Box,
     rows: RefCell<HashMap<String, Row>>,
-    /// The rows' keys, in the order they have had since it was opened.
-    order: RefCell<Vec<String>>,
+    /// What the rows show, in the order they have had since it was opened.
+    shown: RefCell<Vec<Item>>,
     open: Rc<Cell<Option<List>>>,
     shell: relm4::Sender<Msg>,
 }
@@ -178,7 +178,7 @@ impl Lists {
             note,
             list,
             rows: RefCell::default(),
-            order: RefCell::default(),
+            shown: RefCell::default(),
             open,
             shell: shell.clone(),
         }
@@ -214,7 +214,8 @@ impl Lists {
         for (_, row) in self.rows.borrow_mut().drain() {
             self.list.remove(&row.button);
         }
-        self.order.borrow_mut().clear();
+        self.shown.borrow_mut().clear();
+        self.error.set_visible(false);
     }
 
     /// Brings the open list up to date. Rows stay the same widgets in the same
@@ -223,11 +224,21 @@ impl Lists {
         if self.open.get() != Some(list) {
             return;
         }
-        for (label, text) in [(&self.error, &choices.error), (&self.note, &choices.note)] {
-            label.set_label(text.as_deref().unwrap_or_default());
-            label.set_visible(text.is_some());
+        if let Some(error) = &choices.error {
+            self.error.set_height_request(-1);
+            self.error.set_label(error);
+            self.error.set_visible(true);
+        } else if self.error.is_visible() {
+            // Its space stays: a press on a row is what takes it away, and the
+            // second one of a double click would land on another row.
+            self.error.set_height_request(self.error.height());
+            self.error.set_label("");
         }
-        let items = settle(&mut self.order.borrow_mut(), choices.items);
+        let note = choices.note.clone();
+        let mut items = self.shown.borrow_mut();
+        settle(&mut items, choices);
+        self.note.set_label(note.as_deref().unwrap_or_default());
+        self.note.set_visible(note.is_some() && items.is_empty());
         let mut rows = self.rows.borrow_mut();
         rows.retain(|key, row| {
             let stays = items.iter().any(|item| item.key == *key);
@@ -236,7 +247,7 @@ impl Lists {
             }
             stays
         });
-        for item in &items {
+        for item in items.iter() {
             let row = rows.entry(item.key.clone()).or_insert_with(|| {
                 let row = Row::new();
                 let (shell, key) = (self.shell.clone(), item.key.clone());
