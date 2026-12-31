@@ -11,7 +11,7 @@ crates/halfling/src/capture/machine.rs.
 Present at run time: "screenshot-result" among the features.
 
 diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
-index 280017e..8df5373 100644
+index d9c08bb2..a0461d48 100644
 --- a/niri-ipc/src/lib.rs
 +++ b/niri-ipc/src/lib.rs
 @@ -123,6 +123,11 @@ pub enum Request {
@@ -56,10 +56,10 @@ index 280017e..8df5373 100644
  
  /// Overview information.
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 4a2e7e2..8902e23 100644
+index a054de4b..e397ae12 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -716,6 +716,7 @@ impl State {
+@@ -1053,6 +1053,7 @@ impl State {
              ) => {
                  let active = self.niri.layout.active_output().cloned();
                  if let Some(active) = active {
@@ -67,23 +67,31 @@ index 4a2e7e2..8902e23 100644
                      self.backend.with_primary_renderer(|renderer| {
                          if let Err(err) = self.niri.screenshot(
                              renderer,
-@@ -726,6 +727,7 @@ impl State {
-                             ScreenshotOptions {
-                                 copy_to_clipboard,
-                                 show_notification,
+@@ -1061,7 +1062,10 @@ impl State {
+                             show_pointer,
+                             send_notification,
+                             path,
+-                            ScreenshotOptions { copy_to_clipboard },
++                            ScreenshotOptions {
++                                copy_to_clipboard,
 +                                reply,
-                             },
++                            },
                          ) {
                              warn!("error taking screenshot: {err:?}");
-@@ -755,6 +757,7 @@ impl State {
-                 let options = ScreenshotOptions {
-                     copy_to_clipboard,
-                     show_notification,
+                         }
+@@ -1087,7 +1091,10 @@ impl State {
+                 self.niri.queue_redraw_all();
+             }
+             Action::Screenshot(show_cursor, send_notification, copy_to_clipboard, path) => {
+-                let options = ScreenshotOptions { copy_to_clipboard };
++                let options = ScreenshotOptions {
++                    copy_to_clipboard,
 +                    reply: std::mem::take(&mut self.niri.screenshot_reply),
-                 };
-                 self.open_screenshot_ui(show_cursor, path, options);
++                };
+                 self.open_screenshot_ui(show_cursor, send_notification, path, options);
                  self.niri.cancel_mru();
-@@ -768,6 +771,7 @@ impl State {
+             }
+@@ -1100,6 +1107,7 @@ impl State {
              ) => {
                  let focus = self.niri.layout.focus_with_output();
                  if let Some((mapped, output)) = focus {
@@ -91,35 +99,49 @@ index 4a2e7e2..8902e23 100644
                      self.backend.with_primary_renderer(|renderer| {
                          if let Err(err) = self.niri.screenshot_window(
                              renderer,
-@@ -779,6 +783,7 @@ impl State {
-                             ScreenshotOptions {
-                                 copy_to_clipboard,
-                                 show_notification,
+@@ -1109,7 +1117,10 @@ impl State {
+                             show_pointer,
+                             send_notification,
+                             path,
+-                            ScreenshotOptions { copy_to_clipboard },
++                            ScreenshotOptions {
++                                copy_to_clipboard,
 +                                reply,
-                             },
++                            },
                          ) {
                              warn!("error taking screenshot: {err:?}");
-@@ -798,6 +803,7 @@ impl State {
-                 let window = windows.find(|(_, m)| m.id().get() == id);
-                 if let Some((Some(monitor), mapped)) = window {
-                     let output = monitor.output();
-+                    let reply = std::mem::take(&mut self.niri.screenshot_reply);
+                         }
+@@ -1125,6 +1136,7 @@ impl State {
+                 path,
+             } => {
+                 let id = MappedId::specific(id);
++                let reply = std::mem::take(&mut self.niri.screenshot_reply);
+                 if let Some((mapped, Some(output))) = self.niri.find_mapped_output_by_id(id) {
                      self.backend.with_primary_renderer(|renderer| {
                          if let Err(err) = self.niri.screenshot_window(
-                             renderer,
-@@ -809,6 +815,7 @@ impl State {
-                             ScreenshotOptions {
-                                 copy_to_clipboard,
-                                 show_notification,
+@@ -1135,11 +1147,16 @@ impl State {
+                             show_pointer,
+                             send_notification,
+                             path,
+-                            ScreenshotOptions { copy_to_clipboard },
++                            ScreenshotOptions {
++                                copy_to_clipboard,
 +                                reply,
-                             },
++                            },
                          ) {
                              warn!("error taking screenshot: {err:?}");
+                         }
+                     });
++                } else {
++                    self.niri.screenshot_reply = reply;
+                 }
+             }
+             Action::ToggleKeyboardShortcutsInhibit => {
 diff --git a/src/ipc/server.rs b/src/ipc/server.rs
-index 029fb89..d852710 100644
+index 34e1bc09..9e97b2d6 100644
 --- a/src/ipc/server.rs
 +++ b/src/ipc/server.rs
-@@ -34,6 +34,7 @@ use crate::backend::IpcOutputMap;
+@@ -35,6 +35,7 @@ use crate::handlers::image_copy_capture::{source_mapped_id, source_output};
  use crate::input::pick_window_grab::PickWindowGrab;
  use crate::layout::workspace::WorkspaceId;
  use crate::niri::State;
@@ -127,20 +149,16 @@ index 029fb89..d852710 100644
  use crate::utils::{version, with_toplevel_role};
  use crate::window::Mapped;
  
-@@ -42,7 +43,11 @@ use crate::window::Mapped;
+@@ -43,7 +44,7 @@ use crate::window::Mapped;
  const EVENT_STREAM_BUFFER_SIZE: usize = 64;
  
  /// What this build adds to niri, as answered to `Request::Features`.
--const FEATURES: &[&str] = &["screenshot-copy-option", "screenshot-notification-option"];
-+const FEATURES: &[&str] = &[
-+    "screenshot-copy-option",
-+    "screenshot-notification-option",
-+    "screenshot-result",
-+];
+-const FEATURES: &[&str] = &["screenshot-copy-option"];
++const FEATURES: &[&str] = &["screenshot-copy-option", "screenshot-result"];
  
  pub struct IpcServer {
      /// Path to the IPC socket.
-@@ -404,6 +409,21 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+@@ -409,6 +410,21 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
              let _ = rx.recv().await;
              Response::Handled
          }
@@ -162,7 +180,7 @@ index 029fb89..d852710 100644
          Request::Output { output, action } => {
              action.validate()?;
  
-@@ -466,6 +486,18 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+@@ -471,6 +487,18 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
      Ok(response)
  }
  
@@ -181,7 +199,7 @@ index 029fb89..d852710 100644
  fn validate_action(action: &Action) -> Result<(), String> {
      if let Action::Screenshot { path, .. }
      | Action::ScreenshotScreen { path, .. }
-@@ -963,4 +995,28 @@ mod tests {
+@@ -1051,4 +1079,28 @@ mod tests {
          let line = serde_json::to_string(&reply).unwrap();
          assert_eq!(line, r#"{"Ok":{"Features":["a"]}}"#);
      }
@@ -201,7 +219,7 @@ index 029fb89..d852710 100644
 +            show_pointer: false,
 +            path: Some(String::from("a.png")),
 +            copy_to_clipboard: true,
-+            show_notification: true,
++            send_notification: true,
 +        };
 +        assert!(validate_screenshot_action(&relative).is_err());
 +
@@ -211,18 +229,18 @@ index 029fb89..d852710 100644
 +    }
  }
 diff --git a/src/niri.rs b/src/niri.rs
-index cfd5d1a..c38d7b8 100644
+index 9bc5b352..f6e15692 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -18,6 +18,7 @@ use niri_config::{
-     Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
+@@ -21,6 +21,7 @@ use niri_config::{
+     Bind, Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
      WorkspaceReference, Xkb,
  };
 +use niri_ipc::ScreenshotResult;
  use smithay::backend::allocator::Fourcc;
- use smithay::backend::input::Keycode;
+ use smithay::backend::input::{InputTime, Keycode};
  use smithay::backend::renderer::damage::OutputDamageTracker;
-@@ -165,7 +166,7 @@ use crate::render_helpers::{
+@@ -183,7 +184,7 @@ use crate::render_helpers::{
  };
  #[cfg(feature = "xdp-gnome-screencast")]
  use crate::screencasting::Screencasting;
@@ -231,7 +249,7 @@ index cfd5d1a..c38d7b8 100644
  use crate::ui::config_error_notification::ConfigErrorNotification;
  use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
  use crate::ui::hotkey_overlay::HotkeyOverlay;
-@@ -394,6 +395,8 @@ pub struct Niri {
+@@ -472,6 +473,8 @@ pub struct Niri {
      pub pending_mru_commit: Option<PendingMruCommit>,
  
      pub pick_window: Option<async_channel::Sender<Option<MappedId>>>,
@@ -240,7 +258,7 @@ index cfd5d1a..c38d7b8 100644
      pub pick_color: Option<async_channel::Sender<Option<niri_ipc::PickedColor>>>,
  
      pub debug_draw_opaque_regions: bool,
-@@ -1962,7 +1965,12 @@ impl State {
+@@ -2320,7 +2323,12 @@ impl State {
          path: Option<String>,
          options: ScreenshotOptions,
      ) {
@@ -254,7 +272,7 @@ index cfd5d1a..c38d7b8 100644
              return;
          }
  
-@@ -2623,6 +2631,7 @@ impl Niri {
+@@ -3176,6 +3184,7 @@ impl Niri {
              pending_mru_commit: None,
  
              pick_window: None,
@@ -262,7 +280,7 @@ index cfd5d1a..c38d7b8 100644
              pick_color: None,
  
              debug_draw_opaque_regions: false,
-@@ -5719,6 +5728,9 @@ impl Niri {
+@@ -7207,6 +7216,9 @@ impl Niri {
              let w = std::io::Cursor::new(&mut buf);
              if let Err(err) = write_png_rgba8(w, size.w as u32, size.h as u32, &pixels) {
                  warn!("error encoding screenshot image: {err:?}");
@@ -272,7 +290,7 @@ index cfd5d1a..c38d7b8 100644
                  return;
              }
  
-@@ -5728,6 +5740,7 @@ impl Niri {
+@@ -7216,6 +7228,7 @@ impl Niri {
              }
  
              let mut image_path = None;
@@ -280,7 +298,7 @@ index cfd5d1a..c38d7b8 100644
  
              if let Some((path, create_parent)) = path {
                  debug!("saving screenshot to {path:?}");
-@@ -5746,15 +5759,31 @@ impl Niri {
+@@ -7234,15 +7247,31 @@ impl Niri {
                  }
  
                  match std::fs::write(&path, buf) {
@@ -310,18 +328,19 @@ index cfd5d1a..c38d7b8 100644
 +            // Answered first: the notification server may be slow.
 +            options.reply.send(result);
 +
-             #[cfg(feature = "dbus")]
-             if options.show_notification {
+             if send_notification {
+                 #[cfg(feature = "dbus")]
                  if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref())
 diff --git a/src/screenshot.rs b/src/screenshot.rs
-index 37e10e6..4867e2e 100644
+index fe777184..10a8d246 100644
 --- a/src/screenshot.rs
 +++ b/src/screenshot.rs
-@@ -1,5 +1,63 @@
+@@ -1,16 +1,78 @@
  //! What a screenshot was asked to do besides writing its file.
  
 +use niri_config::Action;
 +use niri_ipc::ScreenshotResult;
++use smithay::backend::input::InputTime;
 +
 +use crate::niri::State;
 +
@@ -366,7 +385,7 @@ index 37e10e6..4867e2e 100644
 +    /// Performs a screenshot action whose result `reply` waits for.
 +    pub fn do_screenshot_action(&mut self, action: Action, reply: ScreenshotReply) {
 +        self.niri.screenshot_reply = reply;
-+        self.do_action(action, false);
++        self.do_action(action, false, InputTime::now());
 +
 +        // Still here if the action did not get as far as a screenshot.
 +        let unused = std::mem::take(&mut self.niri.screenshot_reply);
@@ -381,24 +400,21 @@ index 37e10e6..4867e2e 100644
  /// Options of one screenshot.
  #[derive(Debug)]
  pub struct ScreenshotOptions {
-@@ -7,6 +65,8 @@ pub struct ScreenshotOptions {
+     /// Offer the picture as the clipboard selection.
      pub copy_to_clipboard: bool,
-     /// Show niri's own notification once it is taken.
-     pub show_notification: bool,
 +    /// Told what came of it.
 +    pub reply: ScreenshotReply,
  }
  
  impl Default for ScreenshotOptions {
-@@ -14,6 +74,7 @@ impl Default for ScreenshotOptions {
+     fn default() -> Self {
          Self {
              copy_to_clipboard: true,
-             show_notification: true,
 +            reply: ScreenshotReply::default(),
          }
      }
  }
-@@ -21,6 +82,9 @@ impl Default for ScreenshotOptions {
+@@ -18,6 +80,9 @@ impl Default for ScreenshotOptions {
  #[cfg(test)]
  mod tests {
      use niri_config::{Action, Config};
@@ -408,7 +424,7 @@ index 37e10e6..4867e2e 100644
  
      fn actions(binds: &str) -> Vec<Action> {
          let config = Config::parse_mem(&format!("binds {{\n{binds}\n}}")).unwrap();
-@@ -68,4 +132,17 @@ mod tests {
+@@ -56,4 +121,17 @@ mod tests {
              Action::Screenshot(true, true, false, None),
          );
      }
@@ -427,19 +443,20 @@ index 37e10e6..4867e2e 100644
 +    }
  }
 diff --git a/src/tests/mod.rs b/src/tests/mod.rs
-index 92a4056..d084dfa 100644
+index 3d725bc6..112d93e3 100644
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
-@@ -9,5 +9,6 @@ mod floating;
- mod fullscreen;
+@@ -12,6 +12,7 @@ mod fullscreen;
  mod layer_shell;
+ mod pointer_warping;
  mod remove_output;
 +mod screenshot;
  mod transactions;
+ mod virtual_pointer;
  mod window_opening;
 diff --git a/src/tests/screenshot.rs b/src/tests/screenshot.rs
 new file mode 100644
-index 0000000..836f886
+index 00000000..836f886f
 --- /dev/null
 +++ b/src/tests/screenshot.rs
 @@ -0,0 +1,33 @@
@@ -477,19 +494,19 @@ index 0000000..836f886
 +    ask(&mut f, screen);
 +}
 diff --git a/src/ui/screenshot_ui.rs b/src/ui/screenshot_ui.rs
-index 13cba79..e7bfe8b 100644
+index e3acb91e..f3d97643 100644
 --- a/src/ui/screenshot_ui.rs
 +++ b/src/ui/screenshot_ui.rs
 @@ -8,7 +8,7 @@ use std::rc::Rc;
  use anyhow::Context;
  use arrayvec::ArrayVec;
- use niri_config::{Action, Config};
+ use niri_config::{Action, Bind, BoundAction, Config, Key, Modifiers, Trigger};
 -use niri_ipc::SizeChange;
 +use niri_ipc::{ScreenshotResult, SizeChange};
  use pango::{Alignment, FontDescription};
  use pangocairo::cairo::{self, ImageSurface};
  use smithay::backend::allocator::Fourcc;
-@@ -254,12 +254,16 @@ impl ScreenshotUi {
+@@ -257,12 +257,16 @@ impl ScreenshotUi {
              selection,
              clock,
              config,

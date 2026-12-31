@@ -29,8 +29,9 @@ tested on real hardware yet, so save your work first.
    reboot
    ```
 
-   halfling is built from source, so the first time is slow. `laptop` is the name
-   in the flake file, not the host name.
+   halfling is built from source, and so is niri, with halfling's patches: the
+   first time is slow (niri alone takes about 9 minutes and 5 GiB of memory, more
+   on a slower machine). `laptop` is the name in the flake file, not the host name.
 
 4. At your usual login screen, choose the **halfling** session.
 
@@ -44,9 +45,12 @@ Remove the `#` in front of the line, and rebuild.
 
 | Option | |
 |---|---|
-| `programs.halfling.niri.patched` | touchpad gestures; builds niri from source, about ten minutes or more |
 | `programs.halfling.biometrics.fingerprint.enable` | the fingerprint reader; NixOS offers it for `sudo` and login too |
 | `programs.halfling.greeter.enable` | halfling's login screen, in place of yours; do this last |
+
+niri has halfling's patches by default, which the touchpad gestures and some
+screen capture options need. `programs.halfling.niri.patched = false;` gives niri
+without them, of the same release.
 
 What logind does with the power button and lid when the shell is not running is set
 with `programs.halfling.logindFallback`; the screen is locked before a suspend in

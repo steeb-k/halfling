@@ -35,7 +35,6 @@ fn niri(name: &str, replies: &[&str]) -> (Niri, JoinHandle<Vec<String>>) {
 
 const ALL: Features = Features {
     copy_option: true,
-    notification_option: true,
     result: true,
     swipes: false,
     swipe_lock: false,
@@ -57,7 +56,7 @@ fn a_patched_niri_says_what_it_offers() {
     let (niri, server) = niri(
         "patched",
         &[
-            r#"{"Ok":{"Features":["screenshot-copy-option","screenshot-notification-option","screenshot-result","something-newer"]}}"#,
+            r#"{"Ok":{"Features":["screenshot-copy-option","screenshot-result","something-newer"]}}"#,
             r#"{"Ok":{"Features":["screenshot-result"]}}"#,
         ],
     );
@@ -90,17 +89,20 @@ fn an_unpatched_niri_is_sent_what_it_always_was() {
     let expected = [
         typed(niri_ipc::Action::Screenshot {
             show_pointer: false,
+            send_notification: false,
             path: Some("/a.png".into()),
         }),
         typed(niri_ipc::Action::ScreenshotScreen {
             write_to_disk: true,
             show_pointer: false,
+            send_notification: false,
             path: Some("/a.png".into()),
         }),
         typed(niri_ipc::Action::ScreenshotWindow {
             id: Some(7),
             write_to_disk: true,
             show_pointer: false,
+            send_notification: false,
             path: Some("/a.png".into()),
         }),
     ];
@@ -151,7 +153,7 @@ fn a_patched_niri_is_asked_for_the_result() {
             "show_pointer": false,
             "path": "/a.png",
             "copy_to_clipboard": false,
-            "show_notification": false,
+            "send_notification": false,
         } } })
     );
 }

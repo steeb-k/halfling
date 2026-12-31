@@ -1,13 +1,14 @@
 # niri patches
 
-A small patch series on top of the niri release that this flake's nixpkgs pins
-(26.04). halfling also runs on niri without it.
+A small patch series on top of niri 26.12 (`release.nix`). The NixOS module uses
+the patched niri by default; halfling also runs on niri without the patches.
+Where nixpkgs still ships an older niri, `stock.nix` builds the release from its
+own source tag.
 
 | Patch | Adds |
 |---|---|
 | `0001-ipc-features` | The `Features` IPC request: which additions are present |
 | `0002-screenshot-clipboard-option` | `copy_to_clipboard` / `copy-to-clipboard=` on the screenshot actions |
-| `0003-screenshot-notification-option` | `show_notification` / `show-notification=` on the screenshot actions |
 | `0004-screenshot-result` | The `ScreenshotWithResult` IPC request: saved, not saved, canceled or failed |
 | `0005-swipe-axis-split` | `gestures { swipes }`: four-finger swipes split by axis (overview, or the client); `window-fingers` |
 | `0006-swipe-app-keys` | Per-app entries there: a sideways swipe types a key chord, is forwarded or does nothing |
@@ -17,11 +18,15 @@ A small patch series on top of the niri release that this flake's nixpkgs pins
 | `0010-power-key-reload` | The power key inhibitor follows `disable-power-key-handling` on a config reload |
 
 Each file starts with what it adds, why, what uses it and how to detect it.
+There is no `0003`: niri 26.12 does what it did (`send_notification` /
+`send-notification=` on the screenshot actions).
 
 ## Building
 
-`nix build .#niri-halfling`, or `programs.halfling.niri.patched = true` in a
-NixOS configuration. From a source tree of the matching release:
+`nix build .#niri-halfling`; a NixOS configuration gets it with
+`programs.halfling.enable = true` (`programs.halfling.niri.patched = false` for
+`.#niri-stock`). The first build takes about 9 minutes and 5 GiB of memory. From
+a source tree of the matching release:
 
 ```sh
 for p in /path/to/nix/niri/patches/*.patch; do patch -p1 --fuzz=0 < "$p"; done
@@ -33,8 +38,10 @@ cargo build --release
 1. Unpack the new release and apply the patches in order with `--fuzz=0`.
 2. Fix any rejects, and write the patch files again, keeping their opening text.
    halfling recognizes the message "the screenshot UI is already open" (`0004`).
-3. `cargo test -p niri-config -p niri-ipc` in the patched tree, then
-   `nix build .#niri-halfling`, which runs niri's tests.
-4. Run halfling's checks, and try the four screenshot items live: no copy, no
-   notification, cancel, result. Then swipes: overview, keys into an app, a
+3. Change `release.nix`, the source and vendor hashes in `stock.nix`, and the
+   `niri-ipc` version in the root `Cargo.toml`.
+4. `cargo test` in the patched tree, then `nix build .#niri-halfling`, which runs
+   niri's tests.
+5. Run halfling's checks, and try the screenshot items live: no copy, cancel,
+   result. Then swipes: overview, keys into an app, a
    forwarded swipe, and swipes on the lock screen.

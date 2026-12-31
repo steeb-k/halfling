@@ -1,23 +1,23 @@
 With `gestures { swipes }` in the config, no swipe does anything while the
-session is locked, from the lock request until the unlock: columns, workspaces
-and the overview stay put (also against two-finger scrolling in an overview
-left open, a touchscreen drag there, and dragging with Mod and the middle
-button), and no application gets a swipe or a key. A swipe in
-progress when the lock starts is brought to rest, a forwarded one ended as
-canceled. The one exception is `locked`: a three-finger swipe up or down runs a
-command, after `distance` and again every `repeat-distance`, as a bind with
+session is locked, from the lock request until the unlock. niri 26.12 by itself
+keeps swipes, dragging with Mod and the middle button and scrolling in an
+overview left open from moving a locked session, and hands a swipe to the lock
+screen; with the section no application gets a swipe or a key either, and a
+swipe in progress when the lock starts is brought to rest, a forwarded one ended
+as canceled. The one exception is `locked`: a three-finger swipe up or down runs
+a command, after `distance` and again every `repeat-distance`, as a bind with
 allow-when-locked would. Up and down are the way the fingers move. `ignore-all`
 drops every swipe, locked or not. Without the section nothing changes.
 
-Why: a swipe behind the lock screen moved the session around; volume by
-touchpad is wanted there.
+Why: volume by touchpad is wanted on the lock screen, and nothing else; the
+login screen wants no swipes at all.
 
 Used by: crates/halfling-niri/src/gestures.rs and the login screen's config.
 
 Present at run time: "swipe-lock" among the features.
 
 diff --git a/niri-config/src/gestures.rs b/niri-config/src/gestures.rs
-index ff95671..ebf30cc 100644
+index ff956711..ebf30ccf 100644
 --- a/niri-config/src/gestures.rs
 +++ b/niri-config/src/gestures.rs
 @@ -133,6 +133,11 @@ pub struct Swipes {
@@ -119,10 +119,10 @@ index ff95671..ebf30cc 100644
      fn only_key_chords_can_be_sent() {
          for bad in [
 diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
-index 3532078..998dba7 100644
+index 4e960f5f..e09900db 100644
 --- a/src/handlers/mod.rs
 +++ b/src/handlers/mod.rs
-@@ -462,6 +462,7 @@ impl SessionLockHandler for State {
+@@ -596,6 +596,7 @@ impl SessionLockHandler for State {
      }
  
      fn lock(&mut self, confirmation: SessionLocker) {
@@ -131,45 +131,44 @@ index 3532078..998dba7 100644
      }
  
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 0efe272..1265d6c 100644
+index 24cda2c7..b370ff6c 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -2871,7 +2871,10 @@ impl State {
-                 }
-             }
- 
--            if button == Some(MouseButton::Middle) && !pointer.is_grabbed() {
-+            if button == Some(MouseButton::Middle)
-+                && !pointer.is_grabbed()
+@@ -3613,6 +3613,7 @@ impl State {
+                 && mod_down
+                 && !self.niri.is_locked()
+                 && !self.niri.screenshot_ui.is_open()
 +                && !self.swipes_blocked()
-+            {
-                 let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
-                 if mod_down {
-                     let output_ws = if is_overview_open {
-@@ -3112,7 +3115,8 @@ impl State {
-         let horizontal_amount_v120 = event.amount_v120(Axis::Horizontal);
-         let vertical_amount_v120 = event.amount_v120(Axis::Vertical);
+             {
+                 let output_ws = if is_overview_open {
+                     self.niri.workspace_under_cursor(true)
+@@ -3869,10 +3870,11 @@ impl State {
+         //
+         // Recompute rather than using self.niri.pointer_contents in order to take into account
+         // making the pointer visible and unsetting the tablet cursor location.
+-        let should_handle_in_overview = self
++        let under_overview = self
+             .niri
+             .contents_under(pointer.current_location())
+             .overview;
++        let should_handle_in_overview = under_overview && !self.swipes_blocked();
  
--        let is_overview_open = self.niri.layout.is_overview_open();
-+        // Nor does scrolling move through an overview that was open when the session locked.
-+        let is_overview_open = self.niri.layout.is_overview_open() && !self.swipes_blocked();
+         let is_mru_open = self.niri.window_mru_ui.is_open();
  
-         // We should only handle scrolling in the overview if the pointer is not over a (top or
-         // overlay) layer surface.
-@@ -3778,6 +3782,12 @@ impl State {
-     }
- 
+@@ -4670,6 +4672,12 @@ impl State {
      fn on_gesture_swipe_begin<I: InputBackend>(&mut self, event: I::GestureSwipeBeginEvent) {
+         self.niri.cancel_interrupted_release_binds();
+ 
 +        if self.swipes_blocked() {
 +            self.split_swipe_cancel();
 +            self.blocked_swipe_begin(event.fingers());
 +            return;
 +        }
 +
-         if self.niri.window_mru_ui.is_open() {
-             // Don't start swipe gestures while in the MRU.
+         if self.niri.window_mru_ui.is_open() || self.niri.screenshot_ui.is_open() {
+             // Don't start swipe gestures while in the compositor UI.
              return;
-@@ -3844,6 +3854,11 @@ impl State {
+@@ -4738,6 +4746,11 @@ impl State {
  
          let is_overview_open = self.niri.layout.is_overview_open();
  
@@ -178,10 +177,10 @@ index 0efe272..1265d6c 100644
 +            return;
 +        }
 +
-         if self.split_swipe_update((delta_x, delta_y), event.delta(), event.time_msec()) {
+         if self.split_swipe_update((delta_x, delta_y), event.delta(), event.time()) {
              // We handled this event.
              return;
-@@ -3950,6 +3965,13 @@ impl State {
+@@ -4844,6 +4857,13 @@ impl State {
              return;
          }
  
@@ -195,19 +194,20 @@ index 0efe272..1265d6c 100644
          let mut handled = false;
          let res = self.niri.layout.workspace_switch_gesture_end(Some(true));
          if let Some(output) = res {
-@@ -4163,6 +4185,7 @@ impl State {
-             let mod_down = mods.contains(mod_key.to_modifiers());
+@@ -5079,7 +5099,7 @@ impl State {
+                 }
+             }
+         } else if !handle.is_grabbed() {
+-            if under.overview && !mod_down && under.output.is_some() {
++            if under.overview && !mod_down && under.output.is_some() && !self.swipes_blocked() {
+                 let (output, pos_within_output) = self.niri.output_under(pos).unwrap();
+                 let output = output.clone();
  
-             if self.niri.layout.is_overview_open()
-+                && !self.swipes_blocked()
-                 && !mod_down
-                 && under.layer.is_none()
-                 && under.output.is_some()
 diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
-index f47ce57..98a1a0e 100644
+index 27292b4b..134ed05f 100644
 --- a/src/input/swipe_split.rs
 +++ b/src/input/swipe_split.rs
-@@ -6,9 +6,12 @@
+@@ -6,11 +6,14 @@
  //! Keys go straight to the focused client's keyboard, all of them within one call, so no key or
  //! modifier stays down whatever happens next. niri's own keyboard state does not change and its
  //! binds are never looked at.
@@ -215,21 +215,17 @@ index f47ce57..98a1a0e 100644
 +//! With the section present, no swipe does anything on a locked session, except that three
 +//! fingers up or down run the commands of `locked`.
  
+-use smithay::backend::input::InputTime;
 -use niri_config::gestures::{AppSwipe, SwipeAction};
 -use niri_config::{Key, Modifiers, Trigger};
 +use niri_config::gestures::{AppSwipe, LockedSwipe, SwipeAction};
 +use niri_config::{Action, Key, Modifiers, Trigger};
  use niri_ipc::GestureEvent;
++use smithay::backend::input::InputTime;
  use smithay::backend::input::KeyState;
  use smithay::input::keyboard::{xkb, KeyboardTarget as _, Keycode, Keysym};
-@@ -20,12 +23,15 @@ use smithay::utils::{Logical, Point, SERIAL_COUNTER};
- use smithay::wayland::input_method::InputMethodSeat as _;
- 
- use crate::niri::{KeyboardFocus, LockState, State};
--use crate::utils::with_toplevel_role;
-+use crate::utils::{get_monotonic_time, with_toplevel_role};
- use crate::window::mapped::MappedId;
- 
+ use smithay::input::pointer::{
+@@ -27,6 +30,9 @@ use crate::window::mapped::MappedId;
  /// Travel before the axis is decided, as for the window control swipe.
  const THRESHOLD: f64 = 16.;
  
@@ -239,7 +235,7 @@ index f47ce57..98a1a0e 100644
  /// Travel before the first trigger of an entry without its own.
  const DISTANCE: f64 = 100.;
  
-@@ -106,6 +112,57 @@ pub struct AppSwipeState {
+@@ -107,6 +113,57 @@ pub struct AppSwipeState {
      pub steps: Steps,
  }
  
@@ -297,7 +293,7 @@ index f47ce57..98a1a0e 100644
  #[derive(Debug, Clone, PartialEq)]
  pub enum SplitSwipe {
      /// Nothing decided. `travel` has natural scrolling applied, `raw` is what a client would get.
-@@ -122,6 +179,8 @@ pub enum SplitSwipe {
+@@ -123,6 +180,8 @@ pub enum SplitSwipe {
      App(Box<AppSwipeState>),
      /// Swallowed until the fingers lift.
      Inert,
@@ -306,7 +302,7 @@ index f47ce57..98a1a0e 100644
  }
  
  impl State {
-@@ -133,6 +192,80 @@ impl State {
+@@ -134,6 +193,79 @@ impl State {
          }
      }
  
@@ -346,7 +342,7 @@ index f47ce57..98a1a0e 100644
 +            Some(commands) => {
 +                for command in commands {
 +                    // As a bind with allow-when-locked does.
-+                    self.do_action(Action::Spawn(command), true);
++                    self.do_action(Action::Spawn(command), true, InputTime::now());
 +                }
 +            }
 +            None => self.niri.split_swipe = Some(SplitSwipe::Inert),
@@ -359,8 +355,7 @@ index f47ce57..98a1a0e 100644
 +        self.niri.gesture_swipe_3f_cumulative = None;
 +        match self.niri.split_swipe {
 +            Some(SplitSwipe::Forwarded) => {
-+                let time = get_monotonic_time().as_millis() as u32;
-+                self.split_swipe_end(time, true);
++                self.split_swipe_end(InputTime::now(), true);
 +            }
 +            _ => self.split_swipe_cancel(),
 +        }
@@ -387,7 +382,7 @@ index f47ce57..98a1a0e 100644
      pub fn split_swipe_begin(&mut self, fingers: u32) {
          if self.niri.config.borrow().gestures.swipes.is_some() {
              self.niri.split_swipe = Some(SplitSwipe::Undecided {
-@@ -429,7 +562,7 @@ impl State {
+@@ -435,7 +567,7 @@ impl State {
                  self.app_swipe_ended(&state, !cancelled);
                  true
              }
@@ -397,7 +392,7 @@ index f47ce57..98a1a0e 100644
                  let pointer = self.niri.seat.get_pointer().unwrap();
                  if self.update_pointer_contents() {
 diff --git a/src/ipc/server.rs b/src/ipc/server.rs
-index 4c6710a..525e319 100644
+index f3647611..341e39bd 100644
 --- a/src/ipc/server.rs
 +++ b/src/ipc/server.rs
 @@ -49,6 +49,7 @@ const FEATURES: &[&str] = &[
@@ -409,7 +404,7 @@ index 4c6710a..525e319 100644
  
  pub struct IpcServer {
 diff --git a/src/tests/swipes.rs b/src/tests/swipes.rs
-index 7f6c2de..bc5fca4 100644
+index 06349839..ab2977e7 100644
 --- a/src/tests/swipes.rs
 +++ b/src/tests/swipes.rs
 @@ -11,6 +11,7 @@ use super::client::{ClientId, LayerConfigureProps};
@@ -449,7 +444,7 @@ index 7f6c2de..bc5fca4 100644
 +            None => f.niri().split_swipe = Some(SplitSwipe::Inert),
 +        }
 +    }
-+    assert!(f.niri_state().split_swipe_end(0, false));
++    assert!(f.niri_state().split_swipe_end(InputTime::now(), false));
 +    ran
 +}
 +
@@ -471,7 +466,7 @@ index 7f6c2de..bc5fca4 100644
 +        f.niri_state().blocked_swipe_begin(fingers);
 +        assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
 +        assert!(f.niri_state().blocked_swipe_update((0., -500.)));
-+        assert!(f.niri_state().split_swipe_end(0, false));
++        assert!(f.niri_state().split_swipe_end(InputTime::now(), false));
 +    }
 +    f.niri().unlock();
 +    assert!(!f.niri_state().swipes_blocked());
@@ -521,7 +516,7 @@ index 7f6c2de..bc5fca4 100644
 +    // Swallowed by the way of any other swipe.
 +    assert!(!f.niri_state().blocked_swipe_update((0., -500.)));
 +    assert!(update(&mut f, 0., -500.));
-+    assert!(f.niri_state().split_swipe_end(0, false));
++    assert!(f.niri_state().split_swipe_end(InputTime::now(), false));
 +    assert!(!f.niri().layout.is_overview_open());
 +}
 +
@@ -533,7 +528,7 @@ index 7f6c2de..bc5fca4 100644
 +    lock(&mut f, id);
 +    assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
 +    assert!(f.niri_state().blocked_swipe_update((100., 0.)));
-+    assert!(f.niri_state().split_swipe_end(0, false));
++    assert!(f.niri_state().split_swipe_end(InputTime::now(), false));
 +    f.roundtrip(id);
 +    assert_eq!(
 +        f.client(id).state.input,

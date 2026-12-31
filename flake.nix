@@ -14,7 +14,9 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      halfling = pkgs.callPackage ./nix/package.nix { };
+      # niri without the patches, at the release halfling is written for.
+      niri-stock = pkgs.callPackage ./nix/niri/stock.nix { };
+      halfling = pkgs.callPackage ./nix/package.nix { niri = niri-stock; };
       niri-halfling = pkgs.callPackage ./nix/niri/package.nix { };
       # The NixOS module, with this flake's build as the default package.
       halflingModule =
@@ -48,7 +50,7 @@
       };
 
       packages.${system} = {
-        inherit halfling niri-halfling;
+        inherit halfling niri-halfling niri-stock;
         default = halfling;
       };
 
@@ -81,7 +83,7 @@
           rust-analyzer
           pkg-config
           # For `niri validate`, in the tests.
-          niri
+          niri-stock
         ];
         buildInputs = with pkgs; [
           gtk4

@@ -1,6 +1,6 @@
 //! niri's screenshot actions, and what a patched niri (`nix/niri`) adds to
 //! them. `niri_ipc` does not know the additions, so they are spoken as plain
-//! JSON beside it; an unpatched niri is sent what it was always sent.
+//! JSON beside it; an unpatched niri is sent only what `niri_ipc` knows.
 
 use std::io;
 use std::time::Duration;
@@ -23,8 +23,6 @@ const AT_ONCE: Duration = Duration::from_secs(15);
 pub struct Features {
     /// A screenshot can be left off the clipboard.
     pub copy_option: bool,
-    /// niri's own notification about a screenshot can be left out.
-    pub notification_option: bool,
     /// A screenshot action can be answered with what came of it.
     pub result: bool,
     /// The gesture settings ([`crate::gestures`]).
@@ -43,7 +41,6 @@ impl Features {
         let has = |wanted: &str| names.iter().any(|name| name == wanted);
         Self {
             copy_option: has("screenshot-copy-option"),
-            notification_option: has("screenshot-notification-option"),
             result: has("screenshot-result"),
             swipes: has("swipe-gestures"),
             swipe_lock: has("swipe-lock"),
@@ -99,24 +96,27 @@ impl ShotResult {
 }
 
 impl Screenshot {
-    /// The action as niri reads it. niri's own notification is left out
-    /// wherever that can be asked for.
+    /// The action as niri reads it. niri's own notification is left out:
+    /// halfling says what came of a capture itself.
     fn action(&self, features: Features) -> io::Result<Value> {
         let (pointer, path) = (self.pointer, self.path.clone());
         let action = match self.shot {
             Shot::Region => niri_ipc::Action::Screenshot {
                 show_pointer: pointer,
+                send_notification: false,
                 path,
             },
             Shot::Screen => niri_ipc::Action::ScreenshotScreen {
                 write_to_disk: true,
                 show_pointer: pointer,
+                send_notification: false,
                 path,
             },
             Shot::Window(id) => niri_ipc::Action::ScreenshotWindow {
                 id: Some(id),
                 write_to_disk: true,
                 show_pointer: pointer,
+                send_notification: false,
                 path,
             },
         };
@@ -128,9 +128,6 @@ impl Screenshot {
             .ok_or_else(|| io::Error::other("unexpected form of a niri action"))?;
         if features.copy_option {
             fields.insert("copy_to_clipboard".into(), self.copy.into());
-        }
-        if features.notification_option {
-            fields.insert("show_notification".into(), false.into());
         }
         Ok(action)
     }

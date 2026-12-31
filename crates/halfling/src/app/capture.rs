@@ -384,9 +384,7 @@ impl Shell {
             features.result,
             Instant::now(),
         );
-        // Before niri is asked: it sends its notification before its event.
         self.capture_effects(effects);
-        self.capture_expect();
 
         let (niri, input) = (self.niri.clone(), self.input.clone());
         let elsewhere = job.output.clone().filter(|output| {
@@ -426,22 +424,7 @@ impl Shell {
         }
     }
 
-    /// Tells the notification service which of niri's notifications are about
-    /// captures that will be reported here.
-    fn capture_expect(&self) {
-        // Nothing to hold back where niri is told not to notify.
-        let notifies = !self.niri_features.notification_option;
-        let targets = self.capture.machine.targets().filter(|_| notifies);
-        let files = targets.filter_map(|target| {
-            // niri names the file by its canonical path.
-            let path = Path::new(&target.path);
-            Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
-        });
-        self.services.notifications.expect_niris(files.collect());
-    }
-
     fn capture_done(&mut self, job: Job, target: Target, outcome: Outcome) {
-        self.capture_expect();
         match outcome {
             Outcome::Canceled => {
                 let reply = self.capture.replies.remove(&job.ticket);
@@ -483,20 +466,17 @@ impl Shell {
             self.capture_failed(job.ticket, why.into());
             return;
         }
-        // There is no picture here to show. niri has said so itself, unless it
-        // was told not to.
-        if self.niri_features.notification_option {
-            self.capture_post(
-                Post {
-                    icon: "camera-photo-symbolic",
-                    summary: "Screenshot Copied".into(),
-                    body: "Not saved to disk".into(),
-                    ..Post::default()
-                },
-                None,
-                Vec::new(),
-            );
-        }
+        // There is no picture here to show, and niri was told to say nothing.
+        self.capture_post(
+            Post {
+                icon: "camera-photo-symbolic",
+                summary: "Screenshot Copied".into(),
+                body: "Not saved to disk".into(),
+                ..Post::default()
+            },
+            None,
+            Vec::new(),
+        );
         let reply = self.capture.replies.remove(&job.ticket);
         answer(reply, Response::Captured { path: None });
     }

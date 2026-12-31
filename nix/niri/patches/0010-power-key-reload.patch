@@ -6,9 +6,11 @@ the key until the next login, or both niri and logind do.
 
 Used by: crates/halfling-config/src/power.rs, through the config. No feature name: nothing asks.
 
+diff --git a/src/niri.rs b/src/niri.rs
+index 59d262f7..2432337d 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -1655,6 +1655,11 @@ impl State {
+@@ -2010,6 +2010,11 @@ impl State {
              }
          }
  
@@ -20,7 +22,7 @@ Used by: crates/halfling-config/src/power.rs, through the config. No feature nam
          if ignored_nodes_changed {
              self.backend.update_ignored_nodes_config(&mut self.niri);
          }
-@@ -2684,6 +2689,18 @@ impl Niri {
+@@ -3243,6 +3248,18 @@ impl Niri {
          }
      }
  
@@ -38,4 +40,4 @@ Used by: crates/halfling-config/src/power.rs, through the config. No feature nam
 +
      #[cfg(feature = "dbus")]
      pub fn inhibit_power_key(&mut self) -> anyhow::Result<()> {
-         use smithay::reexports::rustix::io::{fcntl_setfd, FdFlags};
+         let conn = zbus::blocking::Connection::system()?;

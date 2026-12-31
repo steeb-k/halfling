@@ -333,6 +333,7 @@ pub(crate) mod tests {
                 scale: 2.0,
                 transform: niri_ipc::Transform::Normal,
             }),
+            max_bpc: None,
         }
     }
 

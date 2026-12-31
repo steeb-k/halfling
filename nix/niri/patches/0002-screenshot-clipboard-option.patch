@@ -8,96 +8,98 @@ Used by: crates/halfling-niri/src/screenshot.rs.
 Present at run time: "screenshot-copy-option" among the features.
 
 diff --git a/niri-config/src/binds.rs b/niri-config/src/binds.rs
-index 0be7596..36f5036 100644
+index bead904d..ae70a410 100644
 --- a/niri-config/src/binds.rs
 +++ b/niri-config/src/binds.rs
-@@ -122,18 +122,21 @@ pub enum Action {
-     ScreenshotTogglePointer,
+@@ -262,6 +262,7 @@ pub enum Action {
      Screenshot(
          #[knuffel(property(name = "show-pointer"), default = true)] bool,
+         #[knuffel(property(name = "send-notification"), default = true)] bool,
 +        #[knuffel(property(name = "copy-to-clipboard"), default = true)] bool,
          // Path; not settable from knuffel
          Option<String>,
      ),
-     ScreenshotScreen(
+@@ -269,6 +270,7 @@ pub enum Action {
          #[knuffel(property(name = "write-to-disk"), default = true)] bool,
          #[knuffel(property(name = "show-pointer"), default = true)] bool,
+         #[knuffel(property(name = "send-notification"), default = true)] bool,
 +        #[knuffel(property(name = "copy-to-clipboard"), default = true)] bool,
          // Path; not settable from knuffel
          Option<String>,
      ),
-     ScreenshotWindow(
+@@ -276,6 +278,7 @@ pub enum Action {
          #[knuffel(property(name = "write-to-disk"), default = true)] bool,
          #[knuffel(property(name = "show-pointer"), default = false)] bool,
+         #[knuffel(property(name = "send-notification"), default = true)] bool,
 +        #[knuffel(property(name = "copy-to-clipboard"), default = true)] bool,
          // Path; not settable from knuffel
          Option<String>,
      ),
-@@ -142,6 +145,7 @@ pub enum Action {
-         id: u64,
+@@ -285,6 +288,7 @@ pub enum Action {
          write_to_disk: bool,
          show_pointer: bool,
+         send_notification: bool,
 +        copy_to_clipboard: bool,
          path: Option<String>,
      },
      ToggleKeyboardShortcutsInhibit,
-@@ -401,29 +405,35 @@ impl From<niri_ipc::Action> for Action {
-             niri_ipc::Action::Spawn { command } => Self::Spawn(command),
-             niri_ipc::Action::SpawnSh { command } => Self::SpawnSh(command),
-             niri_ipc::Action::DoScreenTransition { delay_ms } => Self::DoScreenTransition(delay_ms),
--            niri_ipc::Action::Screenshot { show_pointer, path } => {
--                Self::Screenshot(show_pointer, path)
--            }
-+            niri_ipc::Action::Screenshot {
-+                show_pointer,
-+                path,
+@@ -608,31 +612,48 @@ impl From<niri_ipc::Action> for Action {
+                 show_pointer,
+                 send_notification,
+                 path,
+-            } => Self::Screenshot(show_pointer, send_notification, path),
 +                copy_to_clipboard,
-+            } => Self::Screenshot(show_pointer, copy_to_clipboard, path),
++            } => Self::Screenshot(show_pointer, send_notification, copy_to_clipboard, path),
              niri_ipc::Action::ScreenshotScreen {
                  write_to_disk,
                  show_pointer,
+                 send_notification,
                  path,
--            } => Self::ScreenshotScreen(write_to_disk, show_pointer, path),
+-            } => Self::ScreenshotScreen(write_to_disk, show_pointer, send_notification, path),
 +                copy_to_clipboard,
-+            } => Self::ScreenshotScreen(write_to_disk, show_pointer, copy_to_clipboard, path),
++            } => Self::ScreenshotScreen(
++                write_to_disk,
++                show_pointer,
++                send_notification,
++                copy_to_clipboard,
++                path,
++            ),
              niri_ipc::Action::ScreenshotWindow {
                  id: None,
                  write_to_disk,
                  show_pointer,
+                 send_notification,
                  path,
--            } => Self::ScreenshotWindow(write_to_disk, show_pointer, path),
+-            } => Self::ScreenshotWindow(write_to_disk, show_pointer, send_notification, path),
 +                copy_to_clipboard,
-+            } => Self::ScreenshotWindow(write_to_disk, show_pointer, copy_to_clipboard, path),
++            } => Self::ScreenshotWindow(
++                write_to_disk,
++                show_pointer,
++                send_notification,
++                copy_to_clipboard,
++                path,
++            ),
              niri_ipc::Action::ScreenshotWindow {
                  id: Some(id),
                  write_to_disk,
                  show_pointer,
+                 send_notification,
                  path,
 +                copy_to_clipboard,
              } => Self::ScreenshotWindowById {
                  id,
                  write_to_disk,
                  show_pointer,
+                 send_notification,
 +                copy_to_clipboard,
                  path,
              },
              niri_ipc::Action::ToggleKeyboardShortcutsInhibit {} => {
 diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
-index 184390a..6a0d5f5 100644
+index d7aaeadf..d9c08bb2 100644
 --- a/niri-ipc/src/lib.rs
 +++ b/niri-ipc/src/lib.rs
-@@ -189,6 +189,10 @@ pub struct PickedColor {
-     pub rgb: [f64; 3],
- }
- 
-+fn default_true() -> bool {
-+    true
-+}
-+
- /// Actions that niri can perform.
- // Variants in this enum should match the spelling of the ones in niri-config. Most, but not all,
- // variants from niri-config should be present here.
-@@ -239,6 +243,11 @@ pub enum Action {
+@@ -252,6 +252,11 @@ pub enum Action {
          /// If `None`, the screenshot is saved according to the `screenshot-path` config setting.
          #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
          path: Option<String>,
@@ -109,7 +111,7 @@ index 184390a..6a0d5f5 100644
      },
      /// Screenshot the focused screen.
      ScreenshotScreen {
-@@ -259,6 +268,11 @@ pub enum Action {
+@@ -279,6 +284,11 @@ pub enum Action {
          /// If `None`, the screenshot is saved according to the `screenshot-path` config setting.
          #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
          path: Option<String>,
@@ -121,7 +123,7 @@ index 184390a..6a0d5f5 100644
      },
      /// Screenshot a window.
      #[cfg_attr(feature = "clap", clap(about = "Screenshot the focused window"))]
-@@ -288,6 +302,11 @@ pub enum Action {
+@@ -315,6 +325,11 @@ pub enum Action {
          /// If `None`, the screenshot is saved according to the `screenshot-path` config setting.
          #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
          path: Option<String>,
@@ -134,79 +136,91 @@ index 184390a..6a0d5f5 100644
      /// Enable or disable the keyboard shortcuts inhibitor (if any) for the focused surface.
      ToggleKeyboardShortcutsInhibit {},
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index f1ad493..d66ce63 100644
+index f7660b68..a054de4b 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -50,6 +50,7 @@ use crate::dbus::freedesktop_a11y::KbMonBlock;
- use crate::layout::scrolling::ScrollDirection;
+@@ -61,6 +61,7 @@ use crate::layout::scrolling::ScrollDirection;
  use crate::layout::{ActivateWindow, LayoutElement as _};
- use crate::niri::{CastTarget, PointerVisibility, State};
+ use crate::niri::{CastTarget, Niri, PointerVisibility, State};
+ use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 +use crate::screenshot::ScreenshotOptions;
  use crate::ui::mru::{WindowMru, WindowMruUi};
  use crate::ui::screenshot_ui::ScreenshotUi;
- use crate::utils::spawning::{spawn, spawn_sh};
-@@ -706,7 +707,7 @@ impl State {
+ use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
+@@ -1043,7 +1044,13 @@ impl State {
                      self.niri.do_screen_transition(renderer, delay_ms);
                  });
              }
--            Action::ScreenshotScreen(write_to_disk, show_pointer, path) => {
-+            Action::ScreenshotScreen(write_to_disk, show_pointer, copy_to_clipboard, path) => {
+-            Action::ScreenshotScreen(write_to_disk, show_pointer, send_notification, path) => {
++            Action::ScreenshotScreen(
++                write_to_disk,
++                show_pointer,
++                send_notification,
++                copy_to_clipboard,
++                path,
++            ) => {
                  let active = self.niri.layout.active_output().cloned();
                  if let Some(active) = active {
                      self.backend.with_primary_renderer(|renderer| {
-@@ -716,6 +717,7 @@ impl State {
-                             write_to_disk,
+@@ -1054,6 +1061,7 @@ impl State {
                              show_pointer,
+                             send_notification,
                              path,
 +                            ScreenshotOptions { copy_to_clipboard },
                          ) {
                              warn!("error taking screenshot: {err:?}");
                          }
-@@ -740,11 +742,12 @@ impl State {
+@@ -1078,11 +1086,18 @@ impl State {
                  self.niri.screenshot_ui.toggle_pointer();
                  self.niri.queue_redraw_all();
              }
--            Action::Screenshot(show_cursor, path) => {
--                self.open_screenshot_ui(show_cursor, path);
-+            Action::Screenshot(show_cursor, copy_to_clipboard, path) => {
+-            Action::Screenshot(show_cursor, send_notification, path) => {
+-                self.open_screenshot_ui(show_cursor, send_notification, path);
++            Action::Screenshot(show_cursor, send_notification, copy_to_clipboard, path) => {
 +                let options = ScreenshotOptions { copy_to_clipboard };
-+                self.open_screenshot_ui(show_cursor, path, options);
++                self.open_screenshot_ui(show_cursor, send_notification, path, options);
                  self.niri.cancel_mru();
              }
--            Action::ScreenshotWindow(write_to_disk, show_pointer, path) => {
-+            Action::ScreenshotWindow(write_to_disk, show_pointer, copy_to_clipboard, path) => {
+-            Action::ScreenshotWindow(write_to_disk, show_pointer, send_notification, path) => {
++            Action::ScreenshotWindow(
++                write_to_disk,
++                show_pointer,
++                send_notification,
++                copy_to_clipboard,
++                path,
++            ) => {
                  let focus = self.niri.layout.focus_with_output();
                  if let Some((mapped, output)) = focus {
                      self.backend.with_primary_renderer(|renderer| {
-@@ -755,6 +758,7 @@ impl State {
-                             write_to_disk,
+@@ -1094,6 +1109,7 @@ impl State {
                              show_pointer,
+                             send_notification,
                              path,
 +                            ScreenshotOptions { copy_to_clipboard },
                          ) {
                              warn!("error taking screenshot: {err:?}");
                          }
-@@ -765,6 +769,7 @@ impl State {
-                 id,
+@@ -1105,6 +1121,7 @@ impl State {
                  write_to_disk,
                  show_pointer,
+                 send_notification,
 +                copy_to_clipboard,
                  path,
              } => {
-                 let mut windows = self.niri.layout.windows();
-@@ -779,6 +784,7 @@ impl State {
-                             write_to_disk,
+                 let id = MappedId::specific(id);
+@@ -1118,6 +1135,7 @@ impl State {
                              show_pointer,
+                             send_notification,
                              path,
 +                            ScreenshotOptions { copy_to_clipboard },
                          ) {
                              warn!("error taking screenshot: {err:?}");
                          }
 diff --git a/src/ipc/server.rs b/src/ipc/server.rs
-index 3e4c854..a1f6a18 100644
+index 50449c19..34e1bc09 100644
 --- a/src/ipc/server.rs
 +++ b/src/ipc/server.rs
-@@ -42,7 +42,7 @@ use crate::window::Mapped;
+@@ -43,7 +43,7 @@ use crate::window::Mapped;
  const EVENT_STREAM_BUFFER_SIZE: usize = 64;
  
  /// What this build adds to niri, as answered to `Request::Features`.
@@ -216,7 +230,7 @@ index 3e4c854..a1f6a18 100644
  pub struct IpcServer {
      /// Path to the IPC socket.
 diff --git a/src/lib.rs b/src/lib.rs
-index d516838..c0b1c13 100644
+index d5168386..c0b1c139 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -21,6 +21,7 @@ pub mod render_helpers;
@@ -228,10 +242,10 @@ index d516838..c0b1c13 100644
  pub mod utils;
  pub mod window;
 diff --git a/src/niri.rs b/src/niri.rs
-index ec40e01..209d513 100644
+index d89cfd24..9bc5b352 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -165,6 +165,7 @@ use crate::render_helpers::{
+@@ -183,6 +183,7 @@ use crate::render_helpers::{
  };
  #[cfg(feature = "xdp-gnome-screencast")]
  use crate::screencasting::Screencasting;
@@ -239,46 +253,33 @@ index ec40e01..209d513 100644
  use crate::ui::config_error_notification::ConfigErrorNotification;
  use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
  use crate::ui::hotkey_overlay::HotkeyOverlay;
-@@ -1955,7 +1956,12 @@ impl State {
-         self.niri.output_management_state.notify_changes(new_config);
-     }
- 
--    pub fn open_screenshot_ui(&mut self, show_pointer: bool, path: Option<String>) {
-+    pub fn open_screenshot_ui(
-+        &mut self,
-+        show_pointer: bool,
-+        path: Option<String>,
+@@ -2317,6 +2318,7 @@ impl State {
+         show_pointer: bool,
+         send_notification: bool,
+         path: Option<String>,
 +        options: ScreenshotOptions,
-+    ) {
+     ) {
          if self.niri.is_locked() || self.niri.screenshot_ui.is_open() {
              return;
-         }
-@@ -1988,9 +1994,14 @@ impl State {
-         }
- 
-         self.backend.with_primary_renderer(|renderer| {
--            self.niri
--                .screenshot_ui
--                .open(renderer, screenshots, default_output, show_pointer, path)
-+            self.niri.screenshot_ui.open(
-+                renderer,
-+                screenshots,
-+                default_output,
-+                show_pointer,
-+                path,
+@@ -2350,6 +2352,7 @@ impl State {
+                 show_pointer,
+                 send_notification,
+                 path,
 +                options,
-+            )
+             )
          });
  
-         self.niri
-@@ -2016,15 +2027,23 @@ impl State {
-     }
- 
-     pub fn confirm_screenshot(&mut self, write_to_disk: bool) {
--        let ScreenshotUi::Open { path, .. } = &mut self.niri.screenshot_ui else {
-+        let ScreenshotUi::Open { path, options, .. } = &mut self.niri.screenshot_ui else {
-             return;
+@@ -2396,6 +2399,7 @@ impl State {
+         let ScreenshotUi::Open {
+             send_notification,
+             path,
++            options,
+             ..
+         } = &mut self.niri.screenshot_ui
+         else {
+@@ -2403,6 +2407,11 @@ impl State {
          };
+         let send_notification = *send_notification;
          let path = path.take();
 +        let mut options = std::mem::take(options);
 +        // Ctrl+C in the screenshot UI asks for the copy in so many words.
@@ -288,58 +289,75 @@ index ec40e01..209d513 100644
  
          self.backend.with_primary_renderer(|renderer| {
              match self.niri.screenshot_ui.capture(renderer) {
-                 Ok((size, pixels)) => {
--                    if let Err(err) = self.niri.save_screenshot(size, pixels, write_to_disk, path) {
-+                    if let Err(err) =
-+                        self.niri
-+                            .save_screenshot(size, pixels, write_to_disk, path, options)
-+                    {
+@@ -2413,6 +2422,7 @@ impl State {
+                         write_to_disk,
+                         send_notification,
+                         path,
++                        options,
+                     ) {
                          warn!("error saving screenshot: {err:?}");
                      }
-                 }
-@@ -5542,6 +5561,7 @@ impl Niri {
-         write_to_disk: bool,
+@@ -7017,6 +7027,7 @@ impl Niri {
          include_pointer: bool,
+         send_notification: bool,
          path: Option<String>,
 +        options: ScreenshotOptions,
      ) -> anyhow::Result<()> {
          let _span = tracy_client::span!("Niri::screenshot");
  
-@@ -5568,7 +5588,7 @@ impl Niri {
+@@ -7043,8 +7054,15 @@ impl Niri {
              elements,
          )?;
  
--        self.save_screenshot(size, pixels, write_to_disk, path)
-+        self.save_screenshot(size, pixels, write_to_disk, path, options)
-             .context("error saving screenshot")
+-        self.save_screenshot(size, pixels, write_to_disk, send_notification, path)
+-            .context("error saving screenshot")
++        self.save_screenshot(
++            size,
++            pixels,
++            write_to_disk,
++            send_notification,
++            path,
++            options,
++        )
++        .context("error saving screenshot")
      }
  
-@@ -5580,6 +5600,7 @@ impl Niri {
-         write_to_disk: bool,
+     pub fn screenshot_window(
+@@ -7056,6 +7074,7 @@ impl Niri {
          show_pointer: bool,
+         send_notification: bool,
          path: Option<String>,
 +        options: ScreenshotOptions,
      ) -> anyhow::Result<()> {
-         let _span = tracy_client::span!("Niri::screenshot_window");
- 
-@@ -5636,7 +5657,7 @@ impl Niri {
+         let target = RenderTarget::ScreenCapture;
+         if target.should_hide(mapped.rules().block_out_from) {
+@@ -7118,8 +7137,15 @@ impl Niri {
              elements,
          )?;
  
--        self.save_screenshot(geo.size, pixels, write_to_disk, path)
-+        self.save_screenshot(geo.size, pixels, write_to_disk, path, options)
-             .context("error saving screenshot")
+-        self.save_screenshot(geo.size, pixels, write_to_disk, send_notification, path)
+-            .context("error saving screenshot")
++        self.save_screenshot(
++            geo.size,
++            pixels,
++            write_to_disk,
++            send_notification,
++            path,
++            options,
++        )
++        .context("error saving screenshot")
      }
  
-@@ -5646,6 +5667,7 @@ impl Niri {
-         pixels: Vec<u8>,
+     pub fn save_screenshot(
+@@ -7129,6 +7155,7 @@ impl Niri {
          write_to_disk: bool,
+         send_notification: bool,
          path_arg: Option<String>,
 +        options: ScreenshotOptions,
      ) -> anyhow::Result<()> {
          let path = write_to_disk
              .then(|| {
-@@ -5701,7 +5723,9 @@ impl Niri {
+@@ -7184,7 +7211,9 @@ impl Niri {
              }
  
              let buf: Arc<[u8]> = Arc::from(buf.into_boxed_slice());
@@ -352,10 +370,10 @@ index ec40e01..209d513 100644
  
 diff --git a/src/screenshot.rs b/src/screenshot.rs
 new file mode 100644
-index 0000000..d912bee
+index 00000000..fe777184
 --- /dev/null
 +++ b/src/screenshot.rs
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,59 @@
 +//! What a screenshot was asked to do besides writing its file.
 +
 +/// Options of one screenshot.
@@ -379,7 +397,10 @@ index 0000000..d912bee
 +
 +    fn actions(binds: &str) -> Vec<Action> {
 +        let config = Config::parse_mem(&format!("binds {{\n{binds}\n}}")).unwrap();
-+        config.binds.0.into_iter().map(|bind| bind.action).collect()
++        let binds = config.binds.0.into_iter();
++        binds
++            .map(|bind| bind.press_action().unwrap().clone())
++            .collect()
 +    }
 +
 +    fn from_ipc(json: &str) -> Action {
@@ -396,131 +417,180 @@ index 0000000..d912bee
 +        assert_eq!(
 +            actions,
 +            [
-+                Action::Screenshot(true, true, None),
-+                Action::ScreenshotScreen(true, true, false, None),
-+                Action::ScreenshotWindow(true, false, false, None),
++                Action::Screenshot(true, true, true, None),
++                Action::ScreenshotScreen(true, true, true, false, None),
++                Action::ScreenshotWindow(true, false, true, false, None),
 +            ]
 +        );
 +
 +        assert_eq!(
 +            from_ipc(r#"{"Screenshot":{"show_pointer":true,"path":null}}"#),
-+            Action::Screenshot(true, true, None),
++            Action::Screenshot(true, true, true, None),
 +        );
 +        assert_eq!(
 +            from_ipc(r#"{"Screenshot":{"show_pointer":true,"copy_to_clipboard":false}}"#),
-+            Action::Screenshot(true, false, None),
++            Action::Screenshot(true, true, false, None),
 +        );
 +    }
 +}
+diff --git a/src/tests/binds.rs b/src/tests/binds.rs
+index e6d309ac..17273dc1 100644
+--- a/src/tests/binds.rs
++++ b/src/tests/binds.rs
+@@ -105,7 +105,7 @@ fn set_up(config: &str) -> (Fixture, ClientId, WlSurface) {
+         };
+         for action in actions.into_iter().flatten() {
+             // knuffel doesn't understand #[cfg(test)]...
+-            if !matches!(action, Action::Screenshot(_, _, _)) {
++            if !matches!(action, Action::Screenshot(..)) {
+                 *action = Action::TestAction;
+             }
+         }
 diff --git a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
-index b8fdca1..97e20c2 100644
+index b7cc82c1..88657c0b 100644
 --- a/src/ui/hotkey_overlay.rs
 +++ b/src/ui/hotkey_overlay.rs
-@@ -263,7 +263,7 @@ fn collect_actions(config: &Config) -> Vec<&Action> {
-     // Screenshot is not as important, can omit if not bound.
-     if let Some(bind) = binds
+@@ -314,7 +314,7 @@ fn collect_actions(config: &Config) -> Vec<&Action> {
+     if let Some(action) = binds
          .iter()
--        .find(|bind| matches!(bind.action, Action::Screenshot(_, _)))
-+        .find(|bind| matches!(bind.action, Action::Screenshot(..)))
+         .flat_map(bind_actions)
+-        .find(|action| matches!(action, Action::Screenshot(_, _, _)))
++        .find(|action| matches!(action, Action::Screenshot(..)))
      {
-         actions.push(&bind.action);
+         actions.push(action);
      }
-@@ -479,7 +479,7 @@ fn action_name(action: &Action) -> String {
+@@ -537,7 +537,7 @@ fn action_name(action: &Action) -> String {
              String::from("Switch Focus Between Floating and Tiling")
          }
          Action::ToggleOverview => String::from("Open the Overview"),
--        Action::Screenshot(_, _) => String::from("Take a Screenshot"),
+-        Action::Screenshot(_, _, _) => String::from("Take a Screenshot"),
 +        Action::Screenshot(..) => String::from("Take a Screenshot"),
          Action::Spawn(args) => format!(
              "Spawn <span face='monospace' bgcolor='#000000'>{}</span>",
              args.first().unwrap_or(&String::new())
-@@ -627,7 +627,7 @@ mod tests {
+@@ -687,7 +687,7 @@ mod tests {
      #[test]
      fn test_format_bind() {
          // Not bound.
--        assert_snapshot!(check("", Action::Screenshot(true, None)), @" (not bound) : Take a Screenshot");
-+        assert_snapshot!(check("", Action::Screenshot(true, true, None)), @" (not bound) : Take a Screenshot");
+-        assert_snapshot!(check("", Action::Screenshot(true, true, None)), @" (not bound) : Take a Screenshot");
++        assert_snapshot!(check("", Action::Screenshot(true, true, true, None)), @" (not bound) : Take a Screenshot");
  
-         // Bound with a default title.
+         // Bare modifier binds.
          assert_snapshot!(
-@@ -635,7 +635,7 @@ mod tests {
+@@ -803,7 +803,7 @@ mod tests {
                  r#"binds {
                      Mod+P { screenshot; }
                  }"#,
--                Action::Screenshot(true, None),
-+                Action::Screenshot(true, true, None),
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
              ),
              @" Super + P : Take a Screenshot"
          );
-@@ -646,7 +646,7 @@ mod tests {
+@@ -814,7 +814,7 @@ mod tests {
                  r#"binds {
                      Mod+P hotkey-overlay-title="Hello" { screenshot; }
                  }"#,
--                Action::Screenshot(true, None),
-+                Action::Screenshot(true, true, None),
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
              ),
              @" Super + P : Hello"
          );
-@@ -658,7 +658,7 @@ mod tests {
+@@ -826,7 +826,7 @@ mod tests {
                      Mod+P { screenshot; }
                      Print { screenshot; }
                  }"#,
--                Action::Screenshot(true, None),
-+                Action::Screenshot(true, true, None),
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
              ),
              @" Super + P : Take a Screenshot"
          );
-@@ -670,7 +670,7 @@ mod tests {
+@@ -838,7 +838,7 @@ mod tests {
                      Mod+P { screenshot; }
                      Print hotkey-overlay-title="My Cool Bind" { screenshot; }
                  }"#,
--                Action::Screenshot(true, None),
-+                Action::Screenshot(true, true, None),
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
              ),
              @" PrtSc : My Cool Bind"
          );
-@@ -682,7 +682,7 @@ mod tests {
+@@ -850,7 +850,7 @@ mod tests {
                      Mod+P hotkey-overlay-title="First" { screenshot; }
                      Print hotkey-overlay-title="My Cool Bind" { screenshot; }
                  }"#,
--                Action::Screenshot(true, None),
-+                Action::Screenshot(true, true, None),
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
              ),
              @" Super + P : First"
          );
-@@ -694,7 +694,7 @@ mod tests {
+@@ -862,7 +862,7 @@ mod tests {
                      Mod+P { screenshot; }
                      Print hotkey-overlay-title=null { screenshot; }
                  }"#,
--                Action::Screenshot(true, None),
-+                Action::Screenshot(true, true, None),
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
              ),
              @"None"
          );
-@@ -706,7 +706,7 @@ mod tests {
+@@ -874,7 +874,7 @@ mod tests {
                      Mod+P hotkey-overlay-title="Hello" { screenshot; }
                      Print hotkey-overlay-title=null { screenshot; }
                  }"#,
--                Action::Screenshot(true, None),
-+                Action::Screenshot(true, true, None),
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
              ),
              @" Super + P : Hello"
          );
+@@ -885,7 +885,7 @@ mod tests {
+                 r#"binds {
+                     Mod+Super_L { screenshot; }
+                 }"#,
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
+             ),
+             @" Super_L : Take a Screenshot"
+         );
+@@ -894,7 +894,7 @@ mod tests {
+                 r#"binds {
+                     Mod+Super { screenshot; }
+                 }"#,
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
+             ),
+             @" Super : Take a Screenshot"
+         );
+@@ -903,7 +903,7 @@ mod tests {
+                 r#"binds {
+                     Super+Mod { screenshot; }
+                 }"#,
+-                Action::Screenshot(true, true, None),
++                Action::Screenshot(true, true, true, None),
+             ),
+             @" Super : Take a Screenshot"
+         );
+@@ -926,7 +926,7 @@ mod tests {
+         .unwrap();
+ 
+         let actions = collect_actions(&config);
+-        assert!(actions.contains(&&Action::Screenshot(true, true, None)));
++        assert!(actions.contains(&&Action::Screenshot(true, true, true, None)));
+         assert!(actions.contains(&&Action::Spawn(vec![String::from("foot")])));
+ 
+         // Release binds keep actions in the list with hide-not-bound.
 diff --git a/src/ui/mru.rs b/src/ui/mru.rs
-index d8ec6de..f089962 100644
+index 08521c99..3407f775 100644
 --- a/src/ui/mru.rs
 +++ b/src/ui/mru.rs
-@@ -1902,7 +1902,7 @@ fn make_dynamic_opened_binds(config: &Config) -> Vec<Bind> {
+@@ -1917,7 +1917,7 @@ fn make_dynamic_opened_binds(config: &Config) -> Vec<Bind> {
              Action::FocusColumnFirst => Action::MruFirst,
              Action::FocusColumnLast => Action::MruLast,
              Action::CloseWindow => Action::MruCloseCurrentWindow,
--            x @ Action::Screenshot(_, _) => x.clone(),
+-            x @ Action::Screenshot(_, _, _) => x.clone(),
 +            x @ Action::Screenshot(..) => x.clone(),
              _ => continue,
          };
  
 diff --git a/src/ui/screenshot_ui.rs b/src/ui/screenshot_ui.rs
-index 3ffc136..13cba79 100644
+index 70a4b88e..e3acb91e 100644
 --- a/src/ui/screenshot_ui.rs
 +++ b/src/ui/screenshot_ui.rs
 @@ -28,6 +28,7 @@ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
@@ -531,25 +601,25 @@ index 3ffc136..13cba79 100644
  use crate::utils::to_physical_precise_round;
  
  const SELECTION_BORDER: i32 = 2;
-@@ -64,6 +65,7 @@ pub enum ScreenshotUi {
-         clock: Clock,
+@@ -65,6 +66,7 @@ pub enum ScreenshotUi {
          config: Rc<RefCell<Config>>,
+         send_notification: bool,
          path: Option<String>,
 +        options: ScreenshotOptions,
      },
  }
  
-@@ -143,6 +145,7 @@ impl ScreenshotUi {
-         default_output: Output,
+@@ -145,6 +147,7 @@ impl ScreenshotUi {
          show_pointer: bool,
+         send_notification: bool,
          path: Option<String>,
 +        options: ScreenshotOptions,
      ) -> bool {
          if screenshots.is_empty() {
              return false;
-@@ -238,6 +241,7 @@ impl ScreenshotUi {
-             clock: clock.clone(),
+@@ -241,6 +244,7 @@ impl ScreenshotUi {
              config: config.clone(),
+             send_notification,
              path,
 +            options,
          };

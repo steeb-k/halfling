@@ -259,11 +259,6 @@ impl Center {
         self.settle(now)
     }
 
-    /// An id for a notification that is answered and not kept.
-    pub fn unused_id(&mut self) -> u32 {
-        self.free_id()
-    }
-
     /// The sender takes it back.
     pub fn close(&mut self, id: u32, now: Instant) -> Vec<Signal> {
         self.remove(id, Reason::Closed, now)

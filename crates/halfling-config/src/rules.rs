@@ -1,6 +1,6 @@
-//! Window rules, `[[niri.window_rules]]`: what niri 26.04's `window-rule` can
-//! say, as data; the regular expressions for "is", "contains" and "starts
-//! with"; and which open windows a rule matches.
+//! Window rules, `[[niri.window_rules]]`: what halfling offers of niri's
+//! `window-rule`, as data; the regular expressions for "is", "contains" and
+//! "starts with"; and which open windows a rule matches.
 //!
 //! Values that only niri can judge (colors, expressions, ranges) are passed
 //! through, and `niri validate` checks each rule before it is written.

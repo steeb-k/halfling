@@ -1,28 +1,26 @@
 # niri with halfling's patches (nix/niri/patches), in place of the distribution's
-# niri. Optional: halfling works on niri without them.
+# niri. The recommended install; halfling also works on niri without them.
 #
-# The patches are written for niri 26.04. Where the distribution has a newer
-# niri, installing this goes back to the older release.
+# The patches are written for niri 26.12. Where the distribution has a newer
+# niri, installing this goes back to the older release. Building takes about 9
+# minutes and 5 GiB of memory, more on a slower machine.
 #
 # Maintainer: Your Name <you@example.com>
 
 pkgname=niri-halfling
-pkgver=26.04
+pkgver=26.12
 pkgrel=1
 # Where the patches come from. To take another commit: HALFLING_COMMIT=<hash>
 _commit=${HALFLING_COMMIT:-b30ff0ab3ae0496c1925333fc0faf398c17afc95}
-# niri 26.04 does not build with libdisplay-info 0.4, so 0.3 is built here and
-# linked into it.
-_display_info=0.3.0
 pkgdesc="A scrollable-tiling Wayland compositor, with halfling's patches"
 arch=('x86_64')
 url='https://github.com/niri-wm/niri'
 license=('GPL-3.0-or-later')
 depends=(
-  cairo glib2 glibc hicolor-icon-theme libgcc libinput libpipewire libxkbcommon
-  mesa pango pixman seatd systemd-libs xdg-desktop-portal-gtk
+  cairo glib2 glibc hicolor-icon-theme libdisplay-info libgcc libinput libpipewire
+  libxkbcommon mesa pango pixman seatd systemd-libs xdg-desktop-portal-gtk
 )
-makedepends=(clang git hwdata meson pkgconf python rust)
+makedepends=(clang git pkgconf rust)
 optdepends=(
   'bash: for the niri-session script'
   'xdg-desktop-portal-gnome: screencasting'
@@ -34,11 +32,9 @@ options=('!lto' '!debug')
 source=(
   "niri::git+$url.git#tag=v$pkgver"
   "halfling::git+https://github.com/steeb-k/halfling.git#commit=$_commit"
-  "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/releases/$_display_info/downloads/libdisplay-info-$_display_info.tar.xz"
 )
-# The first two are pinned by tag and commit.
-sha256sums=('SKIP' 'SKIP'
-  '6ae77cd937f9cf7d1321d35c116062c4911e8447010a6a713ac4286f7a9d5987')
+# Both are pinned, by tag and by commit.
+sha256sums=('SKIP' 'SKIP')
 
 prepare() {
   cd niri
@@ -49,33 +45,11 @@ prepare() {
   cargo fetch --locked --target "$(rustc --print host-tuple)"
 }
 
-# Without the second line the linker takes the system's shared library.
-_use_display_info() {
-  export PKG_CONFIG_PATH="$srcdir/display-info/lib/pkgconfig"
-  export SYSTEM_DEPS_LIBDISPLAY_INFO_LINK=static
-}
-
 build() {
-  meson setup --wipe display-info-build "libdisplay-info-$_display_info" \
-    --prefix="$srcdir/display-info" --libdir=lib \
-    --default-library=static --buildtype=release 2>/dev/null ||
-    meson setup display-info-build "libdisplay-info-$_display_info" \
-      --prefix="$srcdir/display-info" --libdir=lib \
-      --default-library=static --buildtype=release
-  meson compile -C display-info-build
-  meson install -C display-info-build
-
   cd niri
-  _use_display_info
   export CARGO_TARGET_DIR=target
   export NIRI_BUILD_COMMIT=halfling
   cargo build --frozen --release --features default
-  # Against the distribution's library, which is another version than the headers
-  # niri was built with, it would start and then misread displays.
-  if readelf -d target/release/niri | grep -q 'NEEDED.*libdisplay-info'; then
-    echo "niri was linked against the system's libdisplay-info" >&2
-    return 1
-  fi
   local shell
   for shell in bash fish zsh; do
     target/release/niri completions "$shell" >"$shell-completions"
@@ -84,7 +58,6 @@ build() {
 
 check() {
   cd niri
-  _use_display_info
   export CARGO_TARGET_DIR=target
   XDG_RUNTIME_DIR="$(mktemp -d)" RAYON_NUM_THREADS=1 \
     cargo test --frozen --release --all --exclude niri-visual-tests -- --skip=::egl
@@ -98,6 +71,9 @@ package() {
     resources/niri.service resources/niri-shutdown.target
   install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" resources/niri.desktop
   install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" resources/niri-portals.conf
+  install -Dm644 -t "$pkgdir/usr/share/applications" resources/rs.bxt.niri.desktop
+  install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/256x256/apps" resources/niri.png
+  install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" resources/niri.svg
   install -Dm644 -t "$pkgdir/usr/share/doc/niri" resources/default-config.kdl README.md
   install -Dm644 bash-completions "$pkgdir/usr/share/bash-completion/completions/niri"
   install -Dm644 fish-completions "$pkgdir/usr/share/fish/vendor_completions.d/niri.fish"

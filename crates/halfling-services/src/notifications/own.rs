@@ -7,7 +7,6 @@
 //! while halfling is taking that screenshot and will say so itself.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -69,24 +68,9 @@ struct Held {
 #[derive(Default)]
 pub(super) struct Own {
     held: [Held; 6],
-    /// The screenshot files halfling has asked niri for.
-    niris: RefCell<Vec<PathBuf>>,
 }
 
 impl Own {
-    /// Whether this is niri's, about a file halfling asked for. One about a
-    /// picture without a file could be anyone's, and is not left out. niri's
-    /// arguments: app "niri", the file's URI as the icon, transient.
-    pub(super) fn is_niris(&self, notification: &Notification) -> bool {
-        notification.app_name == "niri"
-            && notification.summary == "Screenshot captured"
-            && notification.transient
-            && notification
-                .app_icon
-                .as_deref()
-                .is_some_and(|file| self.niris.borrow().iter().any(|known| known == file))
-    }
-
     fn slot(&self, slot: Slot) -> &Held {
         &self.held[slot as usize]
     }
@@ -212,40 +196,12 @@ impl Notifications {
             });
         }
     }
-
-    /// The files, by their canonical paths, that niri's notification is to be
-    /// left out for.
-    pub fn expect_niris(&self, files: Vec<PathBuf>) {
-        self.0.own.niris.replace(files);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::model::{Center, Reason};
     use super::*;
-
-    #[test]
-    fn only_the_screenshot_being_waited_for_is_left_out() {
-        let own = Own::default();
-        let mut niris = Notification {
-            app_name: "niri".into(),
-            summary: "Screenshot captured".into(),
-            app_icon: Some("/x/shots/a.png".into()),
-            transient: true,
-            ..Notification::default()
-        };
-        assert!(!own.is_niris(&niris));
-        own.niris.replace(vec!["/x/shots/a.png".into()]);
-        assert!(own.is_niris(&niris));
-        for others in [Some("/x/shots/b.png".into()), Some("/y/a.png".into()), None] {
-            niris.app_icon = others;
-            assert!(!own.is_niris(&niris));
-        }
-        niris.app_icon = Some("/x/shots/a.png".into());
-        niris.app_name = "other".into();
-        assert!(!own.is_niris(&niris));
-    }
 
     #[test]
     fn its_signals_stay_off_the_bus() {

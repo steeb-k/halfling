@@ -261,6 +261,7 @@ impl Niri {
             self.socket.clone(),
             niri_ipc::Action::FocusWorkspace {
                 reference: niri_ipc::WorkspaceReferenceArg::Id(id),
+                skip_animation: false,
             },
         );
     }

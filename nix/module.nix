@@ -116,8 +116,8 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ./package.nix { };
-      defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
+      default = pkgs.callPackage ./package.nix { niri = pkgs.callPackage ./niri/stock.nix { }; };
+      defaultText = lib.literalExpression "halfling, built from these sources";
       description = "The halfling package to run.";
     };
 
@@ -137,12 +137,14 @@ in
 
     niri.patched = lib.mkOption {
       type = lib.types.bool;
-      default = false;
+      default = true;
       description = ''
         Whether the session and the login screen run niri with halfling's
-        patches (see {file}`nix/niri`), which adds what some screen capture
-        options need. It is built from source. halfling works on niri without
-        it too.
+        patches (see {file}`nix/niri`), which add what some screen capture and
+        touchpad gesture options need. niri is then built from source, which on
+        the first install takes about 9 minutes and 5 GiB of memory. With
+        `false` it is niri without them, of the same release; halfling works
+        on that too.
       '';
     };
 
@@ -561,8 +563,8 @@ in
       programs.dconf.enable = lib.mkDefault true;
 
       # Over nixpkgs' own niri, but under one the configuration names.
-      programs.niri.package = lib.mkIf cfg.niri.patched (
-        lib.mkDefault (pkgs.callPackage ./niri/package.nix { })
+      programs.niri.package = lib.mkDefault (
+        pkgs.callPackage (if cfg.niri.patched then ./niri/package.nix else ./niri/stock.nix) { }
       );
 
       # So that the backgrounds other packages install are found, with their

@@ -17,10 +17,11 @@
           {
             programs.halfling.enable = true;
 
-            # Turn these on later, one at a time.
+            # niri is built from source with halfling's patches, which on the first
+            # install takes about 9 minutes and 5 GiB of memory. Without them:
+            # programs.halfling.niri.patched = false;
 
-            # Touchpad gestures. Builds niri from source.
-            # programs.halfling.niri.patched = true;
+            # Turn these on later, one at a time.
 
             # NixOS then offers the reader for sudo and login as well.
             # programs.halfling.biometrics.fingerprint.enable = true;

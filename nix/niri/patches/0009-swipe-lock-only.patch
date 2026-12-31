@@ -7,9 +7,11 @@ Used by: crates/halfling-niri/src/gestures.rs.
 
 Present at run time: "swipe-lock-only".
 
+diff --git a/niri-config/src/gestures.rs b/niri-config/src/gestures.rs
+index ebf30ccf..d8cf2a3e 100644
 --- a/niri-config/src/gestures.rs
 +++ b/niri-config/src/gestures.rs
-@@ -138,6 +138,8 @@
+@@ -138,6 +138,8 @@ pub struct Swipes {
      pub locked: Option<LockedSwipe>,
      /// Swipes do nothing at all, locked or not, `locked` included. For a login screen.
      pub ignore_all: bool,
@@ -18,7 +20,7 @@ Present at run time: "swipe-lock-only".
  }
  
  impl Default for Swipes {
-@@ -148,6 +150,7 @@
+@@ -148,6 +150,7 @@ impl Default for Swipes {
              apps: Vec::new(),
              locked: None,
              ignore_all: false,
@@ -26,7 +28,7 @@ Present at run time: "swipe-lock-only".
          }
      }
  }
-@@ -164,6 +167,8 @@
+@@ -164,6 +167,8 @@ pub struct SwipesPart {
      pub locked: Option<LockedSwipe>,
      #[knuffel(child)]
      pub ignore_all: bool,
@@ -35,7 +37,7 @@ Present at run time: "swipe-lock-only".
  }
  
  impl MergeWith<SwipesPart> for Swipes {
-@@ -173,6 +178,7 @@
+@@ -173,6 +178,7 @@ impl MergeWith<SwipesPart> for Swipes {
          }
          self.swap_directions |= part.swap_directions;
          self.ignore_all |= part.ignore_all;
@@ -43,9 +45,11 @@ Present at run time: "swipe-lock-only".
          if part.locked.is_some() {
              self.locked.clone_from(&part.locked);
          }
+diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
+index 134ed05f..546912f6 100644
 --- a/src/input/swipe_split.rs
 +++ b/src/input/swipe_split.rs
-@@ -267,7 +267,8 @@
+@@ -267,7 +267,8 @@ impl State {
      }
  
      pub fn split_swipe_begin(&mut self, fingers: u32) {
@@ -55,9 +59,11 @@ Present at run time: "swipe-lock-only".
              self.niri.split_swipe = Some(SplitSwipe::Undecided {
                  fingers,
                  travel: (0., 0.),
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index 341e39bd..0e3a49c7 100644
 --- a/src/ipc/server.rs
 +++ b/src/ipc/server.rs
-@@ -50,6 +50,7 @@
+@@ -50,6 +50,7 @@ const FEATURES: &[&str] = &[
      "swipe-gestures",
      "swipe-progress",
      "swipe-lock",
@@ -65,12 +71,15 @@ Present at run time: "swipe-lock-only".
  ];
  
  pub struct IpcServer {
+diff --git a/src/tests/swipes.rs b/src/tests/swipes.rs
+index ab2977e7..eec04c6e 100644
 --- a/src/tests/swipes.rs
 +++ b/src/tests/swipes.rs
-@@ -385,6 +385,18 @@
+@@ -384,6 +384,18 @@ fn swipes_are_blocked_only_when_locked_and_configured() {
+     assert!(!f.niri_state().swipes_blocked());
  }
  
- #[test]
++#[test]
 +fn locked_only_leaves_unlocked_swipes_as_upstream() {
 +    let (mut f, id, _) = set_up("gestures { swipes { locked-only; }; }", "a");
 +    f.niri_state().split_swipe_begin(4);
@@ -82,7 +91,6 @@ Present at run time: "swipe-lock-only".
 +    assert_eq!(f.niri().split_swipe, Some(SplitSwipe::Inert));
 +}
 +
-+#[test]
+ #[test]
  fn ignore_all_blocks_an_unlocked_session_and_a_locked_one() {
      let config = r#"gestures { swipes { ignore-all; locked { up "up"; }; }; }"#;
-     let (mut f, id, _) = set_up(config, "a");

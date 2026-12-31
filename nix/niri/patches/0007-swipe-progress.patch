@@ -13,7 +13,7 @@ settings page.
 Present at run time: "swipe-progress" among the features.
 
 diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
-index 8df5373..c27feb0 100644
+index a0461d48..0fa54b3c 100644
 --- a/niri-ipc/src/lib.rs
 +++ b/niri-ipc/src/lib.rs
 @@ -123,6 +123,10 @@ pub enum Request {
@@ -27,7 +27,7 @@ index 8df5373..c27feb0 100644
      /// Perform one of the screenshot actions and reply once it is over.
      ///
      /// The reply is `Response::Screenshot`. For the screenshot UI it comes when the UI has been
-@@ -1632,6 +1636,39 @@ pub enum CastTarget {
+@@ -1986,6 +1990,39 @@ pub enum CastTarget {
      },
  }
  
@@ -68,31 +68,31 @@ index 8df5373..c27feb0 100644
  #[derive(Serialize, Deserialize, Debug, Clone)]
  #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 4e8ac15..0efe272 100644
+index 4e0fd9c0..24cda2c7 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -3784,7 +3784,7 @@ impl State {
+@@ -4676,7 +4676,7 @@ impl State {
          }
  
          // Nothing is held for an unfinished swipe, so it can simply be forgotten.
 -        self.niri.split_swipe = None;
 +        self.split_swipe_cancel();
  
-         let (window_fingers, overview_fingers) = self.swipe_finger_counts();
-         if event.fingers() == window_fingers {
+         if !self.niri.is_locked() {
+             let (window_fingers, overview_fingers) = self.swipe_finger_counts();
 diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
-index 7e71115..f47ce57 100644
+index b5d8d412..27292b4b 100644
 --- a/src/input/swipe_split.rs
 +++ b/src/input/swipe_split.rs
-@@ -9,6 +9,7 @@
- 
+@@ -10,6 +10,7 @@
+ use smithay::backend::input::InputTime;
  use niri_config::gestures::{AppSwipe, SwipeAction};
  use niri_config::{Key, Modifiers, Trigger};
 +use niri_ipc::GestureEvent;
  use smithay::backend::input::KeyState;
  use smithay::input::keyboard::{xkb, KeyboardTarget as _, Keycode, Keysym};
  use smithay::input::pointer::{
-@@ -201,6 +202,7 @@ impl State {
+@@ -202,6 +203,7 @@ impl State {
          }
  
          let target = self.app_swipe_target();
@@ -100,7 +100,7 @@ index 7e71115..f47ce57 100644
          let found = target.and_then(|(window, app_id)| {
              let config = self.niri.config.borrow();
              let swipes = config.gestures.swipes.as_ref()?;
-@@ -227,6 +229,11 @@ impl State {
+@@ -228,6 +230,11 @@ impl State {
              SwipeAction::Keys(_) | SwipeAction::Nothing => (),
          }
  
@@ -112,7 +112,7 @@ index 7e71115..f47ce57 100644
          let distance = entry.distance.map_or(DISTANCE, |d| d.0);
          let steps = Steps::new(distance, entry.repeat_distance.map(|d| d.0));
          self.niri.split_swipe = Some(SplitSwipe::App(Box::new(AppSwipeState {
-@@ -238,6 +245,30 @@ impl State {
+@@ -239,6 +246,30 @@ impl State {
          self.app_swipe_update(x, time);
      }
  
@@ -143,7 +143,7 @@ index 7e71115..f47ce57 100644
      /// The focused window, if the keyboard is on it.
      fn app_swipe_target(&self) -> Option<(MappedId, Option<String>)> {
          let KeyboardFocus::Layout {
-@@ -261,12 +292,20 @@ impl State {
+@@ -262,12 +293,20 @@ impl State {
              return;
          };
          if locked || target != Some(state.window) {
@@ -164,9 +164,9 @@ index 7e71115..f47ce57 100644
          for side in passed {
              let action = match side {
                  SwipeSide::Left => left,
-@@ -386,7 +425,11 @@ impl State {
+@@ -392,7 +431,11 @@ impl State {
      /// Returns whether the event is used up; otherwise it goes the usual way.
-     pub fn split_swipe_end(&mut self, time: u32, cancelled: bool) -> bool {
+     pub fn split_swipe_end(&mut self, time: InputTime, cancelled: bool) -> bool {
          match self.niri.split_swipe.take() {
 -            Some(SplitSwipe::Undecided { .. } | SplitSwipe::App(_) | SplitSwipe::Inert) => true,
 +            Some(SplitSwipe::App(state)) => {
@@ -178,10 +178,10 @@ index 7e71115..f47ce57 100644
                  let pointer = self.niri.seat.get_pointer().unwrap();
                  if self.update_pointer_contents() {
 diff --git a/src/ipc/server.rs b/src/ipc/server.rs
-index 03d14ba..4c6710a 100644
+index 3b2b5e5d..f3647611 100644
 --- a/src/ipc/server.rs
 +++ b/src/ipc/server.rs
-@@ -17,8 +17,8 @@ use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, Fu
+@@ -16,8 +16,8 @@ use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, Fu
  use niri_config::OutputName;
  use niri_ipc::state::{EventStreamState, EventStreamStatePart as _};
  use niri_ipc::{
@@ -190,10 +190,10 @@ index 03d14ba..4c6710a 100644
 +    Action, Event, GestureEvent, KeyboardLayouts, OutputConfigChanged, Overview, Reply, Request,
 +    Response, Timestamp, WindowLayout, Workspace,
  };
+ use smithay::backend::input::InputTime;
  use smithay::desktop::layer_map_for_output;
- use smithay::input::pointer::{
 @@ -48,6 +48,7 @@ const FEATURES: &[&str] = &[
-     "screenshot-notification-option",
+     "screenshot-copy-option",
      "screenshot-result",
      "swipe-gestures",
 +    "swipe-progress",
@@ -266,7 +266,7 @@ index 03d14ba..4c6710a 100644
      fn send_event(&self, event: Event) {
          let mut streams = self.event_streams.borrow_mut();
          let mut to_remove = Vec::new();
-@@ -181,6 +205,7 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
+@@ -183,6 +207,7 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
          ipc_outputs: state.backend.ipc_outputs(),
          event_streams: ipc_server.event_streams.clone(),
          event_stream_state: ipc_server.event_stream_state.clone(),
@@ -274,7 +274,7 @@ index 03d14ba..4c6710a 100644
      };
  
      let future = async move {
-@@ -216,6 +241,7 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+@@ -218,6 +243,7 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
              .map_err(|err| err.to_string());
          let requested_error = matches!(request, Ok(Request::ReturnError));
          let requested_event_stream = matches!(request, Ok(Request::EventStream));
@@ -282,7 +282,7 @@ index 03d14ba..4c6710a 100644
  
          let reply = match request {
              Ok(request) => process(&ctx, request).await,
-@@ -233,6 +259,30 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+@@ -235,6 +261,30 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
          buf.push(b'\n');
          write.write_all(&buf).await.context("error writing reply")?;
  
@@ -313,7 +313,7 @@ index 03d14ba..4c6710a 100644
          if requested_event_stream {
              let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
              let (disconnect_tx, disconnect_rx) = async_channel::bounded(1);
-@@ -277,6 +327,19 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+@@ -279,6 +329,19 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
      }
  }
  
@@ -333,7 +333,7 @@ index 03d14ba..4c6710a 100644
  async fn process(ctx: &ClientCtx, request: Request) -> Reply {
      let response = match request {
          Request::ReturnError => return Err(String::from("example compositor error")),
-@@ -471,7 +534,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+@@ -475,7 +538,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
              let output = result.map_err(|_| String::from("error getting active output info"))?;
              Response::FocusedOutput(output)
          }
@@ -342,7 +342,7 @@ index 03d14ba..4c6710a 100644
          Request::OverviewState => {
              let state = ctx.event_stream_state.borrow();
              let is_open = state.overview.is_open;
-@@ -524,7 +587,9 @@ fn validate_action(action: &Action) -> Result<(), String> {
+@@ -528,7 +591,9 @@ fn validate_action(action: &Action) -> Result<(), String> {
      Ok(())
  }
  
@@ -353,7 +353,7 @@ index 03d14ba..4c6710a 100644
      let EventStreamClient {
          events,
          disconnect,
-@@ -987,6 +1052,21 @@ impl State {
+@@ -1074,6 +1139,21 @@ impl State {
  mod tests {
      use super::*;
  
@@ -376,7 +376,7 @@ index 03d14ba..4c6710a 100644
      fn features_on_the_wire() {
          let request: Request = serde_json::from_str("\"Features\"").unwrap();
 diff --git a/src/tests/swipes.rs b/src/tests/swipes.rs
-index a7d95b0..7f6c2de 100644
+index a9376488..06349839 100644
 --- a/src/tests/swipes.rs
 +++ b/src/tests/swipes.rs
 @@ -10,6 +10,7 @@ use wayland_client::protocol::wl_surface::WlSurface;
