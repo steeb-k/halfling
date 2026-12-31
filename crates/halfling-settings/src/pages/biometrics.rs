@@ -351,7 +351,6 @@ impl Biometrics {
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_visible(false);
         picture.update_property(&[gtk::accessible::Property::Label("Camera preview")]);
-        body.append(&picture);
         let hint = gtk::Label::new(None);
         hint.set_wrap(true);
         hint.set_max_width_chars(32);
@@ -362,6 +361,8 @@ impl Biometrics {
         steps.set_show_text(true);
         steps.update_property(&[gtk::accessible::Property::Label("Enrollment progress")]);
         body.append(&steps);
+        // Below the words, which have to be seen in a low window too.
+        body.append(&picture);
         let button = gtk::Button::with_label("Cancel");
         button.set_halign(gtk::Align::Center);
         button.set_height_request(44);
@@ -378,6 +379,10 @@ impl Biometrics {
         let dialog = adw::Dialog::new();
         dialog.set_title(what);
         dialog.set_content_width(360);
+        if face {
+            // Room for the picture, which comes later.
+            dialog.set_content_height(360);
+        }
         dialog.set_child(Some(&view));
 
         let running: Rc<RefCell<Option<Enrollment>>> = Rc::default();

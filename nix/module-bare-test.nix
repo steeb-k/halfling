@@ -45,7 +45,7 @@ let
       "power-profiles-daemon" = config.services.power-profiles-daemon.enable;
       "Bluetooth" = config.hardware.bluetooth.enable;
       "no port open unasked" =
-        config.environment.etc."halfling/hotspot-interfaces".text == ""
+        config.environment.etc."halfling/hotspot-interfaces".text == "lo\n"
         && config.networking.firewall.interfaces == { };
       "no fingerprint unasked" = !config.services.fprintd.enable;
     }

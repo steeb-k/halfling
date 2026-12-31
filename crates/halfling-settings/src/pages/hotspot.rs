@@ -236,10 +236,14 @@ fn code(text: &Secret) -> Option<gtk::DrawingArea> {
     area.set_halign(gtk::Align::Center);
     area.update_property(&[gtk::accessible::Property::Label("QR code for joining")]);
     area.set_accessible_role(gtk::AccessibleRole::Img);
-    area.set_draw_func(move |_, cairo, size, _| {
+    area.set_draw_func(move |_, cairo, size, high| {
         // Four modules of white all round, as readers want.
         let module = f64::from(size / (width as i32 + 8)).max(1.0);
         let side = module * (width + 8) as f64;
+        cairo.translate(
+            ((f64::from(size) - side) / 2.0).floor(),
+            ((f64::from(high) - side) / 2.0).floor(),
+        );
         cairo.set_source_rgb(1.0, 1.0, 1.0);
         cairo.rectangle(0.0, 0.0, side, side);
         let _ = cairo.fill();

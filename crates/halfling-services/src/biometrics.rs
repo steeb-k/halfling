@@ -128,7 +128,6 @@ fn framing_hint(status: &str) -> Option<&'static str> {
         "not-centered" => "Center your face",
         "too-far" => "Come closer",
         "too-close" => "Move back",
-        "ready" | "usable" => "Hold still",
         _ => return None,
     })
 }
@@ -152,6 +151,8 @@ fn explain(daemon: &str, failure: &Failure) -> String {
 
 struct State {
     over: bool,
+    /// How Gaze last asked the face to be held.
+    pose: &'static str,
     swipe: bool,
     progress: Progress,
 }
@@ -181,6 +182,7 @@ impl Job {
             target,
             state: RefCell::new(State {
                 over: false,
+                pose: "Look at the camera",
                 swipe: false,
                 progress: Progress::default(),
             }),
@@ -359,13 +361,24 @@ impl Job {
                     state.progress.total = (steps > 0).then_some(steps);
                 }
                 if let Some(hint) = face_prompt(&prompt) {
+                    if prompt != "captured" {
+                        self.state.borrow_mut().pose = hint;
+                    }
                     self.say(hint);
                 }
             }
             (Target::Face { .. }, "FaceStatus") => {
-                if let Some(hint) = arguments
-                    .get::<(String,)>()
-                    .and_then(|(status,)| framing_hint(&status))
+                // One comes with every picture. A good one says nothing of
+                // the pose, which is then still to be taken.
+                let hint =
+                    arguments
+                        .get::<(String,)>()
+                        .and_then(|(status,)| match status.as_str() {
+                            "ready" | "usable" => Some(self.state.borrow().pose),
+                            status => framing_hint(status),
+                        });
+                if let Some(hint) = hint
+                    && self.state.borrow().progress.hint != hint
                 {
                     self.say(hint);
                 }
@@ -988,6 +1001,9 @@ mod tests {
         assert!(s.progress().hint.contains("up"));
         s.job.signal("FaceStatus", &("too-dark",).to_variant());
         assert_eq!(s.progress().hint, "More light is needed");
+        // Good again: the pose is still wanted.
+        s.job.signal("FaceStatus", &("usable",).to_variant());
+        assert!(s.progress().hint.contains("up"));
         s.job
             .signal("PreviewFrame", &(vec![0xff_u8, 0xd8],).to_variant());
         assert!(matches!(s.events.borrow().last(), Some(Event::Frame(_))));
