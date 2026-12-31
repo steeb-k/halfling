@@ -22,6 +22,10 @@ impl Confirmation {
         buttons.set_homogeneous(true);
         let cancel = gtk::Button::with_label("Cancel");
         let confirm = gtk::Button::new();
+        // Tall enough for a finger.
+        for button in [&cancel, &confirm] {
+            button.set_height_request(44);
+        }
         confirm.add_css_class("destructive-action");
         buttons.append(&cancel);
         buttons.append(&confirm);
