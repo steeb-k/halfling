@@ -104,8 +104,19 @@ fn number(text: &str, line: usize, most: u32) -> Result<u32, String> {
         .ok_or_else(|| format!("Line {line}: not a number up to {most}"))
 }
 
+/// A firewall mark, which `wg` also takes in hexadecimal.
+fn mark(text: &str, line: usize) -> Result<u32, String> {
+    let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+    match digits.map(|hex| u32::from_str_radix(hex, 16)) {
+        Some(Ok(mark)) => Ok(mark),
+        _ => number(text, line, u32::MAX),
+    }
+}
+
 /// Reads the file `text`, to be called `name`.
 pub fn parse(name: &str, text: &str) -> Result<Import, String> {
+    // Some editors begin a file with a byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.len() > LARGEST {
         return Err("The file is too large to be a WireGuard configuration".into());
     }
@@ -164,7 +175,7 @@ pub fn parse(name: &str, text: &str) -> Result<Import, String> {
                     "listenport" => interface.listen_port = Some(number(value, at, 65535)?),
                     "mtu" => interface.mtu = Some(number(value, at, 65535)?),
                     "fwmark" if value == "off" => {}
-                    "fwmark" => interface.fwmark = Some(number(value, at, u32::MAX)?),
+                    "fwmark" => interface.fwmark = Some(mark(value, at)?),
                     // Scripts are not run, and tables are NetworkManager's.
                     "preup" | "postup" | "predown" | "postdown" | "table" | "saveconfig" => {
                         ignored.push(format!("line {at}: {key}"));
@@ -325,6 +336,21 @@ mod tests {
         assert_eq!(profile.get("ipv4", "dns-priority"), Some(-50i32));
         assert_eq!(import.ignored, ["line 6: postup"]);
         assert!(!format!("{import:?}").contains(PRIVATE));
+    }
+
+    #[test]
+    fn a_mark_may_be_hexadecimal_and_the_file_begin_with_a_byte_order_mark() {
+        let marked = |mark: &str| {
+            let text = file().replace("[Interface]", &format!("[Interface]\nFwMark = {mark}"));
+            let import = parse("x", &format!("\u{feff}{text}"))?;
+            Ok::<_, String>(import.profile.get::<u32>(WIREGUARD, "fwmark"))
+        };
+        assert_eq!(marked("0xca6c"), Ok(Some(51820)));
+        assert_eq!(marked("51820"), Ok(Some(51820)));
+        assert_eq!(marked("off"), Ok(None));
+        for bad in ["0x", "0x1ffffffff", "ca6c", "-1"] {
+            assert!(marked(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
