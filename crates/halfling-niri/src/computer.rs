@@ -57,12 +57,9 @@ fn merged(theirs: &str, ours: &str) -> String {
     // Caps Lock does one thing only, and which of two settings would win is
     // not decided by their order here. Ours must.
     let caps = ours.iter().any(|option| option.starts_with("caps:"));
-    let theirs = split_options(theirs).into_iter().filter(|option| {
-        !(caps
-            && (option.starts_with("caps:")
-                || option == "ctrl:nocaps"
-                || option == "ctrl:swapcaps"))
-    });
+    let theirs = split_options(theirs)
+        .into_iter()
+        .filter(|option| !(caps && gives_caps_lock_away(option)));
     let mut all: Vec<String> = Vec::new();
     for option in theirs.chain(ours.iter().cloned()) {
         if !all.contains(&option) {
@@ -70,6 +67,28 @@ fn merged(theirs: &str, ours: &str) -> String {
         }
     }
     all.join(",")
+}
+
+/// Whether an option makes Caps Lock something else, from any of its groups.
+/// Those that need another key held with it (`grp:shift_caps_toggle`) leave
+/// the key itself alone.
+fn gives_caps_lock_away(option: &str) -> bool {
+    const WHOLE: [&str; 7] = [
+        "ctrl:nocaps",
+        "ctrl:swapcaps",
+        "ctrl:hyper_capscontrol",
+        "ctrl:grouptoggle_capscontrol",
+        "grp:caps_toggle",
+        "grp:caps_switch",
+        "grp:caps_select",
+    ];
+    const STARTS: [&str; 4] = [
+        "caps:",
+        "compose:caps",
+        "lv3:caps_switch",
+        "lv5:caps_switch",
+    ];
+    WHOLE.contains(&option) || STARTS.iter().any(|start| option.starts_with(start))
 }
 
 /// Asks the system bus. `None` if it does not answer in time.
@@ -227,6 +246,12 @@ mod tests {
         assert_eq!(
             merged(computer, "lv3:ralt_switch"),
             format!("{computer},lv3:ralt_switch")
+        );
+        let others =
+            "grp:caps_toggle,compose:caps-altgr,lv3:caps_switch_latch,grp:shift_caps_toggle";
+        assert_eq!(
+            merged(others, "caps:menu"),
+            "grp:shift_caps_toggle,caps:menu"
         );
     }
 
