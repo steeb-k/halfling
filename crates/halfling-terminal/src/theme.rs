@@ -15,22 +15,25 @@ pub struct Palette {
     pub colors: [&'static str; 16],
 }
 
+/// Green, yellow, cyan and white are lighter than GNOME's, so that text in
+/// them reads at the default opacity over a white window.
 pub const DARK: Palette = Palette {
     foreground: "#f6f5f4",
     background: "#1d1d20",
     colors: [
-        "#3d3846", "#e0434b", "#2ec27e", "#f5c211", "#3584e4", "#a368c0", "#0ab9dc", "#c0bfbc",
-        "#77767b", "#f66151", "#57e389", "#f8e45c", "#62a0ea", "#c061cb", "#4fd2fd", "#ffffff",
+        "#3d3846", "#e0434b", "#75deae", "#f5c51b", "#3584e4", "#a368c0", "#4fdbf7", "#cbcac8",
+        "#77767b", "#f66151", "#88ebab", "#f8e45c", "#62a0ea", "#c061cb", "#90e3fe", "#ffffff",
     ],
 };
 
-/// Darker inks, so that yellow and the bright colors stay readable on white.
+/// Darker inks, so that the colors stay readable on white, and over a black
+/// window at the default opacity.
 pub const LIGHT: Palette = Palette {
     foreground: "#1e1e1e",
     background: "#ffffff",
     colors: [
-        "#1e1e1e", "#c01c28", "#1b7f50", "#8f6200", "#1a5fb4", "#813d9c", "#007184", "#77767b",
-        "#5e5c64", "#e01b24", "#218a58", "#9c6e03", "#2a74d0", "#9141ac", "#00839a", "#3d3846",
+        "#1e1e1e", "#8c141d", "#115032", "#5f4100", "#134685", "#642f79", "#004e5b", "#474649",
+        "#4f4d54", "#9d1319", "#155939", "#684902", "#1c4e8c", "#723388", "#005665", "#3d3846",
     ],
 };
 
@@ -80,6 +83,46 @@ mod tests {
         let css = css(&Terminal::default(), Accent::default(), true, 80);
         assert!(css.contains("background: alpha(#1d1d20, 0.8)"), "{css}");
         assert!(css.contains("backdrop-filter: blur(10px)"), "{css}");
+    }
+
+    /// WCAG's contrast of `color` on `palette`'s background at the default
+    /// opacity, over a window of one gray.
+    fn contrast(palette: &Palette, color: &str, behind: f32) -> f32 {
+        let alpha = Terminal::default().opacity as f32 / 100.0;
+        let luminance = |channels: [f32; 3]| {
+            let [r, g, b] = channels.map(|value| {
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let of = |text: &str| {
+            let color = rgba(text);
+            [color.red(), color.green(), color.blue()]
+        };
+        let under = of(palette.background).map(|c| c * alpha + behind * (1.0 - alpha));
+        let (one, two) = (luminance(of(color)), luminance(under));
+        (one.max(two) + 0.05) / (one.min(two) + 0.05)
+    }
+
+    #[test]
+    fn colors_read_over_the_worst_window_behind() {
+        let read = |palette: &Palette, color: &str, behind| {
+            let found = contrast(palette, color, behind);
+            assert!(found >= 4.5, "{color}: {found}");
+        };
+        read(&DARK, DARK.foreground, 1.0);
+        // Not black and the grays and inks meant to be dim, nor red, blue and
+        // magenta, which would have to turn pastel.
+        for at in [2, 3, 6, 7, 10, 11, 14, 15] {
+            read(&DARK, DARK.colors[at], 1.0);
+        }
+        for color in LIGHT.colors.iter().chain([&LIGHT.foreground]) {
+            read(&LIGHT, color, 0.0);
+        }
     }
 
     #[test]
