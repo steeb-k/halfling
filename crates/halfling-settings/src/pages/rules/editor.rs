@@ -659,8 +659,8 @@ impl Editor {
                 Ok(matched) => {
                     let count = matched.windows.len();
                     let title = match count {
-                        1 => "Matches 1 Open Window".to_owned(),
-                        n => format!("Matches {n} Open windows"),
+                        1 => "Matches 1 open window".to_owned(),
+                        n => format!("Matches {n} open windows"),
                     };
                     let text = |t: &Option<String>| shorten(t.as_deref().unwrap_or("(none)"), 40);
                     let mut lines: Vec<String> = matched

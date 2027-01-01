@@ -297,7 +297,7 @@ impl Swatches {
 /// GTK's own color chooser, without alpha. Canceling it changes nothing.
 fn choose_own(from: &gtk::Button, current: Accent, chosen: Rc<impl Fn(&str) + 'static>) {
     let dialog = gtk::ColorDialog::builder()
-        .title("Custom Accent Color")
+        .title("Custom accent color")
         .modal(true)
         .with_alpha(false)
         .build();

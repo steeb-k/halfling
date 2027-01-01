@@ -267,7 +267,7 @@ pub fn settings() -> impl Iterator<Item = &'static Setting> {
 fn try_it(group: &adw::PreferencesGroup) {
     let row = adw::ActionRow::new();
     row.set_title("Try the animation");
-    let button = gtk::Button::with_label("Try It");
+    let button = gtk::Button::with_label("Try it");
     button.set_valign(gtk::Align::Center);
     crate::bind::named(&button, "Try the animation");
     row.add_suffix(&button);
