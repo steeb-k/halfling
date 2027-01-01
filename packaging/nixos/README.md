@@ -138,6 +138,44 @@ The way back is to remove the line, rebuild and restart.
 3. Pair a Bluetooth device, and see that it connects.
 4. The battery reading, the brightness and volume keys, the touchpad.
 
+## Prebuilt binaries
+
+Without this, the computer compiles halfling and niri itself at every update. With
+a Nix binary cache that holds halfling's builds, it downloads them instead. You
+need the cache's address and its public key from whoever runs it. Put both into
+`configuration.nix`:
+
+```nix
+nix.settings = {
+  substituters = [ "CACHE-ADDRESS" ];
+  trusted-public-keys = [ "CACHE-PUBLIC-KEY" ];
+  # Away from the cache: give up on it after 3 seconds and build here.
+  connect-timeout = 3;
+  fallback = true;
+};
+```
+
+NixOS keeps its own cache in the list; these lines add to it.
+
+The setting only counts once it is part of the running system, so the rebuild that
+adds it would still compile everything. Give that one rebuild the cache by hand:
+
+```sh
+sudo nixos-rebuild boot --flake /etc/nixos#laptop \
+  --option extra-substituters "CACHE-ADDRESS" \
+  --option extra-trusted-public-keys "CACHE-PUBLIC-KEY"
+```
+
+After that, the commands under "Update" are enough.
+
+The cache has what `stable` points at, so keep the `halfling.url` line on
+`/stable`. Do not add `halfling.inputs.nixpkgs.follows` to the flake: halfling
+would then be built with another nixpkgs than the cache's copy was, and be
+compiled here after all.
+
+To see that it worked, watch the rebuild: it should say "copying path" for
+halfling and niri, and not "building".
+
 ## Update
 
 The starter flake follows `stable`, the newest commit that has been built and
