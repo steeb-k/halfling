@@ -93,6 +93,11 @@ mod imp {
     }
 
     impl WidgetImpl for Stage {
+        fn map(&self) {
+            self.obj().show_scrollbar();
+            self.parent_map();
+        }
+
         fn request_mode(&self) -> gtk::SizeRequestMode {
             gtk::SizeRequestMode::HeightForWidth
         }
@@ -193,6 +198,22 @@ impl Stage {
         self.queue_allocate();
     }
 
+    /// On a low screen the whole scrolls, but the clock alone has no need to.
+    fn show_scrollbar(&self) {
+        let Some(page) = self
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+        else {
+            return;
+        };
+        if self.is_open() {
+            page.set_vscrollbar_policy(gtk::PolicyType::Automatic);
+        } else {
+            page.set_vscrollbar_policy(gtk::PolicyType::External);
+            page.vadjustment().set_value(0.0);
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.imp().open.get()
     }
@@ -207,13 +228,7 @@ impl Stage {
         if let Some(below) = imp.below.get() {
             below.set_can_target(open);
         }
-        if !open
-            && let Some(page) = self
-                .ancestor(gtk::ScrolledWindow::static_type())
-                .and_downcast::<gtk::ScrolledWindow>()
-        {
-            page.vadjustment().set_value(0.0);
-        }
+        self.show_scrollbar();
         if let Some(motion) = imp.motion.get() {
             motion.pause();
             motion.set_value_from(imp.progress.get());
