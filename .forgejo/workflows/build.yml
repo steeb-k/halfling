@@ -1,10 +1,9 @@
-# Checks and builds every commit on main, on a NixOS runner that serves its Nix
-# store as a binary cache. A commit that passes becomes the branch `stable`.
+# Checks and builds main when asked to ("Run workflow" on the Actions page), on
+# a NixOS runner that serves its Nix store as a binary cache. A commit that
+# passes becomes the branch `stable`.
 name: build
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 # One at a time, so that `stable` moves in the order of the commits.
