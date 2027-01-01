@@ -1,12 +1,27 @@
 //! Controls a running halfling, and inspects its config or writes niri's
 //! without one.
 
+/// As the standard one, but a reader that has gone (`halflingctl … | head`)
+/// ends the program quietly.
+macro_rules! println {
+    ($($argument:tt)*) => {
+        $crate::say(format_args!("{}\n", format_args!($($argument)*)))
+    };
+}
+
+/// As [`println`], without the new line.
+macro_rules! print {
+    ($($argument:tt)*) => {
+        $crate::say(format_args!($($argument)*))
+    };
+}
+
 mod displays;
 mod gestures;
 mod niri;
 mod rules;
 
-use std::io::IsTerminal as _;
+use std::io::{self, IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 
@@ -630,6 +645,22 @@ fn without_open(mut arguments: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsStrin
         arguments.remove(at + 1);
     }
     arguments
+}
+
+/// What a shell reports for a program ended by a closed pipe.
+const CLOSED_PIPE: i32 = 141;
+
+fn say(text: std::fmt::Arguments<'_>) {
+    match io::stdout().write_fmt(text) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+            std::process::exit(CLOSED_PIPE);
+        }
+        Err(error) => {
+            eprintln!("halflingctl: cannot write: {error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn main() -> ExitCode {
