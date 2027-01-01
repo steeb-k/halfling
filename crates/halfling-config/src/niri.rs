@@ -173,7 +173,8 @@ impl Default for Touchpad {
         Self {
             tap: Toggle::On,
             natural_scroll: Toggle::On,
-            click_method: ClickMethod::Default,
+            // A press with two fingers is a right click, without tapping.
+            click_method: ClickMethod::Clickfinger,
             dwt: Toggle::On,
             dwtp: Toggle::Default,
             drag: Toggle::Default,

@@ -16,7 +16,7 @@ depends=(
   cairo gdk-pixbuf2 glib2 glibc graphene gtk4 gtk4-layer-shell libadwaita
   libgcc pam pango vte4
   # Loaded or read at run time
-  adwaita-icon-theme dconf gsettings-desktop-schemas librsvg ttf-ibm-plex
+  adw-gtk-theme adwaita-icon-theme dconf gsettings-desktop-schemas librsvg ttf-ibm-plex
   webp-pixbuf-loader xkeyboard-config
   # Programs and services that features of halfling use
   bash coreutils curl dnsmasq ffmpeg greetd greetd-agreety kitty nautilus networkmanager
@@ -26,9 +26,9 @@ depends=(
 makedepends=(git pkgconf rust)
 optdepends=(
   'bluez: Bluetooth status, settings and pairing'
-  'fprintd: fingerprint unlock and login'
+  'fprintd: fingerprint unlock'
   'plymouth: the halfling boot splash (see packaging/README.md to turn it on)'
-  'gaze-bin: face unlock and login (AUR)'
+  'gaze-bin: face unlock (AUR)'
   'intel-media-driver: hardware video encoding on Intel graphics'
   'mesa: hardware video encoding on AMD graphics'
   'xwayland-satellite: X11 programs under niri'

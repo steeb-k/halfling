@@ -34,12 +34,12 @@ const CHOICES: &[(&str, &str, &str, Choices)] = &[
     ),
     (
         "click_method",
-        "Click method",
-        "",
+        "Right click when pressed",
+        "With two fingers anywhere, or in the bottom right corner",
         &[
             ("default", "niri's default"),
-            ("button-areas", "Bottom corners"),
-            ("clickfinger", "Number of fingers"),
+            ("button-areas", "Bottom corner"),
+            ("clickfinger", "Two fingers"),
         ],
     ),
     ("dwt", "Off while typing", "", SWITCH),

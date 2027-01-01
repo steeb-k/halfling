@@ -144,7 +144,7 @@ sudo passwd halftry
 
 In your own account instead: `halflingctl niri adopt` moves your `config.kdl`
 aside to `config.kdl.pre-halfling`, **for every niri session**, until you move it
-back. halfling also writes the desktop's color scheme and accent color
+back. halfling also writes the desktop's color scheme, accent color and GTK 3 theme
 (`org.gnome.desktop.interface`), which your other sessions read.
 
 ## The login screen
@@ -162,8 +162,8 @@ sudo systemd-tmpfiles --create /etc/tmpfiles.d/halfling-greeter.conf
 sudo systemctl enable --now halfling-greeter-recover.path
 ```
 
-In the example, remove the `pam_exec` line of a fingerprint or face you do not
-use. Then, in `/etc/greetd/config.toml`, set `command =
+Logging in takes the password; a fingerprint or face only unlocks the lock screen.
+In `/etc/greetd/config.toml`, set `command =
 "halfling-greeter-session"` under `[default_session]`, and restart greetd from
 the console (this ends the graphical session).
 
@@ -220,6 +220,7 @@ says halfling wrote it), `~/.config/niri/halfling/` and
 ```sh
 gsettings reset org.gnome.desktop.interface color-scheme
 gsettings reset org.gnome.desktop.interface accent-color
+gsettings reset org.gnome.desktop.interface gtk-theme
 ```
 
 A trial account goes with `sudo userdel -r halftry`.

@@ -303,13 +303,14 @@ in
 
       biometrics = lib.mkOption {
         type = lib.types.bool;
-        default = true;
+        default = false;
         description = ''
           Whether the login screen tries a fingerprint, where
           {option}`services.fprintd.enable` is set, and a face, where Gaze is
-          enabled for `halfling-greeter-face`. A login without the password
-          leaves the keyring locked, and skips everything else that `login`
-          asks for: turn this off where a second factor is required.
+          enabled for `halfling-greeter-face`. Off by default, so that logging in
+          always takes the password; the lock screen takes a finger or a face
+          regardless of this. A login without the password leaves the keyring
+          locked, and skips everything else that `login` asks for.
         '';
       };
     };
@@ -626,6 +627,9 @@ in
           '';
 
       environment.systemPackages = [
+        # GTK 3 programs, the password dialog among them, follow a theme's name
+        # and not the color scheme. GTK 3 has no dark theme of its own.
+        pkgs.adw-gtk3
         cfg.package
         # The status icons are looked up in the icon theme.
         pkgs.adwaita-icon-theme
@@ -764,7 +768,12 @@ in
         # Other desktops bring their own.
         unitConfig.ConditionEnvironment = "NIRI_SOCKET";
         serviceConfig = {
-          ExecStart = "${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1";
+          # Without the schemas it cannot read the desktop's settings, the theme
+          # among them, and would always be light.
+          ExecStart = pkgs.writeShellScript "halfling-polkit-agent" ''
+            export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.adw-gtk3}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+            exec ${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1
+          '';
           Restart = "on-failure";
           RestartSec = 2;
         };

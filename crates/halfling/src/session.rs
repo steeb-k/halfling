@@ -19,6 +19,11 @@ use halfling_niri::Niri;
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const COLOR_SCHEME: &str = "color-scheme";
 const ACCENT: &str = "accent-color";
+/// What GTK 3 goes by, as the password dialog's. It knows no color scheme.
+const GTK_THEME: &str = "gtk-theme";
+/// Themes that come in both, light and dark, the better one first. GTK has only
+/// the light Adwaita built in, the others are files.
+const THEMES: [[&str; 2]; 2] = [["adw-gtk3", "adw-gtk3-dark"], ["Adwaita", "Adwaita-dark"]];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionAction {
@@ -52,6 +57,11 @@ pub trait System {
     fn color_scheme(&self) -> Option<String>;
     /// Back to the desktop's own default.
     fn reset_color_scheme(&self);
+    /// The theme of GTK 3 programs, by its name.
+    fn gtk_theme(&self) -> Option<String>;
+    fn set_gtk_theme(&self, name: &'static str);
+    /// Whether the files of a theme for GTK 3 are there.
+    fn has_gtk_theme(&self, name: &str) -> bool;
     /// What halfling last wrote there, kept over restarts.
     fn written_scheme(&self) -> Option<String>;
     fn remember_scheme(&self, value: Option<&str>);
@@ -139,6 +149,24 @@ pub fn follow_accent_in_icons(accent: Accent) {
     }
 }
 
+/// Gives GTK 3 programs the light or dark one of [`THEMES`]. Any other theme is
+/// somebody's choice and stays.
+fn follow_in_gtk_theme(system: &dyn System, dark: bool) {
+    let Some(current) = system.gtk_theme() else {
+        return;
+    };
+    if !THEMES.iter().flatten().any(|name| *name == current) {
+        return;
+    }
+    let wanted = THEMES
+        .iter()
+        .map(|pair| pair[usize::from(dark)])
+        .find(|name| *name == "Adwaita" || system.has_gtk_theme(name));
+    if let Some(wanted) = wanted.filter(|name| *name != current) {
+        system.set_gtk_theme(wanted);
+    }
+}
+
 /// With `dark` or `light`, halfling says what the desktop prefers. With
 /// `system` it only listens, after taking back what it wrote itself, unless
 /// something else has written there since.
@@ -150,12 +178,15 @@ pub fn follow_color_scheme(system: &dyn System, scheme: ColorScheme) {
             if let Some(written) = system.written_scheme() {
                 if system.color_scheme().as_deref() == Some(written.as_str()) {
                     system.reset_color_scheme();
+                    // As the default scheme is.
+                    follow_in_gtk_theme(system, false);
                 }
                 system.remember_scheme(None);
             }
             return;
         }
     };
+    follow_in_gtk_theme(system, scheme == ColorScheme::Dark);
     if system.set_color_scheme(value) {
         system.remember_scheme(Some(value));
     }
@@ -287,6 +318,31 @@ impl System for RealSystem {
         }
     }
 
+    fn gtk_theme(&self) -> Option<String> {
+        let settings = Self::interface()?;
+        let has = settings.settings_schema()?.has_key(GTK_THEME);
+        has.then(|| settings.string(GTK_THEME).into())
+    }
+
+    fn set_gtk_theme(&self, name: &'static str) {
+        if let Some(settings) = Self::interface()
+            && let Err(error) = settings.set_string(GTK_THEME, name)
+        {
+            log::warn!("cannot set the theme of GTK 3 programs: {error}");
+        }
+    }
+
+    fn has_gtk_theme(&self, name: &str) -> bool {
+        // As GTK 3 looks for them.
+        let home = gtk::glib::home_dir().join(".themes");
+        let data = gtk::glib::system_data_dirs();
+        std::iter::once(gtk::glib::user_data_dir())
+            .chain(data)
+            .map(|dir| dir.join("themes"))
+            .chain(std::iter::once(home))
+            .any(|dir| dir.join(name).join("gtk-3.0/gtk.css").is_file())
+    }
+
     fn written_scheme(&self) -> Option<String> {
         let file = self.state.as_ref()?.join(WRITTEN_SCHEME);
         fs::read_to_string(file).ok()
@@ -311,13 +367,15 @@ mod tests {
 
     use super::*;
 
-    /// Notes what is done; the desktop's setting and the memory of it are
-    /// plain values.
+    /// Notes what is done; the desktop's setting, the memory of it, the theme and
+    /// the themes there are are plain values.
     #[derive(Default)]
     struct Fake(
         RefCell<Vec<String>>,
         RefCell<Option<String>>,
         RefCell<Option<String>>,
+        RefCell<Option<String>>,
+        Vec<&'static str>,
     );
 
     impl Fake {
@@ -353,6 +411,15 @@ mod tests {
         fn reset_color_scheme(&self) {
             self.note("reset".into());
             self.1.replace(None);
+        }
+        fn gtk_theme(&self) -> Option<String> {
+            self.3.borrow().clone()
+        }
+        fn set_gtk_theme(&self, name: &'static str) {
+            self.3.replace(Some(name.into()));
+        }
+        fn has_gtk_theme(&self, name: &str) -> bool {
+            self.4.contains(&name)
         }
         fn written_scheme(&self) -> Option<String> {
             self.2.borrow().clone()
@@ -431,6 +498,38 @@ mod tests {
             *fake.0.borrow(),
             ["scheme prefer-dark", "scheme prefer-light", "reset"]
         );
+    }
+
+    #[test]
+    fn programs_with_themes_follow_too() {
+        use ColorScheme::{Dark, Light, System};
+        let fake = |themes: &[&'static str], theme: &str| {
+            let mut fake = Fake::default();
+            fake.3.replace(Some(theme.into()));
+            fake.4 = themes.to_vec();
+            fake
+        };
+        let after = |fake: &Fake, scheme| {
+            follow_color_scheme(fake, scheme);
+            fake.gtk_theme().unwrap()
+        };
+        let desktop = fake(&["adw-gtk3", "adw-gtk3-dark"], "Adwaita");
+        assert_eq!(after(&desktop, Dark), "adw-gtk3-dark");
+        assert_eq!(after(&desktop, Light), "adw-gtk3");
+        assert_eq!(after(&desktop, Dark), "adw-gtk3-dark");
+        assert_eq!(after(&desktop, System), "adw-gtk3");
+        // Only halfling's own change is taken back.
+        desktop.3.replace(Some("adw-gtk3-dark".into()));
+        assert_eq!(after(&desktop, System), "adw-gtk3-dark");
+        // Somebody's own theme is theirs.
+        desktop.3.replace(Some("Nordic".into()));
+        assert_eq!(after(&desktop, Dark), "Nordic");
+
+        // A theme that is not there would be the light one.
+        assert_eq!(after(&fake(&[], "Adwaita"), Dark), "Adwaita");
+        let other = fake(&["Adwaita-dark"], "Adwaita");
+        assert_eq!(after(&other, Dark), "Adwaita-dark");
+        assert_eq!(after(&other, Light), "Adwaita");
     }
 
     #[test]
