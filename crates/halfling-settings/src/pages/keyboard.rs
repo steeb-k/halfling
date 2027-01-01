@@ -148,6 +148,10 @@ pub fn settings() -> impl Iterator<Item = &'static Setting> {
     [TYPING, ADVANCED].into_iter().flatten()
 }
 
+/// The layout, variant and options on the page, whether `user.kdl` has its own,
+/// and whether Caps Lock is the terminal's.
+type Shown = (String, String, String, bool, bool);
+
 struct Page {
     store: Rc<Store>,
     written: Rc<dyn Fn()>,
@@ -157,7 +161,7 @@ struct Page {
     system: adw::SwitchRow,
     rows: RefCell<Vec<gtk::Widget>>,
     choices: Vec<adw::ComboRow>,
-    shown: RefCell<Option<(String, String, String, bool)>>,
+    shown: RefCell<Option<Shown>>,
     syncing: Cell<bool>,
 }
 
@@ -220,11 +224,13 @@ impl Page {
     fn fill(self: &Rc<Self>) {
         let (layout, variant, options) = self.config();
         let theirs = overridden(&self.store.user_kdl(), LAYOUT);
+        let terminal = self.store.loaded().config.terminal.takes_caps_lock();
         let now = (
             layout.clone(),
             variant.clone(),
             options.clone(),
             theirs.is_some(),
+            terminal,
         );
         if self.shown.borrow().as_ref() == Some(&now) {
             return;
@@ -320,9 +326,13 @@ impl Page {
                 "Default"
             }];
             labels.extend(names.iter().map(|entry| entry.label.as_str()));
+            let taken = terminal && group == "caps";
+            if taken {
+                labels[0] = "Opens the dropdown terminal";
+            }
             row.set_model(Some(&gtk::StringList::new(&labels)));
-            row.set_selected(at.map_or(0, |at| at as u32 + 1));
-            row.set_sensitive(theirs.is_none());
+            row.set_selected(at.filter(|_| !taken).map_or(0, |at| at as u32 + 1));
+            row.set_sensitive(theirs.is_none() && !taken);
             row.set_visible(!names.is_empty());
             if group == "grp" {
                 let taken = chosen.iter().any(|o| *o == "grp:win_space_toggle");

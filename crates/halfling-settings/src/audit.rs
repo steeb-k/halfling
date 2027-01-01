@@ -138,6 +138,7 @@ fn sample() -> Config {
         },
         terminal: Terminal {
             enabled: true,
+            caps_lock: false,
             command: vec!["x".into()],
             height: 50,
             width: 100,

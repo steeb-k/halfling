@@ -67,6 +67,7 @@ impl Config {
         }
         self.power.apply(&mut niri);
         let terminal = &self.terminal;
+        terminal.apply(&mut niri);
         niri.overview_search = self.launcher.overview_search;
         niri.terminal_blur =
             (terminal.enabled && terminal.wants_blur(false)).then_some(terminal.blur_strength);

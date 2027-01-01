@@ -17,9 +17,17 @@ pub const GENERAL: &[Setting] = &[
     Setting {
         key: &["terminal", "enabled"],
         title: "Dropdown terminal",
-        subtitle: "Slides down with Mod+Grave",
+        subtitle: "Slides down with Mod+Ctrl+Grave",
         kind: Kind::Switch {
             get: |config| config.terminal.enabled,
+        },
+    },
+    Setting {
+        key: &["terminal", "caps_lock"],
+        title: "Open with Caps Lock",
+        subtitle: "Caps Lock then no longer locks capitals; a Menu key does the same",
+        kind: Kind::Switch {
+            get: |config| config.terminal.caps_lock,
         },
     },
     Setting {

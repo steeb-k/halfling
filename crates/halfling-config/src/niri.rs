@@ -1031,8 +1031,9 @@ fn default_binds() -> BTreeMap<String, Bind> {
     add("Mod+T", "spawn", &spawn("kitty"), |bind| {
         bind.title = Some("Open Terminal".into());
     });
+    // Without Ctrl, they are niri's own for the windows of one app.
     add(
-        "Mod+grave",
+        "Mod+Ctrl+grave",
         "spawn",
         &spawn("halflingctl terminal toggle"),
         |bind| {
@@ -1042,7 +1043,7 @@ fn default_binds() -> BTreeMap<String, Bind> {
         },
     );
     add(
-        "Mod+Shift+grave",
+        "Mod+Ctrl+Shift+grave",
         "spawn",
         &spawn("halflingctl terminal new-tab"),
         |bind| {

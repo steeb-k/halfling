@@ -3,6 +3,10 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::niri::{Arg, Bind, Niri};
+use crate::shortcuts::same_keys;
+use crate::xkb;
+
 /// The dropdown's layer surface, as niri's rules name it.
 pub const NAMESPACE: &str = "halfling-terminal";
 /// A very slight blur: two passes at offset 2.
@@ -14,6 +18,8 @@ pub const NIRI_BLUR_STRENGTH: u32 = 5;
 #[serde(default)]
 pub struct Terminal {
     pub enabled: bool,
+    /// Caps Lock opens and closes it, and no longer locks capitals.
+    pub caps_lock: bool,
     /// The program and its arguments, run as written, with no shell in
     /// between. Empty runs the user's login shell.
     #[serde(deserialize_with = "argument_list")]
@@ -71,6 +77,7 @@ impl Default for Terminal {
     fn default() -> Self {
         Self {
             enabled: true,
+            caps_lock: false,
             command: Vec::new(),
             height: 50,
             width: 100,
@@ -105,6 +112,37 @@ impl Terminal {
     /// Whether there is anything to blur behind, and it is asked for.
     pub fn wants_blur(&self, high_contrast: bool) -> bool {
         self.blur && self.effective_opacity(high_contrast) < 100
+    }
+
+    /// Whether Caps Lock is the terminal's key.
+    pub fn takes_caps_lock(&self) -> bool {
+        self.enabled && self.caps_lock
+    }
+
+    /// Gives the terminal Caps Lock. A bind of Caps Lock itself would lock
+    /// capitals too, so the key is made a Menu key, and that is bound.
+    pub(crate) fn apply(&self, niri: &mut Niri) {
+        const KEY: &str = "Menu";
+        if !self.takes_caps_lock() {
+            return;
+        }
+        let options = &mut niri.input.keyboard.options;
+        *options = xkb::with_choice(options, "caps", Some("caps:menu"));
+        // A bind of the owner's for the key stands.
+        if niri.binds.keys().any(|bound| same_keys(bound, KEY)) {
+            return;
+        }
+        let words = ["halflingctl", "terminal", "toggle"];
+        niri.binds.insert(
+            KEY.to_owned(),
+            Bind {
+                action: "spawn".into(),
+                args: words.iter().map(|w| Arg::Text((*w).into())).collect(),
+                // Held down, it would open and close by turns.
+                repeat: false,
+                ..Bind::default()
+            },
+        );
     }
 }
 
@@ -207,6 +245,31 @@ mod tests {
 
     fn layer(text: &str) -> crate::Loaded {
         load_layers([("t.toml".into(), Ok(text.to_owned()))])
+    }
+
+    #[test]
+    fn caps_lock_is_the_terminals_only_when_asked() {
+        let mut niri = Niri::default();
+        Terminal::default().apply(&mut niri);
+        let mut terminal = Terminal {
+            caps_lock: true,
+            enabled: false,
+            ..Terminal::default()
+        };
+        terminal.apply(&mut niri);
+        assert_eq!(niri, Niri::default());
+
+        terminal.enabled = true;
+        niri.input.keyboard.options = "caps:escape,compose:ralt".into();
+        terminal.apply(&mut niri);
+        assert_eq!(niri.input.keyboard.options, "compose:ralt,caps:menu");
+        assert!(!niri.binds["Menu"].repeat && !niri.binds["Menu"].allow_when_locked);
+
+        // The owner's own bind is kept.
+        let mut niri = Niri::default();
+        niri.binds.insert("menu".into(), Bind::default());
+        terminal.apply(&mut niri);
+        assert!(!niri.binds.contains_key("Menu"));
     }
 
     #[test]
