@@ -23,7 +23,12 @@ fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Error> {
         options.insert(name.into_string().map_err(|_| USAGE)?, value);
     }
     let path = |name: &str| options.get(name).map(PathBuf::from).ok_or(USAGE);
-    let text = |name: &str| options.get(name).and_then(|value| value.to_str()).ok_or(USAGE);
+    let text = |name: &str| {
+        options
+            .get(name)
+            .and_then(|value| value.to_str())
+            .ok_or(USAGE)
+    };
     let look = || -> Result<Look, Error> {
         let accent = Accent::parse(text("--accent")?)?;
         Look::new(Variant::parse(text("--variant")?)?, accent)

@@ -6,9 +6,9 @@ use std::path::Path;
 
 use cairo::{Context, ImageSurface};
 
+use crate::art;
 use crate::motion;
 use crate::theme::{Error, Look, mark_size, png, surface};
-use crate::art;
 
 fn crc(data: &[u8]) -> u32 {
     !data.iter().fold(!0_u32, |crc, &byte| {

@@ -222,7 +222,10 @@ impl Look {
             files.push((format!("entry-{scale}.png"), png(&self.entry(scale)?)?));
             files.push((format!("bullet-{scale}.png"), png(&self.bullet(scale)?)?));
         }
-        files.push((format!("{name}.script"), self.script(&(word_at + &word_width)).into()));
+        files.push((
+            format!("{name}.script"),
+            self.script(&(word_at + &word_width)).into(),
+        ));
         files.push((
             format!("{name}.plymouth"),
             self.descriptor(name, directory).into(),
@@ -257,11 +260,9 @@ impl Look {
             ("@LOOP_TICKS@", motion::LOOP_TICKS.to_string()),
             ("@TICKS_PER_SECOND@", motion::TICKS_PER_SECOND.to_string()),
         ];
-        values
-            .iter()
-            .fold(SCRIPT.to_owned(), |text, (key, value)| {
-                text.replace(key, value)
-            })
+        values.iter().fold(SCRIPT.to_owned(), |text, (key, value)| {
+            text.replace(key, value)
+        })
     }
 
     fn descriptor(&self, name: &str, directory: &str) -> String {
@@ -458,9 +459,7 @@ mod tests {
 
     #[test]
     fn the_script_has_every_number() {
-        let files = amber(Variant::Dark)
-            .files("halfling", "/there")
-            .unwrap();
+        let files = amber(Variant::Dark).files("halfling", "/there").unwrap();
         let text = |name: &str| {
             let (_, content) = files.iter().find(|(file, _)| file == name).unwrap();
             String::from_utf8(content.clone()).unwrap()

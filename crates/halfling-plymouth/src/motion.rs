@@ -149,7 +149,10 @@ mod tests {
                 .unwrap();
             for bar in &bars {
                 assert!(bar.width <= nearest.width + 1e-9, "longest at {offset}");
-                assert!(bar.accent <= nearest.accent + 1e-9, "most accent at {offset}");
+                assert!(
+                    bar.accent <= nearest.accent + 1e-9,
+                    "most accent at {offset}"
+                );
                 if (bar.at - CENTER).abs() > (nearest.at - CENTER).abs() + 1e-9 {
                     // More than a pixel of background at the smallest size.
                     assert!(bar.width < TALL - 3.0, "{} at {offset}", bar.width);
@@ -186,7 +189,10 @@ mod tests {
 
     #[test]
     fn the_strips_first_items_are_the_marks() {
-        assert_eq!([STRIP[0], STRIP[1], STRIP[3], STRIP[4]], [58.0, 42.0, 50.0, 34.0]);
+        assert_eq!(
+            [STRIP[0], STRIP[1], STRIP[3], STRIP[4]],
+            [58.0, 42.0, 50.0, 34.0]
+        );
         for (at, width) in STRIP.iter().enumerate() {
             assert!([34.0, 42.0, 50.0, 58.0].contains(width));
             assert_ne!(*width, STRIP[(at + 1) % STRIP.len()]);
