@@ -4,9 +4,9 @@
 if ! output=$(@bindir@/halflingctl niri generate 2>&1); then
     output="halflingctl niri generate reported a problem: $output"
 fi
-printf '%s\n' "$output" >&2
-# For `journalctl -t halfling-session`; the display manager may discard stderr.
-logger -t halfling-session -- "$output" 2>/dev/null || true
+# For `journalctl -t halfling-session`. Not to stderr as well: that is the
+# console, which shows between the login screen and the desktop.
+logger -t halfling-session -- "$output" 2>/dev/null || printf '%s\n' "$output" >&2
 # Units can tell this session from another niri session by it: where a package
 # enables them for everybody, they ask for it (see packaging/).
 export HALFLING_SESSION=1

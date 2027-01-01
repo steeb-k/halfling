@@ -1,0 +1,532 @@
+The lock screen fades into the desktop, and a halfling session fades in when it starts.
+
+Unlocking: when the lock client unlocks, niri takes a picture of every output, still locked, and
+crossfades from it for 300 ms, as do-screen-transition does. The session is unlocked at once, before
+the first frame of the fade, and input goes where it would without it. There is nothing of the
+desktop in the picture, and without one (an error, outputs that are off) the desktop is there at once.
+
+Starting: with HALFLING_SESSION in the environment of `niri --session`, which `halfling-session`
+sets, all outputs are black until each has a background layer surface, and then fade in for 300 ms.
+Half a second after the first layer surface of any kind they do so regardless, as there may be no
+wallpaper, and three seconds after niri's start in any case. The login screen has faded to black
+before. Between the two the console has the screen, which no compositor can draw over.
+
+Locking removes both kinds of fade, so that nothing of the desktop is left over the lock screen; that
+was possible with do-screen-transition before.
+
+Neither happens with `animations { off; }`.
+
+Used by: the lock screen and the login screen. No feature name: nothing asks.
+
+diff --git a/src/handlers/layer_shell.rs b/src/handlers/layer_shell.rs
+index 4d65bcac..1e6ada87 100644
+--- a/src/handlers/layer_shell.rs
++++ b/src/handlers/layer_shell.rs
+@@ -240,6 +240,8 @@ impl State {
+         // This will call queue_redraw() inside.
+         self.niri.output_resized(&output);
+ 
++        self.niri.maybe_lift_start_cover();
++
+         true
+     }
+ }
+diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
+index e0b21e50..99b2d69c 100644
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -89,6 +89,7 @@ use crate::protocols::mutter_x11_interop::MutterX11InteropHandler;
+ use crate::protocols::output_management::{OutputManagementHandler, OutputManagementManagerState};
+ use crate::protocols::screencopy::{Screencopy, ScreencopyHandler, ScreencopyManagerState};
+ use crate::protocols::xx_hotkey::{XxHotkeyHandler, XxHotkeyManagerState};
++use crate::ui::screen_transition;
+ use crate::utils::{output_size, send_scale_transform};
+ 
+ pub const XDG_ACTIVATION_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
+@@ -606,6 +607,17 @@ impl SessionLockHandler for State {
+     }
+ 
+     fn unlock(&mut self) {
++        // While still locked, so that this has the lock screen and nothing else in it.
++        if self.niri.can_fade_from_lock() && self.backend.is_active() {
++            self.backend.with_primary_renderer(|renderer| {
++                self.niri.fade_from_current(
++                    renderer,
++                    Duration::ZERO,
++                    screen_transition::UNLOCK_DURATION,
++                );
++            });
++        }
++
+         self.niri.unlock();
+         self.niri.activate_monitors(&mut self.backend);
+         self.niri.notify_activity();
+diff --git a/src/niri.rs b/src/niri.rs
+index 2a9a2257..02b03d31 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -192,6 +192,7 @@ use crate::ui::hotkey_overlay::HotkeyOverlay;
+ use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
+ use crate::ui::screen_transition::{self, ScreenTransition};
+ use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
++use crate::ui::start_cover::{self, StartCover};
+ use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
+ use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
+ use crate::utils::vblank_throttle::VBlankThrottle;
+@@ -465,6 +466,9 @@ pub struct Niri {
+ 
+     pub lock_state: LockState,
+ 
++    /// Hides the start of the session until the desktop is there.
++    pub start_cover: Option<StartCover>,
++
+     // State that we last sent to the logind LockedHint.
+     pub locked_hint: Option<bool>,
+ 
+@@ -576,6 +580,7 @@ pub struct OutputState {
+     pub lock_render_state: LockRenderState,
+     pub lock_surface: Option<LockSurface>,
+     pub lock_color_buffer: SolidColorBuffer,
++    pub start_cover_buffer: SolidColorBuffer,
+     screen_transition: Option<ScreenTransition>,
+     /// Damage tracker used for the debug damage visualization.
+     pub debug_damage_tracker: OutputDamageTracker,
+@@ -852,6 +857,11 @@ impl State {
+         // Focus the default monitor if set by the user.
+         state.focus_default_monitor();
+ 
++        // Only for a session that says that it is going to have a desktop.
++        if is_session_instance && env::var_os("HALFLING_SESSION").is_some() {
++            state.niri.put_up_start_cover();
++        }
++
+         Ok(state)
+     }
+ 
+@@ -3243,6 +3253,7 @@ impl Niri {
+             mods_with_finger_scroll_binds,
+ 
+             lock_state: LockState::Unlocked,
++            start_cover: None,
+             locked_hint: None,
+ 
+             screenshot_ui,
+@@ -3546,6 +3557,7 @@ impl Niri {
+             lock_render_state,
+             lock_surface: None,
+             lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
++            start_cover_buffer: SolidColorBuffer::new(size, [0., 0., 0., 1.]),
+             screen_transition: None,
+             debug_damage_tracker: OutputDamageTracker::from_output(&output),
+         };
+@@ -3669,6 +3681,7 @@ impl Niri {
+             state.backdrop_buffer.resize(output_size);
+ 
+             state.lock_color_buffer.resize(output_size);
++            state.start_cover_buffer.resize(output_size);
+             if let Some(lock_surface) = &state.lock_surface {
+                 configure_lock_surface(lock_surface, output);
+ 
+@@ -4879,6 +4892,11 @@ impl Niri {
+         self.screenshot_ui.advance_animations();
+         self.window_mru_ui.advance_animations();
+ 
++        let now = self.clock.now_unadjusted();
++        if self.start_cover.as_ref().is_some_and(|c| c.is_done(now)) {
++            self.start_cover = None;
++        }
++
+         for state in self.output_state.values_mut() {
+             if let Some(transition) = &mut state.screen_transition {
+                 if transition.is_done() {
+@@ -5041,6 +5059,15 @@ impl Niri {
+             }
+         }
+ 
++        // Next, what hides the start of the session.
++        if let Some(cover) = &self.start_cover {
++            let alpha = cover.alpha(self.clock.now_unadjusted());
++            let buffer = &state.start_cover_buffer;
++            let elem =
++                SolidColorRenderElement::from_buffer(buffer, (0., 0.), alpha, Kind::Unspecified);
++            push(elem.into());
++        }
++
+         // Next, the exit confirm dialog.
+         self.exit_confirm_dialog
+             .render(ctx.renderer, output, &mut |elem| push(elem.into()));
+@@ -5494,6 +5521,8 @@ impl Niri {
+             state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
+             state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
+             state.unfinished_animations_remain |= state.screen_transition.is_some();
++            state.unfinished_animations_remain |=
++                matches!(self.start_cover, Some(StartCover::Fading(_)));
+ 
+             // Also keep redrawing if the current cursor is animated.
+             state.unfinished_animations_remain |= self
+@@ -7631,6 +7660,12 @@ impl Niri {
+             } => {
+                 self.event_loop.remove(deadline_token);
+ 
++                // Neither a picture of the desktop nor the cover belongs over the lock screen.
++                for state in self.output_state.values_mut() {
++                    state.screen_transition = None;
++                }
++                self.remove_start_cover();
++
+                 self.screenshot_ui.close();
+                 self.cursor_manager
+                     .set_cursor_image(CursorImageStatus::default_named());
+@@ -7674,6 +7709,67 @@ impl Niri {
+         self.queue_redraw_all();
+     }
+ 
++    /// Whether the lock screen can fade into the desktop.
++    pub fn can_fade_from_lock(&self) -> bool {
++        // Screens that are off show nothing to fade from.
++        self.is_locked() && self.monitors_active && !self.config.borrow().animations.off
++    }
++
++    /// Hides all outputs until the desktop is there, or for as long as it may take at most.
++    pub fn put_up_start_cover(&mut self) {
++        if self.config.borrow().animations.off || self.start_cover.is_some() {
++            return;
++        }
++
++        let timer = self.start_cover_timer(start_cover::DEADLINE);
++        self.start_cover = Some(StartCover::Waiting {
++            timer,
++            grace: false,
++        });
++    }
++
++    fn start_cover_timer(&self, after: Duration) -> RegistrationToken {
++        self.event_loop
++            .insert_source(Timer::from_duration(after), |_, _, state| {
++                state.niri.lift_start_cover();
++                TimeoutAction::Drop
++            })
++            .unwrap()
++    }
++
++    /// Lets the desktop fade in once every output has its background.
++    pub fn maybe_lift_start_cover(&mut self) {
++        let Some(StartCover::Waiting { timer, grace }) = self.start_cover else {
++            return;
++        };
++
++        let has_background = |output: &Output| {
++            layer_map_for_output(output)
++                .layers_on(Layer::Background)
++                .any(|layer| self.mapped_layer_surfaces.contains_key(layer))
++        };
++        if !self.output_state.is_empty() && self.output_state.keys().all(has_background) {
++            self.event_loop.remove(timer);
++            self.lift_start_cover();
++        } else if !grace && !self.mapped_layer_surfaces.is_empty() {
++            self.event_loop.remove(timer);
++            let timer = self.start_cover_timer(start_cover::GRACE);
++            self.start_cover = Some(StartCover::Waiting { timer, grace: true });
++        }
++    }
++
++    /// The timer must be gone, or be what calls this.
++    fn lift_start_cover(&mut self) {
++        self.start_cover = Some(StartCover::Fading(self.clock.now_unadjusted()));
++        self.queue_redraw_all();
++    }
++
++    fn remove_start_cover(&mut self) {
++        if let Some(StartCover::Waiting { timer, .. }) = self.start_cover.take() {
++            self.event_loop.remove(timer);
++        }
++    }
++
+     #[cfg(feature = "dbus")]
+     fn update_locked_hint(&mut self) {
+         use std::sync::LazyLock;
+@@ -8017,7 +8113,20 @@ impl Niri {
+     }
+ 
+     pub fn do_screen_transition(&mut self, renderer: &mut GlesRenderer, delay_ms: Option<u16>) {
+-        let _span = tracy_client::span!("Niri::do_screen_transition");
++        let delay = delay_ms.map_or(screen_transition::DELAY, |d| {
++            Duration::from_millis(u64::from(d))
++        });
++        self.fade_from_current(renderer, delay, screen_transition::DURATION);
++    }
++
++    /// Fades from what the outputs show now to what they are going to show.
++    pub fn fade_from_current(
++        &mut self,
++        renderer: &mut GlesRenderer,
++        delay: Duration,
++        duration: Duration,
++    ) {
++        let _span = tracy_client::span!("Niri::fade_from_current");
+ 
+         self.update_render_elements(None);
+ 
+@@ -8079,15 +8188,12 @@ impl Niri {
+             })
+             .collect();
+ 
+-        let delay = delay_ms.map_or(screen_transition::DELAY, |d| {
+-            Duration::from_millis(u64::from(d))
+-        });
+-
+         for (output, from_texture) in textures {
+             let state = self.output_state.get_mut(&output).unwrap();
+             state.screen_transition = Some(ScreenTransition::new(
+                 from_texture,
+                 delay,
++                duration,
+                 self.clock.clone(),
+             ));
+         }
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index dda134b7..b32715c4 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -16,6 +16,7 @@ mod overview_search;
+ mod pointer_warping;
+ mod remove_output;
+ mod screenshot;
++mod session_fades;
+ mod swipes;
+ mod transactions;
+ mod virtual_pointer;
+diff --git a/src/tests/session_fades.rs b/src/tests/session_fades.rs
+new file mode 100644
+index 00000000..b5d6b74f
+--- /dev/null
++++ b/src/tests/session_fades.rs
+@@ -0,0 +1,110 @@
++use std::time::Duration;
++
++use niri_config::Config;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
++
++use super::client::{ClientId, LayerConfigureProps};
++use super::*;
++use crate::ui::start_cover::{fade, StartCover, DURATION};
++
++fn config(text: &str) -> Config {
++    Config::parse_mem(text).unwrap()
++}
++
++fn map_layer(f: &mut Fixture, id: ClientId, output: &str, layer: Layer) {
++    let output = f.client(id).output(output);
++    let layer = f.client(id).create_layer(Some(&output), layer, "");
++    let surface = layer.surface.clone();
++    layer.set_configure_props(LayerConfigureProps {
++        anchor: Some(Anchor::Left | Anchor::Right | Anchor::Top | Anchor::Bottom),
++        ..Default::default()
++    });
++    layer.commit();
++    f.roundtrip(id);
++
++    let layer = f.client(id).layer(&surface);
++    layer.attach_new_buffer();
++    layer.set_size(100, 100);
++    layer.ack_last_and_commit();
++    f.double_roundtrip(id);
++}
++
++fn two_outputs(text: &str) -> (Fixture, ClientId) {
++    let mut f = Fixture::with_config(config(text));
++    f.add_output(1, (1920, 1080));
++    f.add_output(2, (1280, 800));
++    f.niri().put_up_start_cover();
++    let id = f.add_client();
++    f.double_roundtrip(id);
++    (f, id)
++}
++
++#[test]
++fn the_cover_fades_once_every_output_has_a_background() {
++    let (mut f, id) = two_outputs("");
++    let waiting = |f: &mut Fixture| match f.niri().start_cover {
++        Some(StartCover::Waiting { grace, .. }) => Some(grace),
++        _ => None,
++    };
++    assert_eq!(waiting(&mut f), Some(false));
++    // One of two: the other may have to do without.
++    map_layer(&mut f, id, "headless-1", Layer::Background);
++    assert_eq!(waiting(&mut f), Some(true));
++    map_layer(&mut f, id, "headless-2", Layer::Top);
++    assert_eq!(waiting(&mut f), Some(true));
++    map_layer(&mut f, id, "headless-2", Layer::Background);
++    assert!(matches!(
++        f.niri().start_cover,
++        Some(StartCover::Fading(_)) | None
++    ));
++}
++
++#[test]
++fn the_cover_goes_without_a_background() {
++    let (mut f, id) = two_outputs("");
++    map_layer(&mut f, id, "headless-1", Layer::Top);
++    std::thread::sleep(Duration::from_millis(550));
++    f.double_roundtrip(id);
++    std::thread::sleep(DURATION);
++    f.double_roundtrip(id);
++    assert!(f.niri().start_cover.is_none());
++}
++
++#[test]
++fn there_is_no_cover_without_animations() {
++    let (mut f, _) = two_outputs("animations { off; }");
++    assert!(f.niri().start_cover.is_none());
++}
++
++#[test]
++fn locking_takes_the_cover_away() {
++    let (mut f, id) = two_outputs("");
++    let lock = f.client(id).lock();
++    for output in ["headless-1", "headless-2"] {
++        let output = f.client(id).output(output);
++        f.client(id).lock_surface(&lock, &output);
++    }
++    assert!(!f.niri().can_fade_from_lock());
++    f.double_roundtrip(id);
++    f.double_roundtrip(id);
++    assert!(f.niri().is_locked());
++    assert!(f.niri().start_cover.is_none());
++
++    assert!(f.niri().can_fade_from_lock());
++    f.niri().monitors_active = false;
++    assert!(!f.niri().can_fade_from_lock());
++    f.niri().monitors_active = true;
++    lock.unlock_and_destroy();
++    f.double_roundtrip(id);
++    assert!(!f.niri().is_locked());
++}
++
++#[test]
++fn a_fade_ends_with_nothing() {
++    let all = Duration::from_millis(300);
++    assert_eq!(fade(Duration::ZERO, all), 1.);
++    assert!(fade(all / 2, all) < 0.5);
++    assert_eq!(fade(all, all), 0.);
++    assert_eq!(fade(all * 5, all), 0.);
++}
+diff --git a/src/ui/mod.rs b/src/ui/mod.rs
+index c194a247..3321e5d3 100644
+--- a/src/ui/mod.rs
++++ b/src/ui/mod.rs
+@@ -4,3 +4,4 @@ pub mod hotkey_overlay;
+ pub mod mru;
+ pub mod screen_transition;
+ pub mod screenshot_ui;
++pub mod start_cover;
+diff --git a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
+index 7d26f85f..bfffea0c 100644
+--- a/src/ui/screen_transition.rs
++++ b/src/ui/screen_transition.rs
+@@ -11,6 +11,8 @@ use crate::render_helpers::RenderTarget;
+ 
+ pub const DELAY: Duration = Duration::from_millis(250);
+ pub const DURATION: Duration = Duration::from_millis(500);
++/// From the lock screen to the desktop.
++pub const UNLOCK_DURATION: Duration = Duration::from_millis(300);
+ 
+ #[derive(Debug)]
+ pub struct ScreenTransition {
+@@ -18,6 +20,8 @@ pub struct ScreenTransition {
+     from_texture: [TextureBuffer<GlesTexture>; 3],
+     /// Monotonic time when to start the crossfade.
+     start_at: Duration,
++    /// How long the crossfade takes.
++    duration: Duration,
+     /// Clock to drive animations.
+     clock: Clock,
+ }
+@@ -26,17 +30,19 @@ impl ScreenTransition {
+     pub fn new(
+         from_texture: [TextureBuffer<GlesTexture>; 3],
+         delay: Duration,
++        duration: Duration,
+         clock: Clock,
+     ) -> Self {
+         Self {
+             from_texture,
+             start_at: clock.now_unadjusted() + delay,
++            duration,
+             clock,
+         }
+     }
+ 
+     pub fn is_done(&self) -> bool {
+-        self.start_at + DURATION <= self.clock.now_unadjusted()
++        self.start_at + self.duration <= self.clock.now_unadjusted()
+     }
+ 
+     pub fn update_render_elements(&mut self, scale: Scale<f64>, transform: Transform) {
+@@ -51,10 +57,10 @@ impl ScreenTransition {
+         // Screen transition ignores animation slowdown.
+         let now = self.clock.now_unadjusted();
+ 
+-        let alpha = if self.start_at + DURATION <= now {
++        let alpha = if self.start_at + self.duration <= now {
+             0.
+         } else if self.start_at <= now {
+-            1. - (now - self.start_at).as_secs_f32() / DURATION.as_secs_f32()
++            1. - (now - self.start_at).as_secs_f32() / self.duration.as_secs_f32()
+         } else {
+             1.
+         };
+diff --git a/src/ui/start_cover.rs b/src/ui/start_cover.rs
+new file mode 100644
+index 00000000..41294161
+--- /dev/null
++++ b/src/ui/start_cover.rs
+@@ -0,0 +1,47 @@
++use std::time::Duration;
++
++use calloop::RegistrationToken;
++
++pub const DURATION: Duration = Duration::from_millis(300);
++
++/// How long the cover stays at most, whatever does or does not start.
++pub const DEADLINE: Duration = Duration::from_millis(3000);
++
++/// How long it still waits for a background once any layer surface is there: there may be none.
++pub const GRACE: Duration = Duration::from_millis(500);
++
++/// Black over all outputs at the start of the session, until the desktop is there to fade in.
++#[derive(Debug)]
++pub enum StartCover {
++    /// Waiting for the background, or for the timer.
++    Waiting {
++        timer: RegistrationToken,
++        /// Whether the timer is that of the grace period.
++        grace: bool,
++    },
++    /// Fading since this monotonic time.
++    Fading(Duration),
++}
++
++impl StartCover {
++    /// How much of what is under it the cover hides.
++    pub fn alpha(&self, now: Duration) -> f32 {
++        let alpha = match self {
++            Self::Waiting { .. } => 1.,
++            Self::Fading(since) => fade(now.saturating_sub(*since), DURATION),
++        };
++        // Black either way, but surfaces under something opaque would get no frame callbacks and
++        // not be ready when it goes.
++        alpha.min(0.999)
++    }
++
++    pub fn is_done(&self, now: Duration) -> bool {
++        matches!(self, Self::Fading(since) if *since + DURATION <= now)
++    }
++}
++
++/// The opacity of something that fades out quickly at first and then slower.
++pub fn fade(passed: Duration, duration: Duration) -> f32 {
++    let left = 1. - (passed.as_secs_f32() / duration.as_secs_f32()).min(1.);
++    left * left
++}

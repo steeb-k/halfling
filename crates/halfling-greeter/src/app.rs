@@ -232,7 +232,8 @@ impl Greeter {
                     log::warn!("cannot note the login: {error}");
                 }
                 self.done.set(true);
-                self.main_loop.quit();
+                let main_loop = self.main_loop.clone();
+                self.ui.leave(move || main_loop.quit());
             }
         }
     }
@@ -342,6 +343,7 @@ pub fn run() -> ExitCode {
             wallpapers: config.wallpaper.enabled && config.wallpaper.use_on_login,
             accent: config.appearance.accent,
             show_logo: config.greeter.show_logo,
+            animate: config.niri.animations.enabled,
         },
         {
             let sender = sender.clone();

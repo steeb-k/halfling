@@ -26,6 +26,8 @@ use halfling_screen::{Clock, Confirmation, IndicatorRow, Stage, seal, speaks_up,
 
 /// The clock is alone again after this long without input.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How long the screen takes to go once somebody is logged in, in milliseconds.
+const LEAVING: u32 = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)] // "Power Off" is what it is called.
@@ -105,6 +107,8 @@ pub struct System {
     pub wallpapers: bool,
     pub accent: Accent,
     pub show_logo: bool,
+    /// Whether the session's animations are on.
+    pub animate: bool,
 }
 
 /// Drawings of the wallpaper kept, one for each accent looked at.
@@ -692,6 +696,30 @@ impl Ui {
         if let Some(row) = row {
             row.activate();
         }
+    }
+
+    /// Fades to black, which is what the screen is until the session draws its
+    /// own, and then does `done`.
+    pub fn leave(&self, done: impl FnOnce() + 'static) {
+        let Some(shown) = self.window.child().filter(|_| self.system.animate) else {
+            return done();
+        };
+        self.window.add_css_class("leaving");
+        let target = adw::PropertyAnimationTarget::new(&shown, "opacity");
+        let motion = adw::TimedAnimation::new(&shown, 1.0, 0.0, LEAVING, target);
+        let done = Rc::new(Cell::new(Some(done)));
+        let finish = move || {
+            if let Some(done) = done.take() {
+                done();
+            }
+        };
+        motion.connect_done({
+            let finish = finish.clone();
+            move |_| finish()
+        });
+        // A screen that is off draws no frames, and so gets nowhere.
+        glib::timeout_add_local_once(Duration::from_millis(u64::from(LEAVING) + 200), finish);
+        motion.play();
     }
 
     pub fn present(self: &Rc<Self>, type_a_name: bool) {

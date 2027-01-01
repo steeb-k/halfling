@@ -91,3 +91,6 @@ window.halfling-generated label.warning {
 .halfling-corner popover button {
     min-height: 34px;
 }
+
+/* Somebody has logged in: everything fades away over this. */
+window.leaving { background-color: black; background-image: none; }

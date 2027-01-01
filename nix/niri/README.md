@@ -19,6 +19,7 @@ own source tag.
 | `0011-key-repeat-focus` | A held key stops repeating when the keyboard focus moves to another surface, which is not told of it either |
 | `0012-maximize-request-column` | `maximize-request-fills-column`: a window's maximize request toggles the column's full width, as `maximize-column` does |
 | `0013-overview-search-guard` | `focus-on-type-in-overview` acts only in an overview the user opened, only while nothing has asked for the keyboard since, and not on a window that may be a prompt; navigating the overview does not count. The `OverviewSearchStream` IPC request says when it would act |
+| `0015-session-fades` | The lock screen fades into the desktop, and a halfling session starts black and fades in once its background is there |
 
 Each file starts with what it adds, why, what uses it and how to detect it.
 There is no `0003`: niri 26.12 does what it did (`send_notification` /
