@@ -139,9 +139,8 @@ pub struct Ui {
     typed_name: gtk::Entry,
     users: gtk::ListBox,
     session: gtk::DropDown,
-    /// The closed session menu's two ways of writing a name.
-    full_session: Option<gtk::ListItemFactory>,
-    short_session: gtk::SignalListItemFactory,
+    /// How many characters of a name the closed session menu shows.
+    session_chars: Cell<i32>,
     layout: gtk::Label,
     corner: gtk::Box,
     /// The bottom left.
@@ -166,23 +165,28 @@ fn picture(account: &Account) -> Option<gdk::Texture> {
     halfling_screen::picture(&account.picture().into_iter().collect::<Vec<_>>())
 }
 
-/// Below this width, the corner at its usual size and the password entry would
-/// meet.
+/// Below this width, the corner at its usual size and what is in the middle
+/// would meet.
 fn is_narrow(width: i32) -> bool {
-    width < 720
+    width < 960
 }
 
-/// A session's name in at most a few characters, for the closed menu.
-fn short_names() -> gtk::SignalListItemFactory {
+/// How much of a session's name has room beside the middle column.
+fn session_chars(width: i32) -> i32 {
+    (8 + (width - 640) / 16).clamp(8, 24)
+}
+
+/// A session's name in at most `chars` characters, for the closed menu.
+fn short_names(chars: i32) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    factory.connect_setup(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
         let label = gtk::Label::new(None);
         label.set_xalign(0.0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_max_width_chars(8);
+        label.set_max_width_chars(chars);
         item.set_child(Some(&label));
     });
     factory.connect_bind(|_, item| {
@@ -350,9 +354,7 @@ impl Ui {
         layout.set_visible(false);
         let power = power_section();
         // The list that drops down keeps the whole names.
-        let full_session = session.factory();
-        session.set_list_factory(full_session.as_ref());
-        let short_session = short_names();
+        session.set_list_factory(session.factory().as_ref());
 
         let corner = gtk::Box::new(gtk::Orientation::Horizontal, 18);
         corner.set_halign(gtk::Align::End);
@@ -431,8 +433,7 @@ impl Ui {
             typed_name,
             users,
             session,
-            full_session,
-            short_session,
+            session_chars: Cell::default(),
             layout,
             corner,
             other_corner,
@@ -743,22 +744,20 @@ impl Ui {
         self.show_looks(None);
     }
 
-    /// The small logo, where there is room and the wallpaper has none.
     /// On a narrow screen the corner reaches under the middle column, where
     /// the password is typed: it is drawn closer together, long session names
     /// are cut short, and the keyboard layout goes to the other corner.
     fn fit_corner(&self, width: i32) {
+        let chars = session_chars(width);
+        if self.session_chars.replace(chars) != chars {
+            self.session.set_factory(Some(&short_names(chars)));
+        }
         let narrow = is_narrow(width);
         if self.narrow.replace(narrow) == narrow {
             return;
         }
         self.corner.set_spacing(if narrow { 6 } else { 18 });
         self.corner.set_margin_end(if narrow { 12 } else { 24 });
-        if narrow {
-            self.session.set_factory(Some(&self.short_session));
-        } else {
-            self.session.set_factory(self.full_session.as_ref());
-        }
         if narrow {
             self.corner.remove(&self.layout);
             self.other_corner.append(&self.layout);
@@ -768,6 +767,7 @@ impl Ui {
         }
     }
 
+    /// The small logo, where there is room and the wallpaper has none.
     fn show_logo(&self) {
         if let Some(logo) = &self.logo {
             let fits = self
@@ -1009,9 +1009,17 @@ impl Ui {
 mod tests {
     #[test]
     fn the_corner_is_drawn_together_only_where_it_would_meet_the_entry() {
-        assert!(super::is_narrow(640));
-        for width in [720, 853, 960, 1280, 1920] {
+        for width in [640, 731, 853] {
+            assert!(super::is_narrow(width));
+        }
+        for width in [960, 1280, 1920] {
             assert!(!super::is_narrow(width));
         }
+    }
+
+    #[test]
+    fn a_session_name_is_cut_to_the_room_there_is() {
+        let chars = [320, 640, 731, 853, 960, 3840].map(super::session_chars);
+        assert_eq!(chars, [8, 8, 13, 21, 24, 24]);
     }
 }
