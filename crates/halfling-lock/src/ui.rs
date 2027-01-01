@@ -213,17 +213,25 @@ impl Wallpapers {
 }
 
 /// Draws off the main loop and puts it up, again when the output's size or
-/// scale changes.
-fn draw_generated(wallpapers: &Wallpapers, monitor: &gdk::Monitor, backdrop: &Backdrop) {
+/// scale changes. `awaited` is what was asked for last: an older drawing that
+/// is done later is dropped.
+fn draw_generated(
+    wallpapers: &Wallpapers,
+    monitor: &gdk::Monitor,
+    backdrop: &Backdrop,
+    awaited: &Rc<Cell<Option<generated::Spec>>>,
+) {
     let Some(spec) = wallpapers.spec(monitor) else {
         return;
     };
+    awaited.set(Some(spec));
+    let awaited = awaited.clone();
     let root = backdrop.root.downgrade();
     let backdrop = backdrop.clone();
     glib::spawn_future_local(async move {
         let drawn = gio::spawn_blocking(move || generated::render(&spec)).await;
         match drawn.ok().flatten() {
-            Some(canvas) if root.upgrade().is_some() => {
+            Some(canvas) if root.upgrade().is_some() && awaited.get() == Some(spec) => {
                 backdrop.show_generated(&canvas.texture());
             }
             Some(_) => {}
@@ -389,18 +397,19 @@ impl Ui {
                 let backdrop = Backdrop::new();
                 window.add_css_class("halfling-generated");
                 window.set_child(Some(&backdrop.behind(&overlay)));
+                let awaited = Rc::default();
                 if let Some(wallpapers) = own {
-                    draw_generated(wallpapers, monitor, &backdrop);
+                    draw_generated(wallpapers, monitor, &backdrop, &awaited);
                 }
                 for property in ["geometry", "scale"] {
                     let (ui, backdrop) = (Rc::downgrade(self), backdrop.clone());
-                    let window = window.downgrade();
+                    let (window, awaited) = (window.downgrade(), Rc::clone(&awaited));
                     monitor.connect_notify_local(Some(property), move |monitor, _| {
                         if window.upgrade().is_some()
                             && let Some(ui) = ui.upgrade()
                             && let Some(wallpapers) = &ui.wallpapers
                         {
-                            draw_generated(wallpapers, monitor, &backdrop);
+                            draw_generated(wallpapers, monitor, &backdrop, &awaited);
                         }
                     });
                 }
