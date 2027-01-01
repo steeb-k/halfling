@@ -580,6 +580,26 @@ mod tests {
         }
     }
 
+    /// style.css puts the background at 80% behind the lock and login
+    /// screens' user name. White text keeps 4.5 on that over any bar there
+    /// could be: a solid one of any color at all.
+    #[test]
+    fn the_user_name_reads_over_any_bar() {
+        assert!(include_str!("style.css").contains("background-color: rgb(11 12 15 / 80%)"));
+        assert_eq!(BACKGROUND, [11, 12, 15]);
+        let linear = |value: f64| {
+            let value = value / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let [r, g, b] = BACKGROUND.map(|c| linear(f64::from(c) * 0.8 + 255.0 * 0.2));
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        assert!(1.05 / (luminance + 0.05) >= 4.5);
+    }
+
     /// One small drawing, kept beside the test. `HALFLING_UPDATE_GOLDEN=1`
     /// draws it anew.
     #[test]

@@ -139,7 +139,14 @@ pub struct Ui {
     typed_name: gtk::Entry,
     users: gtk::ListBox,
     session: gtk::DropDown,
+    /// The closed session menu's two ways of writing a name.
+    full_session: Option<gtk::ListItemFactory>,
+    short_session: gtk::SignalListItemFactory,
     layout: gtk::Label,
+    corner: gtk::Box,
+    /// The bottom left.
+    other_corner: gtk::Box,
+    narrow: Cell<bool>,
     power: PowerSection,
     view: RefCell<View>,
     /// What the screen itself has to say, until the next thing entered.
@@ -157,6 +164,37 @@ fn button(label: &str) -> gtk::Button {
 
 fn picture(account: &Account) -> Option<gdk::Texture> {
     halfling_screen::picture(&account.picture().into_iter().collect::<Vec<_>>())
+}
+
+/// Below this width, the corner at its usual size and the password entry would
+/// meet.
+fn is_narrow(width: i32) -> bool {
+    width < 720
+}
+
+/// A session's name in at most a few characters, for the closed menu.
+fn short_names() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let label = gtk::Label::new(None);
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_max_width_chars(8);
+        item.set_child(Some(&label));
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let name = item.item().and_downcast::<gtk::StringObject>();
+        if let (Some(label), Some(name)) = (item.child().and_downcast::<gtk::Label>(), name) {
+            label.set_text(&name.string());
+        }
+    });
+    factory
 }
 
 fn power_section() -> PowerSection {
@@ -213,6 +251,8 @@ impl Ui {
         let avatar = halfling_screen::avatar("", None);
         let name = gtk::Label::new(None);
         name.add_css_class("title-3");
+        name.add_css_class("halfling-user-name");
+        name.set_halign(gtk::Align::Center);
         name.set_wrap(true);
         name.set_max_width_chars(32);
         let entry = halfling_screen::password_entry();
@@ -309,6 +349,10 @@ impl Ui {
         let layout = gtk::Label::new(None);
         layout.set_visible(false);
         let power = power_section();
+        // The list that drops down keeps the whole names.
+        let full_session = session.factory();
+        session.set_list_factory(full_session.as_ref());
+        let short_session = short_names();
 
         let corner = gtk::Box::new(gtk::Orientation::Horizontal, 18);
         corner.set_halign(gtk::Align::End);
@@ -318,6 +362,12 @@ impl Ui {
         corner.append(&layout);
         corner.append(&session);
         corner.append(&power.button);
+        // Only for the keyboard layout, and only on a narrow screen.
+        let other_corner = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        other_corner.set_halign(gtk::Align::Start);
+        other_corner.set_valign(gtk::Align::End);
+        other_corner.set_margin_start(24);
+        other_corner.set_margin_bottom(32);
 
         let overlay = gtk::Overlay::new();
         // A low screen scrolls rather than losing the entry.
@@ -326,6 +376,7 @@ impl Ui {
         page.set_child(Some(&middle));
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
+        overlay.add_overlay(&other_corner);
         // Small and low, in the corner the session and power are not in.
         let logo = system.show_logo.then(|| {
             let logo = Logo::new(Lockup::Stacked, 88, system.accent);
@@ -380,7 +431,12 @@ impl Ui {
             typed_name,
             users,
             session,
+            full_session,
+            short_session,
             layout,
+            corner,
+            other_corner,
+            narrow: Cell::default(),
             power,
             view: RefCell::default(),
             note: RefCell::default(),
@@ -402,6 +458,7 @@ impl Ui {
                     if let Some(ui) = ui.upgrade() {
                         ui.shape.set(Some(((width, height), surface.scale())));
                         ui.show_logo();
+                        ui.fit_corner(width);
                         ui.draw_generated();
                     }
                 });
@@ -687,6 +744,30 @@ impl Ui {
     }
 
     /// The small logo, where there is room and the wallpaper has none.
+    /// On a narrow screen the corner reaches under the middle column, where
+    /// the password is typed: it is drawn closer together, long session names
+    /// are cut short, and the keyboard layout goes to the other corner.
+    fn fit_corner(&self, width: i32) {
+        let narrow = is_narrow(width);
+        if self.narrow.replace(narrow) == narrow {
+            return;
+        }
+        self.corner.set_spacing(if narrow { 6 } else { 18 });
+        self.corner.set_margin_end(if narrow { 12 } else { 24 });
+        if narrow {
+            self.session.set_factory(Some(&self.short_session));
+        } else {
+            self.session.set_factory(self.full_session.as_ref());
+        }
+        if narrow {
+            self.corner.remove(&self.layout);
+            self.other_corner.append(&self.layout);
+        } else {
+            self.other_corner.remove(&self.layout);
+            self.corner.prepend(&self.layout);
+        }
+    }
+
     fn show_logo(&self) {
         if let Some(logo) = &self.logo {
             let fits = self
@@ -921,5 +1002,16 @@ impl Ui {
             });
         self.finger.show(view.fingerprint.as_ref());
         self.face.show(view.face.as_ref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_corner_is_drawn_together_only_where_it_would_meet_the_entry() {
+        assert!(super::is_narrow(640));
+        for width in [720, 853, 960, 1280, 1920] {
+            assert!(!super::is_narrow(width));
+        }
     }
 }

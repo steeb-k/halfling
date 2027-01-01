@@ -284,6 +284,8 @@ impl Ui {
         let avatar = halfling_screen::avatar(&self.user.real_name, picture(&self.user).as_ref());
         let name = gtk::Label::new(Some(&self.user.real_name));
         name.add_css_class("title-3");
+        name.add_css_class("halfling-user-name");
+        name.set_halign(gtk::Align::Center);
         name.set_wrap(true);
 
         let entry = halfling_screen::password_entry();

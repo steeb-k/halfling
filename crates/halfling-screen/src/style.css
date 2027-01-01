@@ -51,6 +51,15 @@ window.halfling-generated label {
     text-shadow: 0 0 4px rgb(0 0 0 / 90%);
 }
 
+/* The user's name is small and sits where bars run: a patch of the wallpaper's
+   own near black keeps them back from it, soft at the edges. */
+window.halfling-generated label.halfling-user-name {
+    padding: 0 8px;
+    border-radius: 9999px;
+    background-color: rgb(11 12 15 / 80%);
+    box-shadow: 0 0 8px 4px rgb(11 12 15 / 80%);
+}
+
 /* As libadwaita has them over a plain window, but closed: no bar behind what is
    being typed or chosen. */
 window.halfling-generated entry {
