@@ -406,11 +406,11 @@ impl SimpleComponent for Window {
             }
             Msg::Search => {
                 if self.search.is_searching() {
-                    // The names of settings are on the pages, so these are built.
+                    // What is searched is on the pages, so they are built.
                     let missing: Vec<_> = SettingsPage::ALL
                         .into_iter()
                         .zip(&self.views)
-                        .filter(|(page, view)| view.is_none() && search::needs_rows(*page))
+                        .filter(|(_, view)| view.is_none())
                         .map(|(page, _)| page)
                         .collect();
                     for page in &missing {

@@ -45,22 +45,13 @@ fn related(page: SettingsPage) -> &'static str {
     }
 }
 
-/// Whether the rows of a page are mostly not settings but things of the
-/// user's: every shortcut, every network in reach. Their names keep no page
-/// listed.
-fn lists_things(page: SettingsPage) -> bool {
-    matches!(
-        page,
-        SettingsPage::Shortcuts
-            | SettingsPage::Rules
-            | SettingsPage::Network
-            | SettingsPage::Bluetooth
-    )
-}
-
-/// Whether what the rows of a page are called matters to the search.
-pub fn needs_rows(page: SettingsPage) -> bool {
-    !lists_things(page)
+/// What a page says, for the search to go by.
+#[derive(Default)]
+struct Texts {
+    /// Each row's title and subtitle: settings, shortcuts, devices.
+    rows: Vec<(String, String)>,
+    /// The headings.
+    groups: Vec<String>,
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -69,6 +60,17 @@ fn words(text: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .map(Into::into)
         .collect()
+}
+
+/// The words of what is typed. "screenshots" also finds a screenshot.
+fn asked(text: &str) -> Vec<String> {
+    let mut words = words(text);
+    for word in &mut words {
+        if word.len() > 3 && word.ends_with('s') {
+            word.pop();
+        }
+    }
+    words
 }
 
 /// Whether a word of the text starts with this.
@@ -82,20 +84,27 @@ fn named(page: SettingsPage, query: &[String]) -> bool {
 }
 
 /// Whether the page has to do with the query: every word is in its name, in
-/// what it is also called, or in the name of one and the same setting.
-fn listed(page: SettingsPage, rows: &[String], query: &[String]) -> bool {
+/// what it is also called, or all in one row or heading. Only what says nothing
+/// of it at all goes.
+fn listed(page: SettingsPage, texts: &Texts, query: &[String]) -> bool {
     let rest: Vec<_> = query
         .iter()
         .filter(|word| !has(title(page).0, word) && !has(related(page), word))
         .collect();
     rest.is_empty()
-        || rows
+        || texts.rows.iter().any(|(title, subtitle)| {
+            rest.iter()
+                .all(|word| has(title, word) || has(subtitle, word))
+        })
+        || texts
+            .groups
             .iter()
-            .any(|row| rest.iter().all(|word| has(row, word)))
+            .any(|group| rest.iter().all(|word| has(group, word)))
 }
 
-/// The setting that the query is about, if it is not the page as a whole.
-fn meant(page: SettingsPage, rows: &[String], query: &[String]) -> Option<usize> {
+/// The row that the query is about, if it is not the page as a whole: one
+/// called so before one that only mentions it.
+fn meant(page: SettingsPage, texts: &Texts, query: &[String]) -> Option<usize> {
     let rest: Vec<_> = query
         .iter()
         .filter(|word| !has(title(page).0, word))
@@ -103,8 +112,15 @@ fn meant(page: SettingsPage, rows: &[String], query: &[String]) -> Option<usize>
     if rest.is_empty() {
         return None;
     }
+    let rows = &texts.rows;
     rows.iter()
-        .position(|row| rest.iter().all(|word| has(row, word)))
+        .position(|(title, _)| rest.iter().all(|word| has(title, word)))
+        .or_else(|| {
+            rows.iter().position(|(title, subtitle)| {
+                rest.iter()
+                    .all(|word| has(title, word) || has(subtitle, word))
+            })
+        })
 }
 
 /// Scrolls to the row and marks it for a moment.
@@ -132,29 +148,46 @@ fn mark(row: &adw::PreferencesRow) {
     });
 }
 
-/// The rows below `widget` that are shown.
-fn rows(widget: &gtk::Widget, found: &mut Vec<adw::PreferencesRow>) {
+/// The rows below `widget` that are shown, and the headings.
+fn rows(widget: &gtk::Widget, found: &mut Vec<adw::PreferencesRow>, groups: &mut Vec<String>) {
     if !widget.get_visible() {
         return;
     }
     if let Some(row) = widget.downcast_ref::<adw::PreferencesRow>() {
         found.push(row.clone());
+    } else if let Some(group) = widget.downcast_ref::<adw::PreferencesGroup>() {
+        groups.push(group.title().into());
     }
     let children = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
     for child in children {
-        rows(&child, found);
+        rows(&child, found, groups);
     }
 }
 
-/// The rows of a page, and what they are called.
-fn rows_of(page: &gtk::Widget) -> (Vec<adw::PreferencesRow>, Vec<String>) {
-    let mut found = Vec::new();
+fn subtitle_of(row: &adw::PreferencesRow) -> String {
+    if let Some(row) = row.downcast_ref::<adw::ActionRow>() {
+        row.subtitle().map(Into::into).unwrap_or_default()
+    } else if let Some(row) = row.downcast_ref::<adw::ExpanderRow>() {
+        row.subtitle().into()
+    } else if row.is::<adw::EntryRow>() {
+        row.tooltip_text().map(Into::into).unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
+/// The rows of a page, and what it says.
+fn texts_of(page: &gtk::Widget) -> (Vec<adw::PreferencesRow>, Texts) {
+    let (mut found, mut groups) = (Vec::new(), Vec::new());
     // The page itself may be the hidden child of the stack.
     for child in std::iter::successors(page.first_child(), WidgetExt::next_sibling) {
-        rows(&child, &mut found);
+        rows(&child, &mut found, &mut groups);
     }
-    let names = found.iter().map(|row| row.title().into()).collect();
-    (found, names)
+    let rows = found
+        .iter()
+        .map(|row| (row.title().into(), subtitle_of(row)))
+        .collect();
+    (found, Texts { rows, groups })
 }
 
 pub enum Event {
@@ -235,7 +268,7 @@ impl Search {
     }
 
     fn query(&self) -> Vec<String> {
-        words(&self.entry.text())
+        asked(&self.entry.text())
     }
 
     pub fn is_searching(&self) -> bool {
@@ -255,11 +288,11 @@ impl Search {
         let query = self.query();
         let mut shown = Vec::new();
         for (at, (page, widget)) in SettingsPage::ALL.into_iter().zip(pages).enumerate() {
-            let rows = match widget {
-                Some(widget) if !query.is_empty() && needs_rows(page) => rows_of(widget).1,
-                _ => Vec::new(),
+            let texts = match widget {
+                Some(widget) if !query.is_empty() => texts_of(widget).1,
+                _ => Texts::default(),
             };
-            shown.push(listed(page, &rows, &query));
+            shown.push(listed(page, &texts, &query));
             if let Some(row) = self.pages.row_at_index(at as i32) {
                 if named(page, &query) {
                     row.add_css_class(NAMED);
@@ -286,8 +319,8 @@ impl Search {
     /// Shows on an opened page what the search was about.
     pub fn point_out(&self, page: SettingsPage, widget: &gtk::Widget) {
         let query = self.query();
-        let (rows, names) = rows_of(widget);
-        if let Some(at) = meant(page, &names, &query) {
+        let (rows, texts) = texts_of(widget);
+        if let Some(at) = meant(page, &texts, &query) {
             mark(&rows[at]);
         }
     }
@@ -297,8 +330,14 @@ impl Search {
 mod tests {
     use super::*;
 
-    fn names(rows: &[&str]) -> Vec<String> {
-        rows.iter().map(|row| (*row).into()).collect()
+    fn texts(rows: &[(&str, &str)], groups: &[&str]) -> Texts {
+        Texts {
+            rows: rows
+                .iter()
+                .map(|(title, subtitle)| ((*title).into(), (*subtitle).into()))
+                .collect(),
+            groups: groups.iter().map(|group| (*group).into()).collect(),
+        }
     }
 
     #[test]
@@ -306,7 +345,7 @@ mod tests {
         let called = |query: &str| -> Vec<_> {
             SettingsPage::ALL
                 .into_iter()
-                .filter(|page| named(*page, &words(query)))
+                .filter(|page| named(*page, &asked(query)))
                 .collect()
         };
         assert_eq!(called("lock"), [SettingsPage::Lock]);
@@ -327,8 +366,11 @@ mod tests {
 
     #[test]
     fn pages_stay_for_their_settings_and_related_words() {
-        let rows = names(&["Gaps", "Space at the left"]);
-        let stays = |page, query: &str| listed(page, &rows, &words(query));
+        let rows = texts(
+            &[("Gaps", "Around windows"), ("Space at the left", "")],
+            &["Struts"],
+        );
+        let stays = |page, query: &str| listed(page, &rows, &asked(query));
         assert!(stays(SettingsPage::Windows, "left"));
         assert!(stays(SettingsPage::Windows, "layout left sp"));
         // Two settings with one word each are not one with both.
@@ -338,16 +380,33 @@ mod tests {
         assert!(stays(SettingsPage::Network, "wifi"));
         assert!(stays(SettingsPage::Network, "Wi-Fi"));
         assert!(!stays(SettingsPage::Sound, "monitor"));
+        // What a row says of itself and a heading count as well.
+        assert!(stays(SettingsPage::Terminal, "around"));
+        assert!(stays(SettingsPage::Terminal, "strut"));
+        // A shortcut keeps the page it is set on.
+        let keys = texts(&[("Dropdown terminal", "Mod+Ctrl+Grave")], &[]);
+        assert!(listed(SettingsPage::Shortcuts, &keys, &asked("term")));
+        assert!(!listed(SettingsPage::Shortcuts, &keys, &asked("wall")));
+        // Nor does it matter whether one or several are asked for.
+        assert!(stays(SettingsPage::Capture, "screenshots"));
         // Nothing typed hides nothing.
         assert!(stays(SettingsPage::About, "  "));
     }
 
     #[test]
     fn the_setting_is_pointed_out_unless_the_page_is_meant() {
-        let rows = names(&["Position", "Blur strength", "Blur behind"]);
-        let at = |query: &str| meant(SettingsPage::Terminal, &rows, &words(query));
+        let rows = texts(
+            &[
+                ("Opacity", "Less shows the blur"),
+                ("Blur strength", ""),
+                ("Blur behind", ""),
+            ],
+            &[],
+        );
+        let at = |query: &str| meant(SettingsPage::Terminal, &rows, &asked(query));
         assert_eq!(at("blur"), Some(1));
         assert_eq!(at("terminal blur beh"), Some(2));
+        assert_eq!(at("less"), Some(0));
         assert_eq!(at("terminal"), None);
         assert_eq!(at("console"), None);
     }
