@@ -14,10 +14,7 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      # niri without the patches, at the release halfling is written for.
-      niri-stock = pkgs.callPackage ./nix/niri/stock.nix { };
-      halfling = pkgs.callPackage ./nix/package.nix { niri = niri-stock; };
-      niri-halfling = pkgs.callPackage ./nix/niri/package.nix { };
+      inherit (import ./nix/packages.nix pkgs) niri-stock halfling niri-halfling;
       # The NixOS module, with this flake's builds as the default packages.
       halflingModule =
         {
@@ -105,6 +102,16 @@
         };
         # What the script that restarts a hung greetd does and leaves alone.
         greeter-recover = import ./nix/greeter-recover-test.nix { inherit pkgs; };
+        # Without flakes, the same builds: a binary cache has only the flake's.
+        no-flake =
+          let
+            plain = import ./default.nix { inherit system; };
+            same = name: plain.${name}.outPath == self.packages.${system}.${name}.outPath;
+          in
+          assert nixpkgs.lib.assertMsg (
+            same "halfling" && same "niri-halfling" && same "niri-stock"
+          ) "default.nix builds something else than the flake does";
+          pkgs.emptyFile;
         # The tests again, with the patched niri validating what only it takes.
         halfling-patched-niri = halfling.override { niri = niri-halfling; };
       };

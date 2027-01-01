@@ -12,26 +12,36 @@ tested on real hardware yet, so save your work first.
    users.users.<you>.extraGroups = [ "networkmanager" "wheel" ];
    ```
 
-2. If you have **no** `/etc/nixos/flake.nix`, copy the one here:
+2. Add halfling as a channel, and fetch it:
 
    ```sh
-   nix-shell -p git --run "git clone https://github.com/steeb-k/halfling ~/halfling"
-   sudo cp ~/halfling/packaging/nixos/flake.nix /etc/nixos/
+   sudo nix-channel --add https://github.com/steeb-k/halfling/archive/stable.tar.gz halfling
+   sudo nix-channel --update halfling
    ```
 
-   If you have one, add the `halfling` input, `halfling.nixosModules.default` and
-   `programs.halfling.enable = true;` from it to yours.
+   `stable` is the newest commit that has been built and checked.
 
-3. Build it for the next boot, then restart:
+3. In `/etc/nixos/configuration.nix`, load it and turn it on:
+
+   ```nix
+   imports = [
+     ./hardware-configuration.nix
+     <halfling/nixos>
+   ];
+
+   programs.halfling.enable = true;
+   ```
+
+   Then build it for the next boot, and restart:
 
    ```sh
-   sudo nixos-rebuild boot --flake /etc/nixos#laptop
+   sudo nixos-rebuild boot
    reboot
    ```
 
-   halfling is built from source, and so is niri, with halfling's patches: the
-   first time is slow (niri alone takes about 9 minutes and 5 GiB of memory, more
-   on a slower machine). `laptop` is the name in the flake file, not the host name.
+   Without a binary cache (see "Prebuilt binaries"), halfling is built from
+   source, and so is niri, with halfling's patches: the first time is slow (niri
+   alone takes about 9 minutes and 5 GiB of memory, more on a slower machine).
 
 4. At your usual login screen, choose the **halfling** session.
 
@@ -41,7 +51,7 @@ turns on PipeWire, NetworkManager, UPower, power-profiles-daemon and Bluetooth. 
 
 ## Then, one at a time
 
-Remove the `#` in front of the line, and rebuild.
+Add the line to `configuration.nix` with `= true;`, and rebuild.
 
 | Option | |
 |---|---|
@@ -76,7 +86,7 @@ One line, next to `programs.halfling.enable`:
 programs.halfling.plymouth.enable = true;
 ```
 
-Then `sudo nixos-rebuild boot --flake /etc/nixos#laptop` and restart.
+Then `sudo nixos-rebuild boot` and restart.
 `programs.halfling.plymouth.variant = "light";` gives a near white background. The
 color is amber, or `appearance.accent` in `programs.halfling.settings` if you set
 one there; the color you choose in Settings is your own, and the splash comes
@@ -161,28 +171,63 @@ The setting only counts once it is part of the running system, so the rebuild th
 adds it would still compile everything. Give that one rebuild the cache by hand:
 
 ```sh
-sudo nixos-rebuild boot --flake /etc/nixos#laptop \
+sudo nixos-rebuild boot \
   --option extra-substituters "CACHE-ADDRESS" \
   --option extra-trusted-public-keys "CACHE-PUBLIC-KEY"
 ```
 
 After that, the commands under "Update" are enough.
 
-The cache has what `stable` points at, so keep the `halfling.url` line on
-`/stable`. Do not add `halfling.inputs.nixpkgs.follows` to the flake: halfling
-would then be built with another nixpkgs than the cache's copy was, and be
-compiled here after all.
+The cache has what `stable` points at, which is what the channel follows.
+halfling and niri are built with the nixpkgs that halfling names, whatever the
+computer's own is: that is why the cache's copies fit.
 
 To see that it worked, watch the rebuild: it should say "copying path" for
 halfling and niri, and not "building".
 
 ## Update
 
-The starter flake follows `stable`, the newest commit that has been built and
-checked. If your `halfling.url` line names a commit instead, change its end to
-`/stable`. Then:
+```sh
+sudo nixos-rebuild boot --upgrade
+```
+
+That updates NixOS and halfling together; restart afterwards. (`switch` in place
+of `boot` changes the running system at once, which can end your session.)
+
+## With a flake
+
+If your system is a flake already, use that in place of the channel. The starter
+is [`flake.nix`](flake.nix) here: add its `halfling` input,
+`halfling.nixosModules.default` and `programs.halfling.enable = true;` to yours,
+or copy it to `/etc/nixos/` if you have none and want one. Then:
+
+```sh
+sudo nixos-rebuild boot --flake /etc/nixos#laptop
+```
+
+`laptop` is the name in the flake file, not the host name. To update:
 
 ```sh
 sudo nix --extra-experimental-features "nix-command flakes" flake update halfling --flake /etc/nixos
 sudo nixos-rebuild boot --flake /etc/nixos#laptop
 ```
+
+Do not add `halfling.inputs.nixpkgs.follows`: halfling would then be built with
+another nixpkgs than a binary cache's copy was.
+
+### From the flake to the channel
+
+1. Move the options from the flake's inline module (`programs.halfling...`) into
+   `configuration.nix`, and add the `imports` line from "Install".
+2. Add the channel, as in "Install". `sudo nix-channel --list` should also show a
+   `nixos` channel; if it does not, add the one for your release, for example
+   `sudo nix-channel --add https://channels.nixos.org/nixos-26.11 nixos`, and run
+   `sudo nix-channel --update`.
+3. Move the flake away: `nixos-rebuild` uses it for as long as it is there.
+
+   ```sh
+   sudo mv /etc/nixos/flake.nix /etc/nixos/flake.nix.old
+   sudo mv /etc/nixos/flake.lock /etc/nixos/flake.lock.old
+   ```
+
+4. `sudo nixos-rebuild boot`, and restart.
