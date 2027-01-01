@@ -1,0 +1,17 @@
+Tell the splash when its keyboard goes away.
+
+A keyboard is freed with its screen, as when the firmware's screen gives way to
+the graphics driver's. Plymouth never said so, and a script theme used the freed
+keyboard when told to quit before the next screen had come: a crash.
+
+--- a/src/libply-splash-core/ply-device-manager.c
++++ b/src/libply-splash-core/ply-device-manager.c
+@@ -165,6 +165,8 @@ free_keyboards_for_renderer (ply_device_manager_t *manager,
+                 keyboard_renderer = ply_keyboard_get_renderer (keyboard);
+ 
+                 if (keyboard_renderer == renderer) {
++                        if (manager->keyboard_removed_handler != NULL)
++                                manager->keyboard_removed_handler (manager->event_handler_data, keyboard);
+                         ply_keyboard_free (keyboard);
+                         ply_list_remove_node (manager->keyboards, node);
+                 }

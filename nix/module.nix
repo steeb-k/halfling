@@ -337,6 +337,13 @@ in
       # this NixOS has.
       boot.plymouth = {
         enable = lib.mkDefault true;
+        # NixOS's own, with a crash fixed that a script theme runs into when the
+        # boot ends before the graphics driver is up.
+        package = lib.mkDefault (
+          (pkgs.plymouth.override { systemd = config.boot.initrd.systemd.package; }).overrideAttrs (old: {
+            patches = old.patches ++ [ ./plymouth/keyboard-removed.patch ];
+          })
+        );
         theme = lib.mkDefault "halfling";
         themePackages = [
           (pkgs.callPackage ./plymouth/theme.nix {
