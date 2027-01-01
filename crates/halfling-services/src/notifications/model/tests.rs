@@ -505,3 +505,44 @@ fn a_recordings_hold_is_not_do_not_disturb_and_does_not_outlive_it() {
     fresh.notify(note(), 0, -1, ":1.5", scene.now);
     assert_eq!(fresh.popups().len(), 1);
 }
+
+#[test]
+fn a_private_message_says_only_that_there_is_one() {
+    let mut scene = Scene::new();
+    let message = Notification {
+        app_name: "Element".into(),
+        desktop_entry: Some("element-desktop".into()),
+        app_icon: Some("/tmp/avatar.png".into()),
+        image_path: Some("/tmp/avatar.png".into()),
+        summary: "Somebody".into(),
+        body: Body {
+            markup: "secret".into(),
+            text: "secret".into(),
+            has_links: false,
+        },
+        ..Notification::default()
+    };
+    let id = scene.send(message.clone());
+    let other = scene.send(note());
+    let private = |all, app: &str| Private {
+        all,
+        apps: vec![app.into()],
+    };
+    for by in ["Element-Desktop", "element"] {
+        scene.center.set_private(private(false, by));
+        for shown in [scene.center.popups(), scene.center.history()] {
+            let said = format!("{shown:?}");
+            assert!(said.contains("New message") && said.contains("Element"));
+            for word in ["Somebody", "secret", "avatar"] {
+                assert!(!said.contains(word), "{said}");
+            }
+        }
+        assert_eq!(scene.center.get(other).unwrap().notification.summary, "s");
+    }
+    scene.center.set_private(private(true, "x"));
+    assert_ne!(scene.center.get(other).unwrap().notification.summary, "s");
+    // It is only not shown.
+    scene.center.set_private(Private::default());
+    let shown = scene.center.get(id).unwrap();
+    assert_eq!(shown.notification.summary, "Somebody");
+}

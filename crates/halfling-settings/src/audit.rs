@@ -98,6 +98,8 @@ fn sample() -> Config {
             timeout_ms: 5000,
             max_visible: 3,
             history_max: 50,
+            hide_content: true,
+            hide_content_apps: d.notifications.hide_content_apps,
         },
         launcher: Launcher {
             terminal: d.launcher.terminal,

@@ -18,7 +18,7 @@ use super::markup;
 use super::model::{Notification, Signal};
 
 /// Who it is from. No bus name looks like this.
-const SENDER: &str = "halfling";
+pub(super) const SENDER: &str = "halfling";
 
 /// What halfling has to say.
 #[derive(Debug, Clone, Default)]

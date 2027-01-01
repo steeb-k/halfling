@@ -45,6 +45,47 @@ impl Notification {
     }
 }
 
+/// Whose notifications are shown without what is in them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Private {
+    pub all: bool,
+    /// Names of desktop files without `.desktop`, or of applications.
+    pub apps: Vec<String>,
+}
+
+/// In place of a summary that is not shown.
+const HIDDEN: &str = "New message";
+
+impl Private {
+    fn covers(&self, notification: &Notification) -> bool {
+        let names = [
+            notification.desktop_entry.as_deref(),
+            Some(notification.app_name.as_str()),
+        ];
+        self.all
+            || self.apps.iter().any(|app| {
+                let app = app.to_lowercase();
+                names
+                    .iter()
+                    .flatten()
+                    .any(|name| name.trim_end_matches(".desktop").to_lowercase() == app)
+            })
+    }
+}
+
+/// `n` without who wrote, what, or a picture of either.
+fn redacted(n: &Notification) -> Notification {
+    Notification {
+        summary: HIDDEN.into(),
+        body: Body::default(),
+        image: None,
+        image_path: None,
+        // A path may be to the picture of a person.
+        app_icon: n.app_icon.clone().filter(|icon| !icon.contains('/')),
+        ..n.clone()
+    }
+}
+
 /// Why a notification ended, with the specification's numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -143,6 +184,7 @@ pub struct Shown {
 #[derive(Debug, Default)]
 pub struct Center {
     limits: Limits,
+    private: Private,
     entries: Vec<Entry>,
     last_id: u32,
     count: u64,
@@ -577,12 +619,26 @@ impl Center {
         }
     }
 
+    pub fn set_private(&mut self, private: Private) {
+        self.private = private;
+    }
+
     fn describe(&self, entry: &Entry) -> Shown {
+        // halfling's own have nobody's messages in them.
+        let hidden = entry.sender != super::own::SENDER && self.private.covers(&entry.notification);
         Shown {
-            notification: entry.notification.clone(),
+            notification: if hidden {
+                Rc::new(redacted(&entry.notification))
+            } else {
+                entry.notification.clone()
+            },
             live: !entry.sender_gone,
             unread: entry.listed && !entry.seen,
         }
+    }
+
+    pub fn get(&self, id: u32) -> Option<Shown> {
+        self.position(id).map(|at| self.describe(&self.entries[at]))
     }
 
     /// The popups on screen, the newest first. Only critical ones while held.

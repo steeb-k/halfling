@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 pub use halfling_ipc::notification::{Action, Entry, Urgency};
 pub use image::Image;
 pub use markup::Body;
-pub use model::{DEFAULT, Limits, Notification, Shown, grouped};
+pub use model::{DEFAULT, Limits, Notification, Private, Shown, grouped};
 pub use own::{Post, Slot};
 
 use crate::Subscription;
@@ -177,6 +177,18 @@ impl Notifications {
 
     pub fn configure(&self, limits: Limits) {
         self.act(|center, now| ((), center.set_limits(limits, now)));
+    }
+
+    /// Whose contents are not shown, from now on and of those there are.
+    pub fn set_private(&self, private: Private) {
+        self.act(|center, _| {
+            center.set_private(private);
+            ((), Vec::new())
+        });
+    }
+
+    pub fn get(&self, id: u32) -> Option<Shown> {
+        self.0.center.borrow().get(id)
     }
 
     /// Holds popups back as Do Not Disturb does, without being it: nothing is

@@ -389,6 +389,12 @@ pub struct Notifications {
     /// Notifications kept in the list.
     #[serde(deserialize_with = "history_max")]
     pub history_max: u32,
+    /// Notifications say only that there is a message, and from which
+    /// application: neither who wrote nor what.
+    pub hide_content: bool,
+    /// The same for these applications alone, by the names of their desktop
+    /// files without `.desktop`, or by the names they give themselves.
+    pub hide_content_apps: Vec<String>,
 }
 
 impl Default for Notifications {
@@ -398,6 +404,8 @@ impl Default for Notifications {
             timeout_ms: 5000,
             max_visible: 3,
             history_max: 50,
+            hide_content: false,
+            hide_content_apps: Vec::new(),
         }
     }
 }

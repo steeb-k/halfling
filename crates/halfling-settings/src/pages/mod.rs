@@ -220,7 +220,7 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
             keys
         }
         SettingsPage::Launcher => listed(launcher::SETTINGS),
-        SettingsPage::Notifications => listed(notifications::SETTINGS),
+        SettingsPage::Notifications => notifications::keys(),
         SettingsPage::Clipboard => listed(clipboard::SETTINGS),
         SettingsPage::Capture => listed(capture::SETTINGS),
         SettingsPage::Keyboard => {

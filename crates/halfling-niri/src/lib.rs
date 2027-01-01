@@ -137,6 +137,38 @@ pub struct Niri {
     socket: Option<PathBuf>,
 }
 
+/// What is looked at of a window to find an application's.
+struct Candidate<'a> {
+    id: u64,
+    app_id: &'a str,
+    /// When it last had the focus.
+    used: Option<(u64, u32)>,
+}
+
+/// Programs write their names with and without capitals, spaces and dashes.
+fn plain_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn window_of(windows: &[Candidate<'_>], names: &[String]) -> Option<u64> {
+    names
+        .iter()
+        .map(|name| plain_name(name))
+        .filter(|name| !name.is_empty())
+        .find_map(|name| {
+            let is = |window: &&Candidate<'_>| {
+                // `org.gnome.Nautilus` is also `Nautilus`.
+                let last = window.app_id.rsplit('.').next().unwrap_or_default();
+                plain_name(window.app_id) == name || plain_name(last) == name
+            };
+            let last_used = windows.iter().filter(is).max_by_key(|window| window.used)?;
+            Some(last_used.id)
+        })
+}
+
 impl Niri {
     /// Uses `$NIRI_SOCKET`.
     pub fn from_env() -> Self {
@@ -229,6 +261,28 @@ impl Niri {
         Ok(())
     }
 
+    /// Focuses the window last used of the application that goes by one of
+    /// these names, the first that has a window. False if none has. Blocks.
+    pub fn focus_named(&self, names: &[String]) -> io::Result<bool> {
+        let windows = match self.ask(niri_ipc::Request::Windows)? {
+            niri_ipc::Response::Windows(windows) => windows,
+            other => return Err(unexpected(&other)),
+        };
+        let windows: Vec<_> = windows
+            .iter()
+            .map(|window| Candidate {
+                id: window.id,
+                app_id: window.app_id.as_deref().unwrap_or_default(),
+                used: window.focus_timestamp.map(|at| (at.secs, at.nanos)),
+            })
+            .collect();
+        let Some(id) = window_of(&windows, names) else {
+            return Ok(false);
+        };
+        self.act(niri_ipc::Action::FocusWindow { id })
+            .map(|()| true)
+    }
+
     /// Has niri start a program, so that it is not halfling's child. Does not
     /// block. False if there is no niri to ask.
     /// Does nothing if the overview is closed.
@@ -280,5 +334,34 @@ impl Niri {
                 skip_animation: false,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Candidate, window_of};
+
+    #[test]
+    fn a_window_is_found_by_what_its_application_is_called() {
+        let window = |id, app_id, used: Option<u64>| Candidate {
+            id,
+            app_id,
+            used: used.map(|secs| (secs, 0)),
+        };
+        let windows = [
+            window(1, "org.gnome.Nautilus", Some(5)),
+            window(2, "Element", None),
+            window(3, "Element", Some(7)),
+            window(4, "Element", Some(2)),
+        ];
+        let find = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|&name| name.to_owned()).collect();
+            window_of(&windows, &names)
+        };
+        assert_eq!(find(&["org.gnome.Nautilus"]), Some(1));
+        assert_eq!(find(&["", "nautilus"]), Some(1));
+        // The one last used, by the first name that has any.
+        assert_eq!(find(&["im.riot.Riot", "Element"]), Some(3));
+        assert_eq!(find(&["firefox", ""]), None);
     }
 }

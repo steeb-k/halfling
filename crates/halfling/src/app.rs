@@ -148,6 +148,8 @@ pub enum Msg {
     /// The applications, as just read.
     Apps(Vec<App>),
     /// What came of a launch that took a while.
+    /// Start the application with this desktop file.
+    StartApp(String),
     Launched {
         id: String,
         name: String,
@@ -517,7 +519,11 @@ impl SimpleComponent for Shell {
             Msg::LauncherClicked => self.show_launcher(),
             Msg::Picker(message) => self.picker_asked(message),
             Msg::ClipboardChanged => self.picker.update(&self.services.clipboard.state()),
-            Msg::Apps(apps) => self.set_apps(apps),
+            Msg::Apps(apps) => {
+                self.set_apps(apps);
+                self.configure_notifications();
+            }
+            Msg::StartApp(id) => self.start(id, None),
             Msg::Launched { id, name, result } => self.launched(&id, &name, result),
             Msg::Generated(outcome) => self.generated(outcome),
             Msg::FilesChanged => {
@@ -1088,6 +1094,21 @@ impl Shell {
                 max_visible: config.max_visible as usize,
                 history_max: config.history_max as usize,
             });
+        // An application may go by its name instead of its desktop file's.
+        let hidden = &config.hide_content_apps;
+        let named = self.apps.iter().flat_map(|apps| apps.iter()).filter(|app| {
+            let id = app.id.trim_end_matches(".desktop");
+            hidden.iter().any(|name| name.eq_ignore_ascii_case(id))
+        });
+        let private = notifications::Private {
+            all: config.hide_content,
+            apps: hidden
+                .iter()
+                .cloned()
+                .chain(named.map(|app| app.name.clone()))
+                .collect(),
+        };
+        self.services.notifications.set_private(private);
         let weather = &self.config.weather;
         let place = weather.place().map(|(latitude, longitude)| Place {
             // The region is for telling cities apart when choosing.
@@ -1156,7 +1177,15 @@ impl Shell {
     fn notification_asked(&mut self, message: NotificationMsg) {
         let notifications = &self.services.notifications;
         match message {
-            NotificationMsg::Activate(id) => notifications.activate(id),
+            NotificationMsg::Activate(id) => {
+                let shown = notifications.get(id);
+                // First: a window it opens for this is then the one in front.
+                notifications.activate(id);
+                self.center.hide();
+                if let Some(shown) = shown {
+                    self.go_to_sender(&shown);
+                }
+            }
             NotificationMsg::Invoke(id, key) => notifications.invoke(id, &key),
             NotificationMsg::Dismiss(id) => {
                 notifications.dismiss(id);
@@ -1176,6 +1205,42 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// Brings the application a notification came from to the front. Without a
+    /// window it is started, unless it has been told of the click: then it
+    /// knows what to open.
+    fn go_to_sender(&self, shown: &notifications::Shown) {
+        let n = &shown.notification;
+        let entry = n.desktop_entry.as_deref().unwrap_or_default();
+        let entry = entry.trim_end_matches(".desktop");
+        // halfling's own has no window to go to.
+        if entry == halfling_config::logo::ICON_NAME {
+            return;
+        }
+        let app = self.apps.iter().flat_map(|apps| apps.iter()).find(|app| {
+            let id = app.id.trim_end_matches(".desktop");
+            if entry.is_empty() {
+                app.name == n.app_name
+            } else {
+                id.eq_ignore_ascii_case(entry)
+            }
+        });
+        let mut names = vec![entry.to_owned(), n.app_name.clone()];
+        names.extend(app.map(|app| app.name.clone()));
+        let told = shown.live && n.has_default();
+        let start = app.map(|app| app.id.clone()).filter(|_| !told);
+        let (niri, input) = (self.niri.clone(), self.input.clone());
+        std::thread::spawn(move || match niri.focus_named(&names) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Some(id) = start {
+                    // Fails only during shutdown.
+                    let _ = input.send(Msg::StartApp(id));
+                }
+            }
+            Err(error) => log::warn!("cannot go to the application: {error}"),
+        });
     }
 
     /// Writes the choice to the user's config and applies it at once. The

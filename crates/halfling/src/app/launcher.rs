@@ -170,6 +170,10 @@ impl Shell {
         if !self.launcher.visible() {
             return;
         }
+        self.start(id, action);
+    }
+
+    pub(super) fn start(&mut self, id: String, action: Option<&str>) {
         let Some(app) = self
             .apps
             .as_ref()
