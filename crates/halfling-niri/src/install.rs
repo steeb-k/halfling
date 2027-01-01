@@ -12,6 +12,7 @@ use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use halfling_config::capture::Dirs;
@@ -247,6 +248,9 @@ pub fn generate(
     // Before the lock: the answer may take a moment.
     crate::computer::fill(&mut niri.input.keyboard, computer);
     let niri = &niri;
+    // Generations of this program take turns first, however long that takes,
+    // so that only one of them at a time waits for the lock other programs see.
+    let _turn = (!request.dry_run).then(|| TURN.lock().unwrap_or_else(PoisonError::into_inner));
     // Held until the end: the shell and halflingctl may generate at once.
     let _lock = if request.dry_run {
         None
@@ -368,7 +372,11 @@ fn without_rejected(
     })
 }
 
-/// How long to wait for another generation, which takes well under a second.
+/// See where it is taken, in [`generate`].
+static TURN: Mutex<()> = Mutex::new(());
+
+/// How long to wait for another program's generation, which takes well under a
+/// second.
 const LOCK_PATIENCE: Duration = Duration::from_secs(3);
 
 /// Keeps other generators out of `dir` while the result lives. The directory
