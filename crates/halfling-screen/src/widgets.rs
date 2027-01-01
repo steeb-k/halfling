@@ -109,6 +109,7 @@ pub fn avatar(name: &str, picture: Option<&gdk::Texture>) -> adw::Avatar {
 
 pub fn status_label() -> gtk::Label {
     gtk::Label::builder()
+        .halign(gtk::Align::Center)
         .wrap(true)
         .max_width_chars(48)
         .justify(gtk::Justification::Center)

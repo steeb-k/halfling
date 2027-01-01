@@ -51,9 +51,10 @@ window.halfling-generated label {
     text-shadow: 0 0 4px rgb(0 0 0 / 90%);
 }
 
-/* The user's name is small and sits where bars run: a patch of the wallpaper's
-   own near black keeps them back from it, soft at the edges. */
-window.halfling-generated label.halfling-user-name {
+/* The user's name and what went wrong are small and sit where bars run: a patch
+   of the wallpaper's own near black keeps them back, soft at the edges. */
+window.halfling-generated label.halfling-user-name,
+window.halfling-generated label.error {
     padding: 0 8px;
     border-radius: 9999px;
     background-color: rgb(11 12 15 / 80%);
