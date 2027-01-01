@@ -8,7 +8,8 @@ The user navigating the overview (keys, binds, wheel, touchpad, pointer, touch,
 pen) keeps it armed: what their own input changes about the window in front is
 followed. While the window in front was mapped or activated in the last 5
 seconds when they came to it, or has a parent or a fixed height, it does not
-act, and it acts again once they have moved off.
+act, and it acts again once they have moved off. Coming back to such a window
+in the same overview, it does not act either, however old the window is by then.
 
 An IPC request, "OverviewSearchStream", is answered like "EventStream" and then
 sends {"ready":bool}, one per line: how it is now, and again on each change.
@@ -503,10 +504,10 @@ index 0e56191b..2a9a2257 100644
              is_fdo_idle_inhibited: Arc::new(AtomicBool::new(false)),
 diff --git a/src/overview_search.rs b/src/overview_search.rs
 new file mode 100644
-index 00000000..dadf297d
+index 00000000..58833666
 --- /dev/null
 +++ b/src/overview_search.rs
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,165 @@
 +//! When a key typed in the overview may be handed to a
 +//! `focus-on-type-in-overview` layer surface.
 +//!
@@ -539,8 +540,9 @@ index 00000000..dadf297d
 +pub struct Armed {
 +    /// The window in front, as the user left it.
 +    window: Option<MappedId>,
-+    /// Whether it might have been a prompt when it came to the front.
-+    prompt: bool,
++    /// Those that might have been a prompt when they came to the front. They
++    /// still may be when the user comes back to them, however long after.
++    prompts: Vec<MappedId>,
 +}
 +
 +/// Windows with a parent, or of a fixed height, which niri floats by default.
@@ -593,9 +595,10 @@ index 00000000..dadf297d
 +impl Niri {
 +    fn arm_overview_search(&mut self) {
 +        let front = self.layout.focus();
++        let prompt = front.filter(|mapped| may_be_a_prompt(mapped));
 +        self.overview_search = Some(Armed {
 +            window: front.map(Mapped::id),
-+            prompt: front.is_some_and(may_be_a_prompt),
++            prompts: prompt.map(Mapped::id).into_iter().collect(),
 +        });
 +    }
 +
@@ -614,7 +617,11 @@ index 00000000..dadf297d
 +        let window = front.map(Mapped::id);
 +        if armed.window != window {
 +            armed.window = window;
-+            armed.prompt = front.is_some_and(may_be_a_prompt);
++            if let Some(mapped) = front.filter(|mapped| may_be_a_prompt(mapped)) {
++                if !armed.prompts.contains(&mapped.id()) {
++                    armed.prompts.push(mapped.id());
++                }
++            }
 +        }
 +    }
 +
@@ -662,7 +669,8 @@ index 00000000..dadf297d
 +            let front = self.layout.focus();
 +            front.is_some_and(|mapped| is_dialog(mapped.toplevel()))
 +        };
-+        self.layout.is_overview_open() && !armed.prompt && !dialog()
++        let prompt = armed.window.is_some_and(|id| armed.prompts.contains(&id));
++        self.layout.is_overview_open() && !prompt && !dialog()
 +    }
 +}
 diff --git a/src/tests/key_repeat.rs b/src/tests/key_repeat.rs
@@ -706,10 +714,10 @@ index 8a635102..dda134b7 100644
  mod screenshot;
 diff --git a/src/tests/overview_search.rs b/src/tests/overview_search.rs
 new file mode 100644
-index 00000000..366b1573
+index 00000000..939031d4
 --- /dev/null
 +++ b/src/tests/overview_search.rs
-@@ -0,0 +1,899 @@
+@@ -0,0 +1,907 @@
 +//! `focus-on-type-in-overview` acts only in an overview that the user opened,
 +//! only while nothing has asked for the keyboard since, and not while the window
 +//! in front may be a prompt. The user navigating the overview is not asking.
@@ -1577,9 +1585,17 @@ index 00000000..366b1573
 +        assert!(!s.types(), "dialog: {dialog}");
 +        s.press(LEFT);
 +        assert!(s.types(), "dialog: {dialog}");
-+        // Still one when come back to.
++        // Still one when come back to, even if it is no longer new.
++        age(&mut s.f);
 +        s.press(RIGHT);
 +        assert!(!s.types(), "dialog: {dialog}");
++        s.press(LEFT);
++        assert!(s.types(), "dialog: {dialog}");
++        // Until the overview is opened again.
++        s.close();
++        s.action(Action::FocusColumnRight);
++        s.user_opens();
++        assert_eq!(s.types(), !dialog, "dialog: {dialog}");
 +    }
 +}
 +
