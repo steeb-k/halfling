@@ -49,6 +49,14 @@ let
       boot.consoleLogLevel = lib.mkDefault 6;
     }
   ];
+  # The login screen of an installer's GNOME, left enabled under halfling's.
+  gdm = evaluate [
+    {
+      programs.halfling.plymouth.enable = true;
+      programs.halfling.greeter.enable = true;
+      services.displayManager.gdm.enable = true;
+    }
+  ];
   bad = evaluate [
     {
       programs.halfling.plymouth.enable = true;
@@ -74,6 +82,8 @@ let
       "light: not quiet" = !has light "quiet" && light.boot.consoleLogLevel == 4;
       "own theme wins" = own.boot.plymouth.theme == "spinner";
       "own log level wins" = own.boot.consoleLogLevel == 6;
+      "greetd over GDM: somebody ends the splash" =
+        lib.elem "multi-user.target" gdm.systemd.services.plymouth-quit.wantedBy;
       "bad accent refused" = lib.any (lib.hasInfix "appearance.accent") (failed bad);
     }
   );

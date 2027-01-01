@@ -369,8 +369,15 @@ in
       # default.
       boot.consoleLogLevel = lib.mkIf cfg.plymouth.quiet (lib.mkOverride 1100 3);
 
-      # The login screen waits for Plymouth to end, and Plymouth's own unit sets
-      # no limit: a splash that hangs would leave no way to log in. One that does
+      # greetd waits for Plymouth to end but never tells it to: this unit does.
+      # NixOS's GDM module takes it out of the boot, as GDM does it itself. With
+      # GDM still enabled and greetd in its place, nobody would, and the boot
+      # would wait for good.
+      systemd.services.plymouth-quit.wantedBy = lib.mkIf (
+        config.services.greetd.enable && !config.services.greetd.greeterManagesPlymouth
+      ) (lib.mkForce [ "multi-user.target" ]);
+
+      # Plymouth's own unit sets no limit to that wait: a splash that hangs would leave no way to log in. One that does
       # is killed, which also frees the display. Not at shutdown, where this unit
       # is stopped too and another Plymouth shows the splash.
       systemd.services.plymouth-quit-wait.serviceConfig = {

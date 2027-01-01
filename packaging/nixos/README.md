@@ -61,7 +61,15 @@ either case.
 
 halfling's logo, with the slide of the H moving, while the computer starts and shuts
 down, and the passphrase prompt for an encrypted disk in the same look. It is off
-until you ask for it. One line, next to `programs.halfling.enable`:
+until you ask for it.
+
+**New, and not yet proven on real hardware.** On one laptop the start stopped for
+good at "Hold until boot process finishes up", before the login screen. Update
+halfling before you turn it on, and know the ways past a start that hangs: choose
+the previous generation in the boot menu, or press `e` there and add
+`plymouth.enable=0` to the line.
+
+One line, next to `programs.halfling.enable`:
 
 ```nix
 programs.halfling.plymouth.enable = true;
