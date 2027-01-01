@@ -3,6 +3,7 @@
 
 mod calendar;
 mod media;
+mod weather;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,7 +11,7 @@ use std::rc::Rc;
 use chrono::Local;
 use gtk::accessible::Property;
 use gtk::prelude::*;
-use halfling_config::strftime;
+use halfling_config::{WeatherUnits, strftime};
 use halfling_services::media::State;
 use halfling_services::zone::{self, Time};
 
@@ -18,6 +19,7 @@ use crate::app::Msg;
 use crate::bar::clock::Ticker;
 use calendar::Calendar;
 use media::MediaCard;
+use weather::WeatherCard;
 
 /// What a finger can hit.
 pub const TARGET: i32 = 44;
@@ -43,6 +45,7 @@ struct Now {
     date: gtk::Label,
     /// The time in the zone of the bar's clock, if that is another.
     other: gtk::Label,
+    weather: WeatherCard,
     calendar: Calendar,
     half_days: Cell<bool>,
     zone: RefCell<String>,
@@ -84,6 +87,7 @@ impl Now {
         }
         self.card.update_property(&[Property::Label(&words)]);
         self.calendar.set_today(here.at.date_naive());
+        self.weather.redraw();
     }
 }
 
@@ -99,7 +103,6 @@ impl Side {
     pub fn new(shell: &relm4::Sender<Msg>) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
         root.set_width_request(WIDTH);
-        // What is to come beside the clock goes in this row.
         let top = gtk::Box::new(gtk::Orientation::Horizontal, SPACING);
         top.set_homogeneous(true);
         let clock = gtk::Box::builder()
@@ -133,7 +136,9 @@ impl Side {
         clock.append(&line);
         clock.append(&date);
         clock.append(&other);
+        let weather = WeatherCard::new(shell);
         top.append(&clock);
+        top.append(&weather.root);
         root.append(&top);
 
         let calendar = Calendar::new(Local::now().date_naive());
@@ -148,6 +153,7 @@ impl Side {
                 half,
                 date,
                 other,
+                weather,
                 calendar,
                 half_days: Cell::new(false),
                 zone: RefCell::default(),
@@ -158,7 +164,8 @@ impl Side {
     }
 
     /// The hours are counted as on the bar's clock.
-    pub fn configure(&self, clock: &halfling_config::Clock) {
+    pub fn configure(&self, clock: &halfling_config::Clock, units: WeatherUnits) {
+        self.now.weather.configure(units);
         self.now
             .half_days
             .set(strftime::has_half_days(&clock.format));
@@ -167,7 +174,8 @@ impl Side {
     }
 
     /// The panel opens: at today.
-    pub fn open(&mut self, media: &State) {
+    pub fn open(&mut self, media: &State, weather: &halfling_services::weather::State) {
+        self.now.weather.show(weather);
         self.now.show();
         self.now.calendar.go_to_today();
         self.media.show(media);
@@ -179,6 +187,10 @@ impl Side {
 
     pub fn close(&mut self) {
         self.ticker = None;
+    }
+
+    pub fn show_weather(&self, weather: &halfling_services::weather::State) {
+        self.now.weather.show(weather);
     }
 
     pub fn show_media(&self, media: &State) {

@@ -14,6 +14,7 @@
   niri,
   greetd,
   runtimeShell,
+  curl,
   wf-recorder,
   ffmpeg_8,
   gnome,
@@ -88,9 +89,11 @@ rustPlatform.buildRustPackage {
       lib.makeBinPath [
         recorder
         ffmpeg_8
+        curl
       ]
     }
-    wrapGApp $out/bin/halfling-settings
+    # curl asks for the weather, and for the cities to choose from.
+    wrapGApp $out/bin/halfling-settings --prefix PATH : ${lib.makeBinPath [ curl ]}
     wrapGApp $out/bin/halfling-lock
     wrapGApp $out/bin/halfling-greeter
     wrapGApp $out/bin/halfling-terminal

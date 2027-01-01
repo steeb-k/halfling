@@ -8,6 +8,7 @@ pub mod bluetooth;
 pub mod capture;
 pub mod clipboard;
 pub mod clock;
+mod clock_weather;
 pub mod displays;
 pub mod gestures;
 mod hotspot;
@@ -126,7 +127,7 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Appearance => ("Appearance", "preferences-desktop-appearance-symbolic"),
         SettingsPage::Wallpaper => ("Wallpaper", "preferences-desktop-wallpaper-symbolic"),
         SettingsPage::Bar => ("Bar", "view-continuous-symbolic"),
-        SettingsPage::Clock => ("Clock", "preferences-system-time-symbolic"),
+        SettingsPage::Clock => ("Clock and weather", "preferences-system-time-symbolic"),
         SettingsPage::Windows => ("Windows and layout", "view-dual-symbolic"),
         SettingsPage::Rules => ("Window rules", "focus-windows-symbolic"),
         SettingsPage::Shortcuts => (
@@ -199,7 +200,7 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
             keys.extend(bar::PARTS.iter().map(|part| part.0.to_vec()));
             keys
         }
-        SettingsPage::Clock => listed(clock::SETTINGS),
+        SettingsPage::Clock => clock::keys(),
         SettingsPage::Windows => {
             let mut keys = listed(windows::settings());
             keys.extend(

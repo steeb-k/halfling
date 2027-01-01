@@ -20,6 +20,7 @@ pub mod strftime;
 pub mod terminal;
 pub mod wallpaper;
 pub mod watch;
+mod weather;
 pub mod xkb;
 
 pub use accent::Accent;
@@ -35,6 +36,7 @@ pub use schema::{
 };
 pub use terminal::{CursorShape, Terminal, TerminalAnimation};
 pub use wallpaper::Wallpaper;
+pub use weather::{Weather, WeatherUnits};
 
 impl Config {
     /// The config as TOML, for `halflingctl config show`.

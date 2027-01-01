@@ -229,6 +229,17 @@ window.halfling-notification-center {
     font-feature-settings: "tnum";
 }
 
+.halfling-notification-center button.cp-weather {
+    padding: 8px 12px 12px;
+    font-weight: normal;
+}
+
+.halfling-notification-center .cp-temperature {
+    font-size: 30px;
+    font-weight: 300;
+    font-feature-settings: "tnum";
+}
+
 .halfling-notification-center .cp-calendar {
     padding: 8px;
 }

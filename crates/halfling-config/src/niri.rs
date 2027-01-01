@@ -247,7 +247,7 @@ pub enum TapButtonMap {
     LeftMiddleRight,
 }
 
-fn number_in<'de, D: Deserializer<'de>>(
+pub(crate) fn number_in<'de, D: Deserializer<'de>>(
     deserializer: D,
     what: &str,
     range: std::ops::RangeInclusive<f64>,

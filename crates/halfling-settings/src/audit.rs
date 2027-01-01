@@ -49,6 +49,12 @@ fn sample() -> Config {
             font: d.appearance.font,
             accent: d.appearance.accent,
         },
+        weather: Weather {
+            city: d.weather.city,
+            latitude: Some(1.5),
+            longitude: Some(2.5),
+            units: d.weather.units,
+        },
         bar: Bar {
             enabled: true,
             position: d.bar.position,

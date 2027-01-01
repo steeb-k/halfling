@@ -11,9 +11,9 @@ use gtk::accessible::Property;
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
-use halfling_config::Bar;
-use halfling_services::media;
+use halfling_config::{Bar, WeatherUnits};
 use halfling_services::notifications::{State, grouped};
+use halfling_services::{media, weather};
 use relm4::adw;
 
 use super::card::Card;
@@ -355,13 +355,13 @@ impl NotificationCenter {
     }
 
     /// At the bar's clock.
-    pub fn configure(&mut self, bar: &Bar) {
+    pub fn configure(&mut self, bar: &Bar, units: WeatherUnits) {
         layer::anchor(&self.window, &clock_edges(bar));
         self.bar = (
             i32::try_from(bar.size).unwrap_or(0),
             bar.position.is_vertical(),
         );
-        self.side.configure(&bar.clock);
+        self.side.configure(&bar.clock, units);
     }
 
     pub fn visible(&self) -> bool {
@@ -416,6 +416,7 @@ impl NotificationCenter {
         &mut self,
         state: &State,
         media: &media::State,
+        weather: &weather::State,
         screen: Option<(i32, i32)>,
         list: bool,
     ) {
@@ -426,7 +427,7 @@ impl NotificationCenter {
             self.had_focus.set(false);
             self.unfolded.clear();
             self.arrange(screen.unwrap_or((1280, 800)), list);
-            self.side.open(media);
+            self.side.open(media, weather);
             self.side_scrolled.vadjustment().set_value(0.0);
             self.scrolled.vadjustment().set_value(0.0);
         }
@@ -448,6 +449,12 @@ impl NotificationCenter {
     pub fn show_media(&self, media: &media::State) {
         if self.visible() {
             self.side.show_media(media);
+        }
+    }
+
+    pub fn show_weather(&self, weather: &weather::State) {
+        if self.visible() {
+            self.side.show_weather(weather);
         }
     }
 

@@ -15,6 +15,7 @@ use crate::power::Power;
 use crate::strftime;
 use crate::terminal::Terminal;
 use crate::wallpaper::Wallpaper;
+use crate::weather::Weather;
 
 /// Smallest and largest bar thickness accepted, in logical pixels.
 const BAR_SIZES: std::ops::RangeInclusive<u32> = 16..=256;
@@ -39,6 +40,7 @@ pub struct Config {
     pub wallpaper: Wallpaper,
     pub gestures: Gestures,
     pub terminal: Terminal,
+    pub weather: Weather,
     pub niri: Niri,
 }
 

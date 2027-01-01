@@ -969,6 +969,7 @@ mod tests {
             .iter()
             .chain(pages::bar::SETTINGS)
             .chain(pages::clock::SETTINGS)
+            .chain(pages::clock::UNITS)
             .chain(pages::notifications::SETTINGS)
             .chain(pages::launcher::SETTINGS)
             .chain(pages::clipboard::SETTINGS)

@@ -28,6 +28,7 @@ mod secret;
 pub mod step;
 mod store;
 pub mod wallpaper;
+pub mod weather;
 pub mod zone;
 
 use std::fmt;
@@ -96,6 +97,7 @@ pub struct Services {
     pub notifications: notifications::Notifications,
     pub clipboard: clipboard::Clipboard,
     pub media: media::Media,
+    pub weather: weather::Weather,
 }
 
 impl Services {
@@ -114,6 +116,7 @@ impl Services {
             notifications: notifications::Notifications::new(state_dir),
             clipboard: clipboard::Clipboard::new(state_dir),
             media: media::Media::new(),
+            weather: weather::Weather::new(),
         }
     }
 

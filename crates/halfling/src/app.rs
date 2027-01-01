@@ -61,6 +61,7 @@ use crate::session_lock::SessionLock;
 use crate::style::Styles;
 use crate::tray;
 use halfling_config::watch;
+use halfling_services::weather::Place;
 
 /// The settings application's program.
 const SETTINGS: &str = "halfling-settings";
@@ -99,6 +100,9 @@ pub enum Msg {
     /// What is playing changed.
     MediaChanged,
     Media(MediaMsg),
+    WeatherChanged,
+    /// The weather in the panel was pressed.
+    WeatherClicked,
     /// The bar's clock, with its bell, was pressed, then clicked.
     NotificationsPressed,
     NotificationsClicked,
@@ -233,7 +237,7 @@ pub struct Shell {
     system: RealSystem,
     session_lock: SessionLock,
     started: Instant,
-    _subscriptions: [Subscription; 9],
+    _subscriptions: [Subscription; 10],
 }
 
 /// What niri's files depend on.
@@ -462,6 +466,15 @@ impl SimpleComponent for Shell {
             Msg::NotificationsChanged => self.notifications_changed(),
             Msg::Notification(message) => self.notification_asked(message),
             Msg::MediaChanged => self.center.show_media(&self.services.media.state()),
+            Msg::WeatherChanged => self.center.show_weather(&self.services.weather.state()),
+            Msg::WeatherClicked => {
+                self.center.hide();
+                if let Response::Error { message } =
+                    self.open_settings(Some(SettingsPage::Clock), &[])
+                {
+                    log::error!("{message}");
+                }
+            }
             Msg::Media(MediaMsg::Control(control)) => self.services.media.control(control),
             Msg::Media(MediaMsg::NextPlayer) => self.services.media.next_player(),
             Msg::NotificationsPressed => {
@@ -977,9 +990,11 @@ impl Shell {
         }
         self.close_others(Panel::Notifications);
         let screen = focused_screen(&self.snapshot);
+        self.services.weather.look();
         self.center.show(
             &self.services.notifications.state(),
             &self.services.media.state(),
+            &self.services.weather.state(),
             screen,
             list,
         );
@@ -1051,7 +1066,15 @@ impl Shell {
                 max_visible: config.max_visible as usize,
                 history_max: config.history_max as usize,
             });
-        self.center.configure(&self.config.bar);
+        let weather = &self.config.weather;
+        let place = weather.place().map(|(latitude, longitude)| Place {
+            // The region is for telling cities apart when choosing.
+            name: weather.city.split(',').next().unwrap_or_default().into(),
+            latitude,
+            longitude,
+        });
+        self.services.weather.set_place(place);
+        self.center.configure(&self.config.bar, weather.units);
     }
 
     fn notification_indicator(&self) -> Update {
@@ -1530,7 +1553,7 @@ impl Shell {
 }
 
 /// Sends the changes of the services to the shell.
-fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 9] {
+fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 10] {
     // A failed send happens only during shutdown.
     let send = |input: relm4::Sender<Msg>| {
         move |update| {
@@ -1542,6 +1565,7 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
     let notifications = input.clone();
     let clipboard = input.clone();
     let media = input.clone();
+    let weather = input.clone();
     [
         services
             .audio
@@ -1572,6 +1596,9 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
         }),
         services.media.subscribe(move |_| {
             let _ = media.send(Msg::MediaChanged);
+        }),
+        services.weather.subscribe(move |_| {
+            let _ = weather.send(Msg::WeatherChanged);
         }),
     ]
 }

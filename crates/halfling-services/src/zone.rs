@@ -123,10 +123,7 @@ mod tests {
             zone("/etc/zoneinfo/America/Denver").as_deref(),
             Some("America/Denver")
         );
-        assert_eq!(
-            zone("../usr/share/zoneinfo/UTC").as_deref(),
-            Some("UTC")
-        );
+        assert_eq!(zone("../usr/share/zoneinfo/UTC").as_deref(), Some("UTC"));
         assert_eq!(zone("/etc/elsewhere"), None);
         let table = "# a comment\nDE\t+5230+01322\tEurope/Berlin\tmost of it\nAD\t+4230+00131\tEurope/Andorra\nbad\n";
         let names: Vec<_> = in_table(table).into_iter().collect();

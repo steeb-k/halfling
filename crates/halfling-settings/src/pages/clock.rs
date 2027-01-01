@@ -1,10 +1,13 @@
-//! The clock on the bar, and the panel behind it.
+//! The clock on the bar, and the weather in the panel behind it.
 
 use std::rc::Rc;
 
 use adw::prelude::*;
 
+use halfling_config::WeatherUnits;
+
 use super::View;
+use super::clock_weather::{self, City};
 use crate::bind::{Group, Kind, Options, Setting};
 use crate::store::Store;
 
@@ -36,10 +39,45 @@ pub const SETTINGS: &[Setting] = &[
     },
 ];
 
+pub const UNITS: &[Setting] = &[Setting {
+    key: &["weather", "units"],
+    title: "Temperatures",
+    subtitle: "",
+    kind: Kind::Choice {
+        options: Options::Fixed(&[
+            ("auto", "As the language and region have it"),
+            ("celsius", "Celsius"),
+            ("fahrenheit", "Fahrenheit"),
+        ]),
+        get: |config| {
+            match config.weather.units {
+                WeatherUnits::Auto => "auto",
+                WeatherUnits::Celsius => "celsius",
+                WeatherUnits::Fahrenheit => "fahrenheit",
+            }
+            .into()
+        },
+    },
+}];
+
+pub fn keys() -> Vec<Vec<&'static str>> {
+    let mut keys = super::listed(SETTINGS.iter().chain(UNITS));
+    keys.extend(clock_weather::KEYS.map(<[_]>::to_vec));
+    keys
+}
+
 pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let page = adw::PreferencesPage::new();
-    let clock = Group::new(store, "Clock", written);
+    let clock = Group::new(store, "Clock", written.clone());
     clock.add_all(SETTINGS);
     page.add(&clock.widget);
-    View::groups(&page, vec![clock])
+    let city = City::new(store, written.clone());
+    page.add(&city.widget);
+    let units = Group::new(store, "", written);
+    units.add_all(UNITS);
+    units.widget.add(&clock_weather::credit());
+    page.add(&units.widget);
+    let mut view = View::groups(&page, vec![clock, units]);
+    view.also_apply(move || city.show());
+    view
 }
