@@ -4,6 +4,7 @@ mod app;
 mod bar;
 mod capture;
 mod clipboard;
+mod clock_panel;
 mod display_change;
 mod idle;
 mod launcher;

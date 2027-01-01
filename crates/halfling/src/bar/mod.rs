@@ -1,6 +1,6 @@
 //! One bar window on one monitor, holding the modules named in the config.
 
-mod clock;
+pub mod clock;
 mod launcher;
 pub mod notifications;
 pub mod recording;
@@ -114,6 +114,8 @@ fn create(module: Module, context: &Context) -> Option<Box<dyn BarModule>> {
         Module::Clock => Box::new(clock::Clock::new(context)),
         Module::Status => Box::new(status::Status::new(context)),
         Module::Tray => Box::new(tray::Tray::new(context)),
+        // The clock has the bell.
+        Module::Notifications if context.config.part_of(Module::Clock).is_some() => return None,
         Module::Notifications => Box::new(notifications::Notifications::new(context)),
         Module::Launcher => Box::new(launcher::Launcher::new(context)),
     })

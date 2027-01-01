@@ -46,6 +46,7 @@ use crate::bar::{BarInit, BarWindow, Update, notifications::Indicator};
 use crate::capture::CaptureMsg;
 use crate::capture::record::machine::Reason;
 use crate::clipboard::{Picker, PickerMsg};
+use crate::clock_panel::MediaMsg;
 use crate::display_change::Pending;
 use crate::idle;
 use crate::launcher::{Launcher, LauncherMsg};
@@ -95,7 +96,10 @@ pub enum Msg {
     NotificationsChanged,
     /// Something was asked for in a popup or in the list.
     Notification(NotificationMsg),
-    /// The bar's notification button was pressed, then clicked.
+    /// What is playing changed.
+    MediaChanged,
+    Media(MediaMsg),
+    /// The bar's clock, with its bell, was pressed, then clicked.
     NotificationsPressed,
     NotificationsClicked,
     /// Something was asked for in the quick settings panel.
@@ -229,7 +233,7 @@ pub struct Shell {
     system: RealSystem,
     session_lock: SessionLock,
     started: Instant,
-    _subscriptions: [Subscription; 8],
+    _subscriptions: [Subscription; 9],
 }
 
 /// What niri's files depend on.
@@ -457,13 +461,18 @@ impl SimpleComponent for Shell {
             }
             Msg::NotificationsChanged => self.notifications_changed(),
             Msg::Notification(message) => self.notification_asked(message),
+            Msg::MediaChanged => self.center.show_media(&self.services.media.state()),
+            Msg::Media(MediaMsg::Control(control)) => self.services.media.control(control),
+            Msg::Media(MediaMsg::NextPlayer) => self.services.media.next_player(),
             Msg::NotificationsPressed => {
                 self.center_click
                     .press(self.center.visible(), Instant::now());
             }
             Msg::NotificationsClicked => {
                 if self.center_click.click(self.center.visible()) {
-                    self.show_center();
+                    // On a narrow screen, whichever there is a reason for.
+                    let unread = self.services.notifications.state().unread > 0;
+                    self.show_center(unread);
                 } else {
                     self.center.hide();
                 }
@@ -960,12 +969,20 @@ impl Shell {
         self.panel.show(power);
     }
 
-    fn show_center(&mut self) {
+    /// Opens the panel behind the clock, where it is narrow with the list on top
+    /// or the calendar.
+    fn show_center(&mut self, list: bool) {
         if self.session_lock.is_locked() {
             return;
         }
         self.close_others(Panel::Notifications);
-        self.center.show(&self.services.notifications.state());
+        let screen = focused_screen(&self.snapshot);
+        self.center.show(
+            &self.services.notifications.state(),
+            &self.services.media.state(),
+            screen,
+            list,
+        );
     }
 
     /// Only one panel is open at a time.
@@ -1012,10 +1029,10 @@ impl Shell {
         self.popups.set_position(panels::popup_position(
             self.config.notifications.position,
             open,
-            self.config.bar.position,
+            &self.config.bar,
         ));
         let notifications = &self.services.notifications;
-        notifications.set_list_open(self.center.visible());
+        notifications.set_list_open(self.center.lists());
         notifications.set_held(open.is_some() || self.session_lock.locked);
     }
 
@@ -1034,7 +1051,7 @@ impl Shell {
                 max_visible: config.max_visible as usize,
                 history_max: config.history_max as usize,
             });
-        self.center.set_bar(self.config.bar.position);
+        self.center.configure(&self.config.bar);
     }
 
     fn notification_indicator(&self) -> Update {
@@ -1066,8 +1083,9 @@ impl Shell {
     fn notifications_request(&mut self, action: NotificationAction) -> Response {
         let notifications = &self.services.notifications;
         match action {
-            NotificationAction::Toggle if self.center.visible() => self.center.hide(),
-            NotificationAction::Toggle | NotificationAction::Show => self.show_center(),
+            // With the calendar over it, the list is still to come.
+            NotificationAction::Toggle if self.center.lists() => self.center.hide(),
+            NotificationAction::Toggle | NotificationAction::Show => self.show_center(true),
             NotificationAction::Hide => self.center.hide(),
             NotificationAction::List => {
                 let state = notifications.state();
@@ -1101,6 +1119,9 @@ impl Shell {
             NotificationMsg::OpenLink(uri) => session::open_link(&self.niri, &uri),
             NotificationMsg::Hover(id, hovered) => notifications.hover(id, hovered),
             NotificationMsg::Clear => notifications.clear(),
+            NotificationMsg::Fold(app) => self.center.fold(&app, &notifications.state()),
+            // Whether the list is on screen is looked at after every message.
+            NotificationMsg::Turned => {}
             NotificationMsg::DoNotDisturb(on) => notifications.set_do_not_disturb(on),
             NotificationMsg::Close => self.center.hide(),
             NotificationMsg::FocusLost => {
@@ -1509,7 +1530,7 @@ impl Shell {
 }
 
 /// Sends the changes of the services to the shell.
-fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 8] {
+fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 9] {
     // A failed send happens only during shutdown.
     let send = |input: relm4::Sender<Msg>| {
         move |update| {
@@ -1520,6 +1541,7 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
         std::array::from_fn(|_| send(input.clone()));
     let notifications = input.clone();
     let clipboard = input.clone();
+    let media = input.clone();
     [
         services
             .audio
@@ -1548,6 +1570,9 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
         services.clipboard.subscribe(move |_| {
             let _ = clipboard.send(Msg::ClipboardChanged);
         }),
+        services.media.subscribe(move |_| {
+            let _ = media.send(Msg::MediaChanged);
+        }),
     ]
 }
 
@@ -1560,6 +1585,18 @@ fn answer(result: Result<Response, Error>) -> Response {
             Error::Invalid(_) => Response::Error { message },
         }
     })
+}
+
+/// The size of the screen niri has focused, where a panel opens.
+fn focused_screen(snapshot: &Snapshot) -> Option<(i32, i32)> {
+    let monitors = gdk::Display::default()?.monitors();
+    let monitors: Vec<gdk::Monitor> = monitors.iter().filter_map(Result::ok).collect();
+    let focused = snapshot.focused().map(|(name, _)| name);
+    let monitor = monitors
+        .iter()
+        .find(|monitor| monitor.connector().as_deref() == focused)
+        .or(monitors.first())?;
+    Some((monitor.geometry().width(), monitor.geometry().height()))
 }
 
 /// What niri says about the output shown on this monitor.

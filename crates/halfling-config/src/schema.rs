@@ -118,6 +118,27 @@ pub struct Bar {
     pub clock: Clock,
 }
 
+/// Which part of the bar something is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Start,
+    Center,
+    End,
+}
+
+impl Bar {
+    /// Where the bar has this.
+    pub fn part_of(&self, module: Module) -> Option<Part> {
+        [
+            (&self.start, Part::Start),
+            (&self.center, Part::Center),
+            (&self.end, Part::End),
+        ]
+        .into_iter()
+        .find_map(|(modules, part)| modules.contains(&module).then_some(part))
+    }
+}
+
 impl Default for Bar {
     fn default() -> Self {
         Self {
@@ -126,7 +147,7 @@ impl Default for Bar {
             size: 32,
             start: vec![Module::Workspaces, Module::WindowTitle],
             center: vec![Module::Clock],
-            end: vec![Module::Tray, Module::Notifications, Module::Status],
+            end: vec![Module::Tray, Module::Status],
             clock: Clock::default(),
         }
     }
@@ -155,12 +176,14 @@ impl Position {
 pub enum Module {
     Workspaces,
     WindowTitle,
+    /// With the notification bell; opens the calendar, media and notifications.
     Clock,
     /// Network, Bluetooth, volume and battery.
     Status,
     /// Icons of the applications that offer one (StatusNotifierItem).
     Tray,
-    /// Whether there are unread notifications; opens the list.
+    /// The bell, for a bar without a clock. Beside a clock it shows nothing, as
+    /// the clock has it.
     Notifications,
     /// A button that opens the launcher.
     Launcher,

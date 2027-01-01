@@ -1,9 +1,10 @@
-//! The clock. It wakes only when its text can change.
+//! The clock, with the notification bell. It wakes only when its text can change.
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
+use gtk::accessible::Property;
 use gtk::glib;
 use gtk::prelude::*;
 use halfling_config::strftime;
@@ -12,10 +13,11 @@ use rustix::time::{
     timerfd_settime,
 };
 
-use super::{BarModule, Context};
+use super::notifications::BellButton;
+use super::{BarModule, Context, Topic, Update};
 
 pub struct Clock {
-    label: gtk::Label,
+    button: BellButton,
     _ticker: Option<Ticker>,
 }
 
@@ -32,12 +34,20 @@ impl Clock {
         label.add_css_class("clock");
         label.set_justify(gtk::Justification::Center);
 
+        let button = BellButton::new(context, Some(&label));
+
         let show = {
+            let named = button.button.clone();
             let label = label.clone();
             let format = format.clone();
             move || {
                 let text = strftime::format_time(&Local::now(), &format);
-                label.set_text(text.as_deref().unwrap_or_default());
+                let text = text.as_deref().unwrap_or_default();
+                label.set_text(text);
+                named.update_property(&[Property::Label(&format!(
+                    "{}, calendar and notifications",
+                    text.replace('\n', ":")
+                ))]);
             }
         };
         show();
@@ -51,7 +61,7 @@ impl Clock {
             .inspect_err(|error| log::error!("the clock will not advance: {error}"))
             .ok();
         Self {
-            label,
+            button,
             _ticker: ticker,
         }
     }
@@ -59,7 +69,17 @@ impl Clock {
 
 impl BarModule for Clock {
     fn widget(&self) -> gtk::Widget {
-        self.label.clone().upcast()
+        self.button.button.clone().upcast()
+    }
+
+    fn topics(&self) -> &'static [Topic] {
+        &[Topic::Notifications]
+    }
+
+    fn update(&mut self, update: &Update) {
+        if let Update::Notifications(indicator) = update {
+            self.button.show(indicator);
+        }
     }
 }
 
@@ -72,10 +92,10 @@ fn next_boundary(now: u64, step: u64) -> u64 {
 /// Calls a function at every boundary of the wall clock. It uses a timer on the
 /// realtime clock, unlike GLib's timeouts, so it does not drift, fires right
 /// after a suspend and notices when the clock is set.
-struct Ticker(Option<glib::SourceId>);
+pub struct Ticker(Option<glib::SourceId>);
 
 impl Ticker {
-    fn new(step: u64, mut tick: impl FnMut() + 'static) -> std::io::Result<Self> {
+    pub fn new(step: u64, mut tick: impl FnMut() + 'static) -> std::io::Result<Self> {
         let timer = timerfd_create(
             TimerfdClockId::Realtime,
             TimerfdFlags::NONBLOCK | TimerfdFlags::CLOEXEC,

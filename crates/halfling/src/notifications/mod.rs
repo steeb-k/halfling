@@ -23,6 +23,10 @@ pub enum NotificationMsg {
     /// The pointer came onto a popup, or left it.
     Hover(u32, bool),
     Clear,
+    /// Show all of an application's, or only the newest again.
+    Fold(String),
+    /// On a narrow screen: the list, or the calendar.
+    Turned,
     DoNotDisturb(bool),
     /// Close the list.
     Close,

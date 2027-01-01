@@ -30,7 +30,7 @@ pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
 pub use power::{Power, PowerAction};
 pub use schema::{
     Appearance, Audio, Bar, Brightness, Capture, Clipboard, Clock, ColorScheme, Config, Greeter,
-    Idle, Launcher, Lock, Module, Notifications, Osd, PopupPosition, Position, Session,
+    Idle, Launcher, Lock, Module, Notifications, Osd, Part, PopupPosition, Position, Session,
     VideoFormat,
 };
 pub use terminal::{CursorShape, Terminal, TerminalAnimation};

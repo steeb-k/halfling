@@ -77,10 +77,14 @@ pub const PARTS: &[(&[&str], &str, &str)] = &[
 const MODULES: [(Module, &str, &str); 7] = [
     (Module::Workspaces, "workspaces", "Workspaces"),
     (Module::WindowTitle, "window-title", "Window title"),
-    (Module::Clock, "clock", "Clock"),
+    (Module::Clock, "clock", "Clock and notifications"),
     (Module::Status, "status", "Network, sound and battery"),
     (Module::Tray, "tray", "Tray icons"),
-    (Module::Notifications, "notifications", "Notifications"),
+    (
+        Module::Notifications,
+        "notifications",
+        "Notifications, without a clock",
+    ),
     (Module::Launcher, "launcher", "Launcher button"),
 ];
 

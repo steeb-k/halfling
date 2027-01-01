@@ -17,6 +17,7 @@ mod bus;
 pub mod clipboard;
 mod dbus;
 mod export;
+pub mod media;
 pub mod network;
 pub mod notifications;
 mod objects;
@@ -93,6 +94,7 @@ pub struct Services {
     pub brightness: brightness::Brightness,
     pub notifications: notifications::Notifications,
     pub clipboard: clipboard::Clipboard,
+    pub media: media::Media,
 }
 
 impl Services {
@@ -110,6 +112,7 @@ impl Services {
             brightness: brightness::Brightness::new(),
             notifications: notifications::Notifications::new(state_dir),
             clipboard: clipboard::Clipboard::new(state_dir),
+            media: media::Media::new(),
         }
     }
 

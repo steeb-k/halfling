@@ -1,5 +1,5 @@
 //! A bell that shows unread notifications and Do Not Disturb, and opens the
-//! list.
+//! panel they are listed in. It is part of the clock where there is one.
 
 use gtk::accessible::Property;
 use gtk::prelude::*;
@@ -41,15 +41,15 @@ fn describe(indicator: &Indicator) -> String {
     }
 }
 
-pub struct Notifications {
-    button: gtk::Button,
+/// The icon, with a dot while something is unread.
+struct Bell {
+    root: gtk::Overlay,
     image: gtk::Image,
-    /// Shown while something is unread.
     dot: gtk::Box,
 }
 
-impl Notifications {
-    pub fn new(context: &Context) -> Self {
+impl Bell {
+    fn new() -> Self {
         let image = gtk::Image::new();
         let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         dot.add_css_class("unread-dot");
@@ -57,17 +57,36 @@ impl Notifications {
         dot.set_valign(gtk::Align::Start);
         dot.set_can_target(false);
         dot.set_visible(false);
-        let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&image));
-        overlay.add_overlay(&dot);
+        let root = gtk::Overlay::new();
+        root.set_halign(gtk::Align::Center);
+        root.set_valign(gtk::Align::Center);
+        root.set_child(Some(&image));
+        root.add_overlay(&dot);
+        Self { root, image, dot }
+    }
+}
 
+/// The button that opens the panel with the list, and the bell on it.
+pub struct BellButton {
+    pub button: gtk::Button,
+    bell: Bell,
+}
+
+impl BellButton {
+    /// With `before` in front of the bell, if anything.
+    pub fn new(context: &Context, before: Option<&gtk::Label>) -> Self {
+        let bell = Bell::new();
+        let content = gtk::Box::new(context.orientation(), 8);
+        if let Some(before) = before {
+            content.append(before);
+        }
+        content.append(&bell.root);
         let button = gtk::Button::new();
-        button.set_child(Some(&overlay));
+        button.set_child(Some(&content));
         button.add_css_class("flat");
         button.add_css_class("status");
         button.set_halign(gtk::Align::Center);
         button.set_valign(gtk::Align::Center);
-        button.update_property(&[Property::Label("Notifications")]);
         // As for the status button: the press is told apart from the click.
         let press = gtk::GestureClick::new();
         press.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -80,15 +99,14 @@ impl Notifications {
         button.connect_clicked(move |_| {
             let _ = shell.send(Msg::NotificationsClicked);
         });
-
-        let module = Self { button, image, dot };
-        module.show(&Indicator::default());
-        module
+        let this = Self { button, bell };
+        this.show(&Indicator::default());
+        this
     }
 
-    fn show(&self, indicator: &Indicator) {
-        self.image.set_icon_name(Some(icon(indicator)));
-        self.dot.set_visible(indicator.unread > 0);
+    pub fn show(&self, indicator: &Indicator) {
+        self.bell.image.set_icon_name(Some(icon(indicator)));
+        self.bell.dot.set_visible(indicator.unread > 0);
         let words = describe(indicator);
         self.button.set_tooltip_text(Some(&words));
         self.button
@@ -96,9 +114,21 @@ impl Notifications {
     }
 }
 
+/// The bell alone, for a bar without a clock.
+pub struct Notifications(BellButton);
+
+impl Notifications {
+    pub fn new(context: &Context) -> Self {
+        let bell = BellButton::new(context, None);
+        bell.button
+            .update_property(&[Property::Label("Notifications")]);
+        Self(bell)
+    }
+}
+
 impl BarModule for Notifications {
     fn widget(&self) -> gtk::Widget {
-        self.button.clone().upcast()
+        self.0.button.clone().upcast()
     }
 
     fn topics(&self) -> &'static [Topic] {
@@ -107,7 +137,7 @@ impl BarModule for Notifications {
 
     fn update(&mut self, update: &Update) {
         if let Update::Notifications(indicator) = update {
-            self.show(indicator);
+            self.0.show(indicator);
         }
     }
 }

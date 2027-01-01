@@ -370,10 +370,7 @@ mod tests {
         assert_eq!((defaults.brightness.step, defaults.brightness.min), (5, 1));
         assert!(defaults.osd.enabled);
         assert_eq!(defaults.osd.timeout_ms, 1500);
-        assert_eq!(
-            defaults.bar.end,
-            [Module::Tray, Module::Notifications, Module::Status]
-        );
+        assert_eq!(defaults.bar.end, [Module::Tray, Module::Status]);
         assert_eq!(defaults.session.lock_command, "halfling-lock");
         assert_eq!(
             (defaults.idle.lock_after, defaults.idle.display_off_after),

@@ -214,6 +214,56 @@ window.halfling-notification-center {
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
+/* The time, as large as a number on the lock screen is thin. */
+.halfling-notification-center .cp-clock {
+    padding: 8px 12px 12px;
+}
+
+.halfling-notification-center .cp-time {
+    font-size: 56px;
+    font-weight: 300;
+    font-feature-settings: "tnum";
+}
+
+.halfling-notification-center .cp-calendar {
+    padding: 8px;
+}
+
+.halfling-notification-center button.cp-day {
+    padding: 0;
+    font-weight: normal;
+    font-feature-settings: "tnum";
+}
+
+.halfling-notification-center button.cp-day.other-month {
+    color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.halfling-notification-center button.cp-day.chosen {
+    background-color: rgb(127 127 127 / 24%);
+}
+
+.halfling-notification-center button.cp-day.today {
+    background-color: var(--accent-bg-color);
+    color: var(--accent-fg-color);
+    font-weight: bold;
+}
+
+.halfling-notification-center .cp-media {
+    padding: 12px 12px 8px;
+}
+
+.halfling-notification-center .cp-cover {
+    border-radius: 12px;
+    background-color: rgb(127 127 127 / 18%);
+}
+
+.halfling-notification-center button.nc-more {
+    padding: 0 10px;
+    border-radius: 9999px;
+    font-feature-settings: "tnum";
+}
+
 .halfling-notification-center .notification {
     padding: 8px 10px 10px;
 }

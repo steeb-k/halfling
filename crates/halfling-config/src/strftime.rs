@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use chrono::format::{Item, StrftimeItems};
+use chrono::format::{Fixed, Item, Numeric, StrftimeItems};
 use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone};
 
 /// Whether every specifier in `format` is one that can be formatted.
@@ -31,6 +31,16 @@ pub fn shows_seconds(format: &str) -> bool {
     let first = sample();
     let second = first + TimeDelta::seconds(1);
     format_time(&first, format) != format_time(&second, format)
+}
+
+/// Whether hours are counted to twelve, as with `%I`.
+pub fn has_half_days(format: &str) -> bool {
+    StrftimeItems::new(format).any(|item| {
+        matches!(
+            item,
+            Item::Numeric(Numeric::Hour12, _) | Item::Fixed(Fixed::LowerAmPm | Fixed::UpperAmPm)
+        )
+    })
 }
 
 /// An arbitrary time at the start of a minute.
@@ -62,6 +72,16 @@ mod tests {
         assert!(is_valid("%a %-d %b %H:%M:%S %Z"));
         assert!(is_valid("no specifiers"));
         assert!(is_valid("100%%"));
+    }
+
+    #[test]
+    fn detects_half_days() {
+        for format in ["%I:%M %p", "%-I:%M", "%l:%M", "%r", "%a %P"] {
+            assert!(has_half_days(format), "{format}");
+        }
+        for format in ["%H:%M", "%R", "%T", "%k", "%%I", ""] {
+            assert!(!has_half_days(format), "{format}");
+        }
     }
 
     #[test]
