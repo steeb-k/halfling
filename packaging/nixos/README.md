@@ -16,8 +16,10 @@ tested on real hardware yet, so save your work first.
 
    ```sh
    sudo nix-channel --add https://github.com/steeb-k/halfling/archive/stable.tar.gz halfling
-   sudo nix-channel --update halfling
+   sudo nix-channel --update
    ```
+
+   (All channels at once: naming only `halfling` fails on some systems.)
 
    `stable` is the newest commit that has been built and checked.
 
@@ -230,4 +232,15 @@ another nixpkgs than a binary cache's copy was.
    sudo mv /etc/nixos/flake.lock /etc/nixos/flake.lock.old
    ```
 
-4. `sudo nixos-rebuild boot`, and restart.
+4. Rebuild, and restart. A system that was built from a flake looks for nixpkgs
+   in that flake, so this one rebuild has to be told where the channels are:
+
+   ```sh
+   sudo nixos-rebuild boot \
+     -I nixpkgs=/nix/var/nix/profiles/per-user/root/channels/nixos \
+     -I halfling=/nix/var/nix/profiles/per-user/root/channels/halfling \
+     -I nixos-config=/etc/nixos/configuration.nix
+   ```
+
+   With a binary cache, add the two `--option` lines from "Prebuilt binaries".
+   Afterwards `sudo nixos-rebuild boot --upgrade` is enough.
