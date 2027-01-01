@@ -132,6 +132,8 @@ impl SimpleComponent for Window {
             let label = gtk::Label::new(Some(name));
             label.set_xalign(0.0);
             label.set_wrap(true);
+            // Or it wraps with room to spare.
+            label.set_hexpand(true);
             line.append(&label);
             let row = gtk::ListBoxRow::new();
             row.set_child(Some(&line));
@@ -472,6 +474,11 @@ impl Window {
         let index = SettingsPage::ALL.iter().position(|known| *known == page)?;
         let row = self.sidebar.row_at_index(index as i32)?;
         self.sidebar.select_row(Some(&row));
+        // It may be further down, when the page was opened from elsewhere.
+        let list = self.sidebar.ancestor(gtk::Viewport::static_type());
+        if let Some(list) = list.and_downcast::<gtk::Viewport>() {
+            list.scroll_to(&row, None);
+        }
         Some(row)
     }
 

@@ -510,7 +510,15 @@ fn unset_in(table: &mut Table, path: &[Key]) -> Option<Option<String>> {
     let name = key.get();
     if !rest.is_empty() {
         return match table.get_mut(name)? {
-            Item::Table(child) => unset_in(child, rest),
+            Item::Table(child) => {
+                let comment = unset_in(child, rest)?;
+                // A heading over nothing says nothing, unless someone wrote
+                // something beside it.
+                if child.is_empty() && !has_comment(child.decor()) {
+                    table.remove(name);
+                }
+                Some(comment)
+            }
             item => remove_inline(item.as_table_like_mut()?, rest).then_some(None),
         };
     }
@@ -539,6 +547,13 @@ fn unset_in(table: &mut Table, path: &[Key]) -> Option<Option<String>> {
 
     // Whatever now follows takes the comment over.
     Some(detached.filter(|detached| !next.is_some_and(|next| prepend(table, &next, detached))))
+}
+
+fn has_comment(decor: &toml_edit::Decor) -> bool {
+    [decor.prefix(), decor.suffix()]
+        .into_iter()
+        .flatten()
+        .any(|raw| raw.as_str().is_none_or(|text| text.contains('#')))
 }
 
 /// Puts `comment` in front of the entry called `name`.
@@ -1527,6 +1542,28 @@ font = \"IBM Plex Sans\"
         scratch.write("# Heading.\n\na = 1\n# Own.\nbar.size = 40\n");
         unset(&scratch.paths, "a").unwrap();
         assert_eq!(scratch.text(), "# Heading.\n\n# Own.\nbar.size = 40\n");
+    }
+
+    #[test]
+    fn a_heading_goes_with_its_last_key_unless_something_is_written_there() {
+        let scratch = Scratch::new("unset-heading");
+        let start = "[appearance]\ncolor_scheme = \"dark\"\n";
+        scratch.write(start);
+        for (key, value) in [
+            ("bar.size", "40"),
+            ("bar.clock.format", "%H"),
+            ("niri.layout.focus_ring.active_color", "#fff"),
+        ] {
+            set(&scratch.paths, key, value).unwrap();
+            unset(&scratch.paths, key).unwrap();
+            assert_eq!(scratch.text(), start, "{key}");
+        }
+
+        let commented = "[bar] # mine\nsize = 40\n\n# About audio.\n[audio]\nstep = 3\n";
+        scratch.write(commented);
+        unset(&scratch.paths, "bar.size").unwrap();
+        unset(&scratch.paths, "audio.step").unwrap();
+        assert_eq!(scratch.text(), "[bar] # mine\n\n# About audio.\n[audio]\n");
     }
 
     fn output(field: &str, value: Scalar) -> Edit {
