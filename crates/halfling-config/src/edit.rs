@@ -15,6 +15,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::gestures::GestureApp;
@@ -393,10 +394,29 @@ fn read_existing(file: &Path) -> Result<Option<String>, EditError> {
 /// How long to wait for another program's edit, which takes a few milliseconds.
 const LOCK_PATIENCE: Duration = Duration::from_secs(3);
 
+/// Edits from this program take turns here first, however long that takes, so
+/// that only one of them at a time waits for the lock other programs see.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// What [`exclusive`] gives: nothing else edits the user file while it lives.
+struct Alone {
+    _directory: Option<fs::File>,
+    _turn: MutexGuard<'static, ()>,
+}
+
 /// Keeps other edits of the user file out while the result lives, so that of
 /// two at once neither is lost. The directory is locked: the file itself is
-/// replaced. `None` where that is not possible, which is no reason to refuse.
-fn exclusive(file: &Path) -> Option<fs::File> {
+/// replaced. Where that is not possible, or another program holds it for too
+/// long, the edit goes ahead: that is no reason to refuse.
+fn exclusive(file: &Path) -> Alone {
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    Alone {
+        _directory: locked_directory(file),
+        _turn: turn,
+    }
+}
+
+fn locked_directory(file: &Path) -> Option<fs::File> {
     let target = resolve(file);
     let directory = fs::File::open(target.parent()?).ok()?;
     let deadline = Instant::now() + LOCK_PATIENCE;
