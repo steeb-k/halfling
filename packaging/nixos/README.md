@@ -63,11 +63,12 @@ halfling's logo, with the slide of the H moving, while the computer starts and s
 down, and the passphrase prompt for an encrypted disk in the same look. It is off
 until you ask for it.
 
-**New, and not yet proven on real hardware.** On one laptop the start stopped for
-good at "Hold until boot process finishes up", before the login screen. Update
-halfling before you turn it on, and know the ways past a start that hangs: choose
-the previous generation in the boot menu, or press `e` there and add
-`plymouth.enable=0` to the line.
+**New, and proven in virtual machines only so far.** On one laptop the start stopped
+for good at "Hold until boot process finishes up", before the login screen. One cause
+is found and fixed: GDM left enabled next to halfling's login screen. Update halfling
+before you turn the splash on, keep only one login screen enabled, and know the ways
+past a start that hangs: choose the previous generation in the boot menu, or press
+`e` there and add `plymouth.enable=0` to the line.
 
 One line, next to `programs.halfling.enable`:
 
@@ -109,8 +110,11 @@ way back:
 - Escape at the splash shows the boot messages, and the prompt with them.
 - In the boot menu press `e` and add `plymouth.enable=0` to the line, and remove
   `quiet`: the disk asks in plain text, as before. Or choose the previous generation.
-- After a few wrong passphrases systemd may give up and the boot stops; restart and
-  try again.
+- After three wrong passphrases the splash ends and "Press Enter to continue" shows,
+  with a note about a locked root account: press Enter, and the disk asks again in
+  plain text. Or restart.
+- With a USB keyboard, wait a moment after the prompt appears: the first keys can be
+  lost while the keyboard is still being set up. The dots show what has arrived.
 - Check symbols against your console layout (`console.keyMap`).
 
 To look at it without restarting, from a text console (Ctrl+Alt+F3), which takes
