@@ -447,6 +447,19 @@ in
           programs.halfling: services.power-profiles-daemon.enable is off, so
           there is no power mode.
         ''
+        # Gaze is on and halfling's lock screen was not let use it.
+        ++ lib.optional
+          (
+            haveGaze
+            && (config.services.gaze.enable or false)
+            && !cfg.biometrics.face.enable
+            && !gazeOn "halfling-lock-face"
+          )
+          ''
+            programs.halfling: services.gaze.enable is on, but halfling's lock screen is
+            not allowed to use your face. Set
+            programs.halfling.biometrics.face.enable = true.
+          ''
         ++ lib.optional
           (
             !config.users.mutableUsers

@@ -8,7 +8,8 @@
   halflingModule,
 }:
 let
-  config =
+  evaluate =
+    extra:
     (nixosSystem {
       system = pkgs.stdenv.hostPlatform.system;
       modules = [
@@ -23,8 +24,35 @@ let
           system.stateVersion = "26.11";
           programs.halfling.enable = true;
         }
-      ];
+      ]
+      ++ extra;
     }).config;
+
+  config = evaluate [ ];
+
+  # Only the options of Gaze's module that halfling reads or sets.
+  gaze =
+    { lib, ... }:
+    {
+      options.services.gaze.enable = lib.mkEnableOption "a stand-in for Gaze";
+      options.security.pam.services = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options.gaze = {
+              enable = lib.mkEnableOption "Gaze's line";
+              control = lib.mkOption {
+                type = lib.types.str;
+                default = "sufficient";
+              };
+            };
+          }
+        );
+      };
+      config.services.gaze.enable = true;
+    };
+  toldAboutFace =
+    extra:
+    lib.any (lib.hasInfix "not allowed to use your face") (evaluate ([ gaze ] ++ extra)).warnings;
 
   failed = map (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
   missing = lib.attrNames (
@@ -54,6 +82,10 @@ let
   system = builtins.unsafeDiscardStringContext config.system.build.toplevel.drvPath;
 in
 assert lib.assertMsg (failed == [ ]) "failed assertions: ${toString failed}";
+assert lib.assertMsg (toldAboutFace [ ]) "no warning for Gaze without face.enable";
+assert lib.assertMsg (
+  !toldAboutFace [ { programs.halfling.biometrics.face.enable = true; } ]
+) "a warning with face.enable";
 assert lib.assertMsg (missing == [ ]) "missing: ${toString missing}";
 pkgs.runCommand "halfling-module-bare" { inherit system; } ''
   echo "$system" > $out

@@ -141,6 +141,32 @@ fn because(name: &str, daemon: &str) -> (Cause, String) {
     }
 }
 
+/// A biometric way in, as a person would name what it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    Finger,
+    Face,
+}
+
+/// What to do about a PAM service that cannot say yes, on NixOS and elsewhere.
+fn not_allowed(reads: Reads, nixos: bool) -> String {
+    let (what, option, service) = match reads {
+        Reads::Finger => ("finger", "fingerprint", pam_service::FINGERPRINT),
+        Reads::Face => ("face", "face", pam_service::FACE),
+    };
+    let fix = if nixos {
+        format!("Set programs.halfling.biometrics.{option}.enable = true and rebuild.")
+    } else {
+        format!("Install /etc/pam.d/{service} (see /usr/share/doc/halfling/README.md).")
+    };
+    format!("halfling's lock screen is not allowed to use your {what} yet. {fix}")
+}
+
+fn no_pam(reads: Reads) -> Availability {
+    let nixos = std::path::Path::new("/etc/NIXOS").exists();
+    Availability::no(Cause::Off, not_allowed(reads, nixos))
+}
+
 /// What a locked password, or not knowing, makes of a factor.
 fn for_account(account: State) -> Availability {
     match account {
@@ -199,10 +225,7 @@ fn unless_locked(user: String, done: impl FnOnce(Availability) + 'static) -> Don
 /// A reader is there, `user` has a print enrolled and PAM is set up for it.
 pub fn fingerprint(user: String, done: impl FnOnce(Availability) + 'static) {
     if !pam_service::usable(pam_service::FINGERPRINT) {
-        return done(Availability::no(
-            Cause::Off,
-            "PAM is not set up for fingerprints",
-        ));
+        return done(no_pam(Reads::Finger));
     }
     with_own_bus(unless_locked(user.clone(), done), move |bus, done| {
         let connection = bus.clone();
@@ -256,10 +279,7 @@ pub fn fingerprint(user: String, done: impl FnOnce(Availability) + 'static) {
 /// Gaze reports a camera and a face enrolled for `user`, and PAM is set up.
 pub fn face(user: String, done: impl FnOnce(Availability) + 'static) {
     if !pam_service::usable(pam_service::FACE) {
-        return done(Availability::no(
-            Cause::Off,
-            "PAM is not set up for face unlock",
-        ));
+        return done(no_pam(Reads::Face));
     }
     with_bus(unless_locked(user.clone(), done), move |bus, done| {
         let answers: Rc<RefCell<(Option<Done>, u32)>> = Rc::new(RefCell::new((Some(done), 0)));
@@ -316,6 +336,28 @@ pub fn face(user: String, done: impl FnOnce(Availability) + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_rule_is_answered_with_the_fix_for_the_system() {
+        assert_eq!(
+            not_allowed(Reads::Face, true),
+            "halfling's lock screen is not allowed to use your face yet. \
+             Set programs.halfling.biometrics.face.enable = true and rebuild."
+        );
+        assert_eq!(
+            not_allowed(Reads::Finger, true),
+            "halfling's lock screen is not allowed to use your finger yet. \
+             Set programs.halfling.biometrics.fingerprint.enable = true and rebuild."
+        );
+        assert_eq!(
+            not_allowed(Reads::Face, false),
+            "halfling's lock screen is not allowed to use your face yet. \
+             Install /etc/pam.d/halfling-lock-face (see /usr/share/doc/halfling/README.md)."
+        );
+        assert!(
+            not_allowed(Reads::Finger, false).contains("/etc/pam.d/halfling-lock-fingerprint ")
+        );
+    }
 
     #[test]
     fn a_locked_or_unreadable_account_is_offered_nothing() {
