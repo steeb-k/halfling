@@ -27,8 +27,6 @@ const SIDE: u32 = 320;
 const MOST_SIDE: u32 = 512;
 /// The radius of the blur, in pixels of the small copy.
 const RADIUS: usize = 5;
-/// How much of the style's background lies over the blurred picture.
-pub const DIM_PERCENT: u32 = 70;
 /// How long one wallpaper takes to become another, in milliseconds.
 const FADE: u32 = 300;
 
@@ -76,25 +74,13 @@ pub(crate) fn shrink(width: u32, height: u32) -> u32 {
     width.max(height).max(1).div_ceil(SIDE).max(1)
 }
 
-/// Three box blurs, which look much like a Gaussian one.
-pub(crate) fn blur(small: &mut Canvas) {
-    for _ in 0..3 {
-        box_blur(small, true);
-        box_blur(small, false);
+/// One box blur along rows and columns for each radius. Three of them look much
+/// like a Gaussian one.
+pub(crate) fn blur(small: &mut Canvas, radii: &[usize]) {
+    for &radius in radii {
+        blur_across(small, radius);
+        blur_down(small, radius);
     }
-}
-
-/// What the dark style's `.halfling-dim` does over a picture, done to the
-/// pixels: for halfling's own wallpaper, whose logo goes on undimmed.
-pub(crate) fn dim(canvas: &mut Canvas) {
-    for part in &mut canvas.data {
-        *part = dimmed(*part);
-    }
-}
-
-/// One part of a color under the dim.
-pub fn dimmed(part: u8) -> u8 {
-    ((u32::from(part) * (100 - DIM_PERCENT) + 50) / 100) as u8
 }
 
 /// A small, blurred copy.
@@ -128,41 +114,52 @@ pub fn soften(canvas: &Canvas) -> Canvas {
         height,
         data,
     };
-    blur(&mut small);
+    blur(&mut small, &[RADIUS; 3]);
     small
 }
 
-/// A running mean along rows or columns, the edges repeated.
-fn box_blur(canvas: &mut Canvas, across: bool) {
-    let (width, height) = (canvas.width as usize, canvas.height as usize);
-    let (lines, length) = if across {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let mut line = vec![0u8; length * 3];
-    for at in 0..lines {
-        let index = |step: usize| {
-            3 * if across {
-                at * width + step
-            } else {
-                step * width + at
-            }
-        };
-        for step in 0..length {
-            line[step * 3..step * 3 + 3].copy_from_slice(&canvas.data[index(step)..][..3]);
-        }
+/// A running mean along the rows, the edges repeated.
+fn blur_across(canvas: &mut Canvas, radius: usize) {
+    let row = canvas.width as usize * 3;
+    let span = 2 * radius as u32 + 1;
+    let mut line = vec![0u8; row];
+    for out in canvas.data.chunks_mut(row) {
+        line.copy_from_slice(out);
         for channel in 0..3 {
-            let value = |step: isize| {
-                u32::from(line[step.clamp(0, length as isize - 1) as usize * 3 + channel])
-            };
-            let radius = RADIUS as isize;
-            let mut sum: u32 = (-radius..=radius).map(value).sum();
-            for step in 0..length {
-                canvas.data[index(step) + channel] = (sum / (2 * RADIUS as u32 + 1)) as u8;
-                sum += value(step as isize + radius + 1);
-                sum -= value(step as isize - radius);
+            let last = row - 3 + channel;
+            let value = |at: usize| u32::from(line[(at * 3 + channel).min(last)]);
+            let mut sum = radius as u32 * value(0) + (0..=radius).map(value).sum::<u32>();
+            for at in 0..canvas.width as usize {
+                out[at * 3 + channel] = (sum / span) as u8;
+                sum += value(at + radius + 1);
+                sum -= value(at.saturating_sub(radius));
             }
+        }
+    }
+}
+
+/// The same down the columns, a row at a time, which memory likes better.
+fn blur_down(canvas: &mut Canvas, radius: usize) {
+    let row = canvas.width as usize * 3;
+    let last = canvas.height as usize - 1;
+    let span = 2 * radius as u32 + 1;
+    let from = canvas.data.clone();
+    let line = |y: usize| &from[y.min(last) * row..][..row];
+    let mut sums: Vec<u32> = line(0)
+        .iter()
+        .map(|&v| radius as u32 * u32::from(v))
+        .collect();
+    for y in 0..=radius {
+        for (sum, &v) in sums.iter_mut().zip(line(y)) {
+            *sum += u32::from(v);
+        }
+    }
+    for (y, out) in canvas.data.chunks_mut(row).enumerate() {
+        let (next, gone) = (line(y + radius + 1), line(y.saturating_sub(radius)));
+        for (at, sum) in sums.iter_mut().enumerate() {
+            out[at] = (*sum / span) as u8;
+            *sum += u32::from(next[at]);
+            *sum -= u32::from(gone[at]);
         }
     }
 }
@@ -274,7 +271,7 @@ const NAMES: [&str; 2] = ["one", "other"];
 
 /// What goes behind a screen's content: the copy of a picture, covering it and
 /// dimmed toward the style's background so that the text stays readable, or
-/// halfling's own wallpaper, which comes blurred and dimmed already.
+/// halfling's own wallpaper, which comes softened and is not dimmed.
 #[derive(Clone)]
 pub struct Backdrop {
     pub root: gtk::Overlay,
@@ -406,6 +403,38 @@ mod tests {
     }
 
     #[test]
+    fn a_blur_is_the_mean_of_the_neighbors_edges_repeated() {
+        let data: Vec<u8> = (0..7 * 5 * 3).map(|i| (i * 37 % 251) as u8).collect();
+        let canvas = Canvas {
+            width: 7,
+            height: 5,
+            data,
+        };
+        for radius in [1, 3, 9] {
+            let (mut across, mut down) = (canvas.clone(), canvas.clone());
+            blur_across(&mut across, radius);
+            blur_down(&mut down, radius);
+            let r = radius as isize;
+            for (x, y, c) in
+                (0..7).flat_map(|x| (0..5).flat_map(move |y| (0..3).map(move |c| (x, y, c))))
+            {
+                let at = |x: isize, y: isize| {
+                    let (x, y) = (x.clamp(0, 6) as usize, y.clamp(0, 4) as usize);
+                    u32::from(canvas.data[(y * 7 + x) * 3 + c])
+                };
+                let (x, y) = (x as isize, y as isize);
+                let here = (y as usize * 7 + x as usize) * 3 + c;
+                let mean = |sum: u32| (sum / (2 * radius as u32 + 1)) as u8;
+                assert_eq!(
+                    across.data[here],
+                    mean((-r..=r).map(|d| at(x + d, y)).sum())
+                );
+                assert_eq!(down.data[here], mean((-r..=r).map(|d| at(x, y + d)).sum()));
+            }
+        }
+    }
+
+    #[test]
     fn only_a_whole_copy_of_the_right_owner_is_read() {
         let dir = Temp::new("backdrop");
         let canvas = Canvas::plain(3, 2, [1, 2, 3]);
@@ -468,18 +497,6 @@ mod tests {
         let link = dir.0.join("link");
         symlink(&path, &link).unwrap();
         assert_eq!(read_accent(&link, None), None);
-    }
-
-    /// The CSS over pictures and the pixels of halfling's own are dimmed alike.
-    #[test]
-    fn one_dim_for_both_kinds_of_wallpaper() {
-        let css = include_str!("style.css");
-        assert!(css.contains(&format!("rgb(0 0 0 / {DIM_PERCENT}%)")));
-        assert!(css.contains(&format!("rgb(255 255 255 / {DIM_PERCENT}%)")));
-        assert_eq!((dimmed(0), dimmed(100), dimmed(255)), (0, 30, 77));
-        // Until it is drawn, the window has the drawing's own color.
-        let [r, g, b] = crate::generated::constants::BACKGROUND.map(dimmed);
-        assert!(css.contains(&format!("background-color: #{r:02x}{g:02x}{b:02x};")));
     }
 
     #[test]

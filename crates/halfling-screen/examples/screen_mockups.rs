@@ -17,6 +17,7 @@ use gtk::gdk::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk::gdk::prelude::GdkCairoContextExt as _;
 use gtk::glib;
 use halfling_config::Accent;
+use halfling_screen::generated::constants::BACKGROUND;
 use halfling_screen::generated::{self, DEFAULT_SEED, Spec};
 use halfling_screen::picture::Canvas;
 use halfling_screen::{arrangement, contrast, corner};
@@ -73,6 +74,13 @@ fn rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 
 fn fill(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, opacity: f64) {
     white(cr, opacity);
+    rounded(cr, x, y, w, h, r);
+    let _ = cr.fill();
+}
+
+fn solid(cr: &Context, color: [u8; 3], x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let [red, green, blue] = color.map(|part| f64::from(part) / 255.0);
+    cr.set_source_rgb(red, green, blue);
     rounded(cr, x, y, w, h, r);
     let _ = cr.fill();
 }
@@ -140,29 +148,34 @@ fn login_column(cr: &Context, screen: Screen, state: State, width: f64, top: f64
     font(cr, 17.0, FontWeight::Bold);
     centered(cr, "steeb", middle, y, 23.0);
     y += 23.0 + 12.0;
-    fill(
-        cr,
-        middle - 160.0,
-        y,
-        320.0,
-        34.0,
-        6.0,
-        contrast::ENTRY_FILL,
-    );
+    // Solid, with libadwaita's ring in the accent, as it has the focus.
+    solid(cr, contrast::ENTRY, middle - 160.0, y, 320.0, 34.0, 6.0);
+    let [r, g, b] = Accent::default().rgb().map(|part| f64::from(part) / 255.0);
+    cr.set_source_rgba(r, g, b, 0.5);
+    cr.set_line_width(2.0);
+    rounded(cr, middle - 159.0, y + 1.0, 318.0, 32.0, 5.0);
+    let _ = cr.stroke();
     font(cr, 14.5, FontWeight::Normal);
     white(cr, contrast::DIM_TEXT);
     words(cr, "Password", middle - 148.0, y, 34.0);
     y += 34.0 + 12.0;
     if state == State::WrongPassword {
+        let message = "Sorry, that password is wrong";
+        font(cr, 14.5, FontWeight::Normal);
+        let wide = width_of(cr, message) + 16.0;
+        let [r, g, b] = BACKGROUND.map(|part| f64::from(part) / 255.0);
+        cr.set_source_rgba(r, g, b, contrast::MESSAGE_BACKING);
+        rounded(cr, middle - wide / 2.0, y, wide, 20.0, 10.0);
+        let _ = cr.fill();
         let [r, g, b] = contrast::ERROR.map(|part| f64::from(part) / 255.0);
         cr.set_source_rgb(r, g, b);
-        centered(cr, "Sorry, that password is wrong", middle, y, 20.0);
+        centered(cr, message, middle, y, 20.0);
         y += 32.0;
     }
     if screen == Screen::Login {
         y += 6.0;
         let (left, row) = (middle - 160.0, 44.0);
-        fill(cr, left, y, 320.0, row * 2.0, 12.0, 0.08);
+        solid(cr, [0x1c, 0x1d, 0x20], left, y, 320.0, row * 2.0, 12.0);
         fill(cr, left, y, 320.0, row, 12.0, 0.08);
         for (at, name) in ["steeb", "Guest"].into_iter().enumerate() {
             let line = y + row * at as f64;
@@ -202,7 +215,7 @@ fn corner_row(cr: &Context, screen: Screen, (width, height): (f64, f64)) -> f64 
     );
     let (top, target) = (f64::from(corner::TOP), f64::from(corner::TARGET));
     let mut x = width - side - target;
-    fill(cr, x, top, target, target, target / 2.0, 0.1);
+    solid(cr, contrast::ENTRY, x, top, target, target, target / 2.0);
     power_icon(cr, x + target / 2.0, top + target / 2.0);
     font(cr, 14.5, FontWeight::Normal);
     match screen {
@@ -224,7 +237,7 @@ fn corner_row(cr: &Context, screen: Screen, (width, height): (f64, f64)) -> f64 
             let name = "halfling";
             let wide = width_of(cr, name) + 46.0;
             x -= spacing + wide;
-            fill(cr, x, top, wide, target, 6.0, 0.1);
+            solid(cr, contrast::ENTRY, x, top, wide, target, 6.0);
             white(cr, 1.0);
             words(cr, name, x + 12.0, top, target);
             cr.move_to(x + wide - 22.0, top + target / 2.0 - 2.0);
@@ -341,27 +354,64 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let report = |name: &str, (white, error, placeholder): (f64, f64, f64)| {
-        println!("{name}: white {white:.2}, error {error:.2}, placeholder {placeholder:.2}");
-    };
-    let small = |seed| Spec::new((1280, 800), 2.0, seed, amber).clear_of_the_prompt();
-    let field = generated::blurred_field(&small(DEFAULT_SEED)).ok_or("cannot draw")?;
-    report("default arrangement", contrast::worst(&field.data));
-    if seeds > 0 {
-        let mut worst = (f64::MAX, f64::MAX, f64::MAX);
-        let mut under = 0;
-        for seed in 0..seeds {
-            let field = generated::blurred_field(&small(seed)).ok_or("cannot draw")?;
-            let found = contrast::worst(&field.data);
-            under += u32::from(found.0.min(found.1).min(found.2) < 4.5);
-            worst = (
-                worst.0.min(found.0),
-                worst.1.min(found.1),
-                worst.2.min(found.2),
+    println!("placeholder in the entry: {:.2}", contrast::placeholder());
+    let ratio = contrast::ratio;
+    for name in ["amber", "#f9f06b", "#0047ff"] {
+        let accent = Accent::parse(name)?;
+        let small = |seed| Spec::new((1280, 800), 2.0, seed, accent).clear_of_the_prompt();
+        let field = generated::blurred_field(&small(DEFAULT_SEED)).ok_or("cannot draw")?;
+        let (white, error) = contrast::worst(&field.data);
+        println!("{name}, default arrangement: white {white:.2}, error {error:.2}");
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) as u32;
+        let (mut white, mut error, mut lightest) = (f64::MAX, f64::MAX, 0.0f64);
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = (0..threads)
+                .map(|part| {
+                    scope.spawn(move || {
+                        let mut found = (f64::MAX, f64::MAX, 0.0f64);
+                        for seed in (part..seeds).step_by(threads as usize) {
+                            let field = generated::blurred_field(&small(seed))?;
+                            let (white, error) = contrast::worst(&field.data);
+                            let light = field
+                                .data
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .map(|&pixel| contrast::luminance(pixel))
+                                .fold(0.0, f64::max);
+                            found = (found.0.min(white), found.1.min(error), found.2.max(light));
+                        }
+                        Some(found)
+                    })
+                })
+                .collect();
+            for part in parts {
+                if let Ok(Some(found)) = part.join() {
+                    (white, error) = (white.min(found.0), error.min(found.1));
+                    lightest = lightest.max(found.2);
+                }
+            }
+        });
+        if seeds > 0 {
+            println!(
+                "{name}, worst of {seeds}: white {white:.2}, error {error:.2}, lightest {lightest:.4}"
             );
         }
-        report(&format!("worst of {seeds}"), worst);
-        println!("under 4.5: {under}");
+        // The controls drawn in the accent.
+        let rgb = accent.rgb();
+        let text = if accent.is_light() {
+            [0; 3]
+        } else {
+            contrast::WHITE
+        };
+        let ring = contrast::over(rgb, 0.5, contrast::ENTRY);
+        println!(
+            "{name}: button label {:.2}, focus ring on the entry {:.2}, button against the lightest field {:.2}",
+            ratio(text, rgb),
+            ratio(ring, contrast::ENTRY),
+            (contrast::luminance(rgb) + 0.05).max(lightest + 0.05)
+                / (contrast::luminance(rgb) + 0.05).min(lightest + 0.05),
+        );
     }
     Ok(())
 }

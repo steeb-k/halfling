@@ -171,7 +171,7 @@ pub struct Ui {
     volume_timer: RefCell<Option<glib::SourceId>>,
 }
 
-/// What goes behind an output's screen. Both are blurred and dimmed.
+/// What goes behind an output's screen. Both are blurred.
 #[derive(Debug, PartialEq)]
 enum Behind {
     /// halfling's own, drawn here, with the logo sharp over it.

@@ -3,7 +3,8 @@
 //! out toward the top left, and the logo in the bottom right corner.
 //!
 //! The desktop has it as it is. The lock and login screens have it with the
-//! bars blurred and dimmed, as they have pictures, and the logo sharp on top.
+//! bars softened: blurred less than a picture is and not dimmed, as the field
+//! is dark already, and the logo sharp on top.
 //!
 //! A port of the owner's generator (`data/wallpaper/reference/`), laid out in
 //! the output's logical pixels and drawn at its physical ones: a larger or
@@ -16,6 +17,7 @@ use halfling_config::Accent;
 use halfling_config::logo::{self, Lockup, Scheme};
 
 use crate::backdrop;
+use crate::contrast;
 use crate::picture::Canvas;
 
 /// The values the look is made of, with the reference script's names, in
@@ -513,19 +515,47 @@ pub fn render(spec: &Spec) -> Option<Canvas> {
     })
 }
 
-/// The bars alone as the lock and login screens have them: small, blurred and
-/// dimmed as the copy of a picture is. Drawn small to begin with.
+/// Logical pixels to a side of a pixel of the softened field.
+const SOFT_PIXEL: f64 = 2.0;
+/// The box blurs over it: together about a Gaussian with a deviation of half
+/// the radius.
+const SOFT_RADII: [usize; 3] = [2, 2, 3];
+/// The most light a pixel of the softened field has, as WCAG's relative
+/// luminance, so that white words keep 4.5 to 1 over it wherever they are. The
+/// grays are far below; only the brightest accent bars reach it.
+pub const LUMINANCE_CEILING: f64 = 0.17;
+
+/// Takes the light above [`LUMINANCE_CEILING`] out of a color, keeping its hue.
+fn capped(canvas: &mut Canvas) {
+    let linear: [f64; 256] = std::array::from_fn(|part| contrast::linear(part as u8));
+    for pixel in canvas.data.as_chunks_mut::<3>().0 {
+        let [r, g, b] = pixel.map(|part| linear[usize::from(part)]);
+        let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if light > LUMINANCE_CEILING {
+            let by = LUMINANCE_CEILING / light;
+            // Rounded down, so as to stay under.
+            *pixel = [r, g, b].map(|part| {
+                linear
+                    .partition_point(|&value| value <= part * by)
+                    .saturating_sub(1) as u8
+            });
+        }
+    }
+}
+
+/// The bars alone as the lock and login screens have them, a pixel to two
+/// logical ones: softened, and no brighter than words can be read on.
 pub fn blurred_field(spec: &Spec) -> Option<Canvas> {
-    let factor = backdrop::shrink(spec.width, spec.height);
-    let (width, height) = ((spec.width / factor).max(1), (spec.height / factor).max(1));
+    let factor = SOFT_PIXEL * spec.factor();
+    let side = |physical: u32| (f64::from(physical) / factor).round().max(1.0) as u32;
+    let (width, height) = (side(spec.width), side(spec.height));
     let layout = layout(spec);
     let mut small = canvas(width, height, |cr| {
-        let back = 1.0 / f64::from(factor);
-        cr.scale(back, back);
+        cr.scale(1.0 / factor, 1.0 / factor);
         paint_field(cr, spec, &layout)
     })?;
-    backdrop::blur(&mut small);
-    backdrop::dim(&mut small);
+    backdrop::blur(&mut small, &SOFT_RADII);
+    capped(&mut small);
     Some(small)
 }
 
@@ -862,37 +892,54 @@ mod tests {
             }
         }
         assert!(solid > 1000, "{solid}");
-        // Elsewhere no edge is left: one pixel is close to the next, and none
-        // is as light as a bar was.
-        for y in 0..799 {
-            for x in 0..1279 {
-                if x >= left - 1 && y >= top - 1 && x <= left + width && y <= top + height {
-                    continue;
+        // Elsewhere no edge is crisp, but the rows are still there: down the
+        // screen the light comes and goes with them.
+        let sharpest = |canvas: &Canvas| {
+            let mut most = 0;
+            for y in 0..799 {
+                for x in 0..1279 {
+                    if x >= left - 1 && y >= top - 1 && x <= left + width && y <= top + height {
+                        continue;
+                    }
+                    let here = pixel(canvas, x, y);
+                    for next in [pixel(canvas, x + 1, y), pixel(canvas, x, y + 1)] {
+                        most = most.max(here[0].abs_diff(next[0]));
+                    }
                 }
-                let here = pixel(&soft, x, y);
-                for next in [pixel(&soft, x + 1, y), pixel(&soft, x, y + 1)] {
-                    assert!(here[0].abs_diff(next[0]) <= 2, "{x} {y} {here:?} {next:?}");
-                }
-                assert!(here.iter().all(|&part| part <= 77), "{here:?}");
+            }
+            most
+        };
+        let (crisp, softened) = (sharpest(&sharp), sharpest(&soft));
+        assert!(crisp > 100, "{crisp}");
+        assert!(softened <= 20, "{softened}");
+        let bar = layout(&spec)
+            .bars
+            .into_iter()
+            .filter(|bar| bar.accented)
+            .max_by(|a, b| a.opacity.total_cmp(&b.opacity))
+            .unwrap();
+        let (x, y, w, h) = snapped(bar.at, 1.0);
+        let middle = pixel(&soft, x + w / 2, y + h / 2)[0];
+        // Between this row and the next.
+        let between = pixel(&soft, x + w / 2, y + h + 7)[0];
+        assert!(middle > between + 30, "{middle} {between}");
+    }
+
+    /// Whatever the accent, no pixel of the softened field is lighter than the
+    /// ceiling, white included.
+    #[test]
+    fn the_softened_field_is_never_too_light_for_white_words() {
+        for accent in [[255; 3], [245, 165, 36], [249, 240, 107], [0, 71, 255]] {
+            let spec = Spec {
+                accent,
+                ..spec(1920, 1080, 1.0)
+            };
+            let field = blurred_field(&spec).unwrap();
+            for &pixel in field.data.as_chunks::<3>().0 {
+                assert!(contrast::luminance(pixel) <= LUMINANCE_CEILING, "{pixel:?}");
             }
         }
-        // As the shell's copy of a picture of the same bars would be, dimmed.
-        let field = Layout {
-            bars: layout(&spec).bars,
-            ..layout(&spec)
-        };
-        let full = canvas(spec.width, spec.height, |cr| paint_field(cr, &spec, &field)).unwrap();
-        let mut copy = backdrop::soften(&full);
-        backdrop::dim(&mut copy);
-        let drawn = blurred_field(&spec).unwrap();
-        assert_eq!((copy.width, copy.height), (drawn.width, drawn.height));
-        let far = copy
-            .data
-            .iter()
-            .zip(&drawn.data)
-            .filter(|(a, b)| a.abs_diff(**b) > 2)
-            .count();
-        assert!(far < copy.data.len() / 500, "{far} of {}", copy.data.len());
+        const { assert!(1.05 / (LUMINANCE_CEILING + 0.05) >= 4.5) }
     }
 
     /// One small drawing, kept beside the test. `HALFLING_UPDATE_GOLDEN=1`

@@ -167,7 +167,8 @@ use. Then, in `/etc/greetd/config.toml`, set `command =
 "halfling-greeter-session"` under `[default_session]`, and restart greetd from
 the console (this ends the graphical session).
 
-For the wallpaper on the login screen, per user:
+For each person's accent color on the login screen, per user (the wallpaper there
+is halfling's own, and the folder holds nothing else):
 
 ```sh
 sudo install -d -m 0755 /var/cache/halfling-wallpaper

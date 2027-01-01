@@ -41,10 +41,39 @@
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
-/* halfling's own wallpaper behind the lock and login screens: its near black,
-   dimmed, until it is drawn. */
+/* halfling's own wallpaper behind the lock and login screens, softened and not
+   dimmed: its near black until it is drawn. */
 window.halfling-generated {
-    background-color: #030405;
+    background-color: #0b0c0f;
+}
+
+/* A soft accent bar may lie behind anything there. White words read over it;
+   controls are closed, */
+window.halfling-generated entry,
+window.halfling-generated .halfling-corner > button,
+window.halfling-generated .halfling-corner > dropdown > button,
+window.halfling-generated .halfling-corner > menubutton > button {
+    background-color: #232427;
+}
+
+window.halfling-generated .halfling-corner > button:hover,
+window.halfling-generated .halfling-corner > dropdown > button:hover,
+window.halfling-generated .halfling-corner > menubutton > button:hover {
+    background-color: #333438;
+}
+
+window.halfling-generated list {
+    background-color: #1c1d20;
+}
+
+/* and red and yellow words have a patch of the wallpaper's own near black,
+   soft at the edges. */
+window.halfling-generated label.error,
+window.halfling-generated label.warning {
+    padding: 0 8px;
+    border-radius: 9999px;
+    background-color: rgb(11 12 15 / 90%);
+    box-shadow: 0 0 8px 4px rgb(11 12 15 / 90%);
 }
 
 /* The corner's buttons and menus are as large as a finger. */
