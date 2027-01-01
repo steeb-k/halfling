@@ -154,6 +154,21 @@ impl Default for Wallpaper {
     }
 }
 
+/// Whether `path` is one of the default pictures that halfling's packages once
+/// installed, and no longer do.
+fn removed_default(path: &str) -> bool {
+    let Some((prefix, name)) = path.rsplit_once("/share/backgrounds/halfling/") else {
+        return false;
+    };
+    matches!(name, "halfling.svg" | "halfling-dark.svg")
+        && (matches!(prefix, "/usr" | "/run/current-system/sw" | "~/.nix-profile")
+            || prefix.starts_with("/etc/profiles/per-user/")
+            || prefix.ends_with("/.nix-profile")
+            || prefix
+                .strip_prefix("/nix/store/")
+                .is_some_and(|package| !package.contains('/') && package.contains("-halfling-")))
+}
+
 /// What one output is to show.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Choice {
@@ -226,7 +241,8 @@ impl Wallpaper {
     }
 
     /// The path, as the file says it, that `output` uses in this style; empty
-    /// for the picture that comes with halfling. An output's own settings come
+    /// for the wallpaper halfling draws itself, and `generated` for a default
+    /// picture that no longer comes with it. An output's own settings come
     /// before the general ones.
     pub fn path_for(&self, output: Option<&str>, dark: bool) -> &str {
         let own = output.and_then(|name| self.outputs.get(name));
@@ -241,7 +257,12 @@ impl Wallpaper {
         } else {
             own_light.filter(|path| !path.is_empty())
         };
-        chosen.unwrap_or(&self.path)
+        let chosen = chosen.unwrap_or(&self.path);
+        if removed_default(chosen) {
+            GENERATED
+        } else {
+            chosen
+        }
     }
 
     pub fn fit_for(&self, output: Option<&str>) -> Fit {
@@ -554,6 +575,46 @@ mod tests {
             Ok("[wallpaper]\nseed = 1000000".to_owned()),
         )]);
         assert_eq!(loaded.errors.len(), 1);
+    }
+
+    #[test]
+    fn a_removed_default_picture_is_the_generated_wallpaper() {
+        for path in [
+            "/usr/share/backgrounds/halfling/halfling.svg",
+            "/run/current-system/sw/share/backgrounds/halfling/halfling-dark.svg",
+            "/etc/profiles/per-user/u/share/backgrounds/halfling/halfling.svg",
+            "~/.nix-profile/share/backgrounds/halfling/halfling.svg",
+            "/home/u/.nix-profile/share/backgrounds/halfling/halfling.svg",
+            "/nix/store/abc-halfling-0.1.0/share/backgrounds/halfling/halfling.svg",
+        ] {
+            for text in [
+                format!("[wallpaper]\npath = \"{path}\""),
+                format!("[wallpaper]\npath_dark = \"{path}\""),
+                format!("[wallpaper]\noutputs = {{ \"DP-1\" = {{ path = \"{path}\" }} }}"),
+            ] {
+                let choice = config(&text).choice(Some("DP-1"), true, &dirs());
+                assert_eq!(
+                    (choice.picture, choice.generated),
+                    (None, Some(3)),
+                    "{text}"
+                );
+            }
+        }
+        // Anything else is taken at its word, there or not.
+        for path in [
+            "/usr/share/backgrounds/halfling/other.svg",
+            "/usr/share/backgrounds/halfling.svg",
+            "/home/u/share/backgrounds/halfling/halfling.svg",
+            "~/.local/share/backgrounds/halfling/halfling.svg",
+            "/nix/store/abc-other-1/share/backgrounds/halfling/halfling.svg",
+        ] {
+            let choice =
+                config(&format!("[wallpaper]\npath = \"{path}\"")).choice(None, true, &dirs());
+            assert!(
+                choice.picture.is_some() && choice.generated.is_none(),
+                "{path}"
+            );
+        }
     }
 
     #[test]
