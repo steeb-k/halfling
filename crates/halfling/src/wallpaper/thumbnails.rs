@@ -52,7 +52,7 @@ const SCREEN: f64 = 1280.0;
 
 /// The logo is lifted by this much of it: a wide tile cuts off the lower edge,
 /// and the check mark sits in the corner.
-const LIFTED: u32 = 190;
+const LIFTED: u32 = 225;
 
 /// The generated wallpaper's tile: drawn anew each time, never kept on disk.
 pub fn generated_spec(seed: u32, accent: Accent) -> generated::Spec {
