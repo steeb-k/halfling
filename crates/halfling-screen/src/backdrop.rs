@@ -6,15 +6,16 @@
 //! then three bytes a pixel. Reading it takes no decoder, which matters for the
 //! login screen, where the file is another user's.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use halfling_config::Accent;
-use halfling_config::wallpaper::SEEDS;
 
 use crate::picture::Canvas;
 
@@ -26,6 +27,10 @@ const SIDE: u32 = 320;
 const MOST_SIDE: u32 = 512;
 /// The radius of the blur, in pixels of the small copy.
 const RADIUS: usize = 5;
+/// How much of the style's background lies over the blurred picture.
+pub const DIM_PERCENT: u32 = 70;
+/// How long one wallpaper takes to become another, in milliseconds.
+const FADE: u32 = 300;
 
 /// Where the login screen looks, with a directory for each user.
 pub const LOGIN_DIRECTORY: &str = "/var/cache/halfling-wallpaper";
@@ -33,10 +38,6 @@ pub const LOGIN_DIRECTORY: &str = "/var/cache/halfling-wallpaper";
 pub const LOGIN_DIRECTORY_ENV: &str = "HALFLING_LOGIN_WALLPAPER_DIR";
 /// And the file with that user's accent color.
 pub const LOGIN_ACCENT: &str = "accent";
-/// The file in a user's directory there.
-pub const LOGIN_FILE: &str = "login.halfwall";
-/// What the login screen shows where there is no copy to read: a line of text.
-pub const LOGIN_SOURCE: &str = "source";
 /// The lock screen's file for an output without one of its own.
 pub const LOCK_FILE: &str = "default.halfwall";
 
@@ -70,10 +71,35 @@ pub fn lock_file(connector: &str) -> Option<String> {
     plain.then(|| format!("output-{connector}.halfwall"))
 }
 
+/// By how much a screen of this size is made smaller before it is blurred.
+pub(crate) fn shrink(width: u32, height: u32) -> u32 {
+    width.max(height).max(1).div_ceil(SIDE).max(1)
+}
+
+/// Three box blurs, which look much like a Gaussian one.
+pub(crate) fn blur(small: &mut Canvas) {
+    for _ in 0..3 {
+        box_blur(small, true);
+        box_blur(small, false);
+    }
+}
+
+/// What the dark style's `.halfling-dim` does over a picture, done to the
+/// pixels: for halfling's own wallpaper, whose logo goes on undimmed.
+pub(crate) fn dim(canvas: &mut Canvas) {
+    for part in &mut canvas.data {
+        *part = dimmed(*part);
+    }
+}
+
+/// One part of a color under the dim.
+pub fn dimmed(part: u8) -> u8 {
+    ((u32::from(part) * (100 - DIM_PERCENT) + 50) / 100) as u8
+}
+
 /// A small, blurred copy.
 pub fn soften(canvas: &Canvas) -> Canvas {
-    let longest = canvas.width.max(canvas.height).max(1);
-    let factor = longest.div_ceil(SIDE).max(1);
+    let factor = shrink(canvas.width, canvas.height);
     let (width, height) = (
         (canvas.width / factor).max(1),
         (canvas.height / factor).max(1),
@@ -102,16 +128,12 @@ pub fn soften(canvas: &Canvas) -> Canvas {
         height,
         data,
     };
-    // Three box blurs look much like a Gaussian one.
-    for _ in 0..3 {
-        blur(&mut small, true);
-        blur(&mut small, false);
-    }
+    blur(&mut small);
     small
 }
 
 /// A running mean along rows or columns, the edges repeated.
-fn blur(canvas: &mut Canvas, across: bool) {
+fn box_blur(canvas: &mut Canvas, across: bool) {
     let (width, height) = (canvas.width as usize, canvas.height as usize);
     let (lines, length) = if across {
         (height, width)
@@ -209,46 +231,6 @@ fn put(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
     written
 }
 
-/// What a user's shell says the login screen is to show instead of a picture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginSource {
-    /// halfling's own wallpaper, in this arrangement.
-    Generated(u32),
-    /// A color alone: the plain screen.
-    Plain,
-}
-
-impl LoginSource {
-    fn text(self) -> String {
-        match self {
-            Self::Generated(seed) => format!("generated {seed}"),
-            Self::Plain => "plain".into(),
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        match text.split_once(' ') {
-            None if text == "plain" => Some(Self::Plain),
-            Some(("generated", seed)) => seed
-                .parse()
-                .ok()
-                .filter(|seed| *seed < SEEDS)
-                .map(Self::Generated),
-            _ => None,
-        }
-    }
-}
-
-/// Leaves what the login screen is to show, as carefully as the copy.
-pub fn write_source(dir: &Path, source: LoginSource) -> io::Result<()> {
-    put(dir, LOGIN_SOURCE, source.text().as_bytes(), 0o640)
-}
-
-/// Read with the same care as the copy.
-pub fn read_source(path: &Path, owner: Option<u32>) -> Option<LoginSource> {
-    LoginSource::parse(read_word(path, owner)?.trim())
-}
-
 /// The first bytes of an ordinary file of `owner`, not reached through a link.
 fn read_word(path: &Path, owner: Option<u32>) -> Option<String> {
     let file = OpenOptions::new()
@@ -288,20 +270,32 @@ pub fn read(path: &Path, owner: Option<u32>) -> Option<Canvas> {
     parse(&bytes)
 }
 
-/// What goes behind a screen's content: the copy, covering it and dimmed
-/// toward the style's background so that the text stays readable.
+const NAMES: [&str; 2] = ["one", "other"];
+
+/// What goes behind a screen's content: the copy of a picture, covering it and
+/// dimmed toward the style's background so that the text stays readable, or
+/// halfling's own wallpaper, which comes blurred and dimmed already.
 #[derive(Clone)]
 pub struct Backdrop {
     pub root: gtk::Overlay,
-    picture: gtk::Picture,
+    /// Two, to go from one drawing to the next.
+    pictures: [gtk::Picture; 2],
+    stack: gtk::Stack,
+    front: Rc<Cell<usize>>,
     dim: gtk::Box,
 }
 
 impl Backdrop {
     pub fn new() -> Self {
-        let picture = gtk::Picture::new();
-        picture.set_content_fit(gtk::ContentFit::Cover);
-        picture.set_can_shrink(true);
+        let stack = gtk::Stack::new();
+        stack.set_transition_duration(FADE);
+        let pictures = NAMES.map(|name| {
+            let picture = gtk::Picture::new();
+            picture.set_content_fit(gtk::ContentFit::Cover);
+            picture.set_can_shrink(true);
+            stack.add_named(&picture, Some(name));
+            picture
+        });
         let dim = gtk::Box::new(gtk::Orientation::Vertical, 0);
         dim.add_css_class("halfling-dim");
         let follow = |dim: &gtk::Box, dark: bool| {
@@ -320,26 +314,45 @@ impl Backdrop {
             }
         });
         let root = gtk::Overlay::new();
-        root.set_child(Some(&picture));
+        root.set_child(Some(&stack));
         root.add_overlay(&dim);
         root.set_accessible_role(gtk::AccessibleRole::Presentation);
         root.set_visible(false);
-        Self { root, picture, dim }
+        Self {
+            root,
+            pictures,
+            stack,
+            front: Rc::default(),
+            dim,
+        }
     }
 
     /// Shows `canvas`, or nothing.
     pub fn show(&self, canvas: Option<&Canvas>) {
         self.dim.set_visible(true);
-        self.picture
-            .set_paintable(canvas.map(Canvas::texture).as_ref());
+        self.pictures[self.front.get()].set_paintable(canvas.map(Canvas::texture).as_ref());
         self.root.set_visible(canvas.is_some());
     }
 
-    /// Shows halfling's own wallpaper: as drawn, neither blurred nor dimmed,
-    /// which it is dark enough to do without.
+    /// Shows halfling's own wallpaper, fading over from the one before.
     pub fn show_generated(&self, texture: &gtk::gdk::Texture) {
         self.dim.set_visible(false);
-        self.picture.set_paintable(Some(texture));
+        let shown = self.pictures[self.front.get()].paintable();
+        if shown.as_ref() == Some(texture.upcast_ref()) {
+            return;
+        }
+        let fade = shown.is_some() && self.root.is_visible();
+        let next = 1 - self.front.get();
+        self.pictures[next].set_paintable(Some(texture));
+        self.stack.set_visible_child_full(
+            NAMES[next],
+            if fade {
+                gtk::StackTransitionType::Crossfade
+            } else {
+                gtk::StackTransitionType::None
+            },
+        );
+        self.front.set(next);
         self.root.set_visible(true);
     }
 
@@ -396,8 +409,8 @@ mod tests {
     fn only_a_whole_copy_of_the_right_owner_is_read() {
         let dir = Temp::new("backdrop");
         let canvas = Canvas::plain(3, 2, [1, 2, 3]);
-        write(&dir.0, LOGIN_FILE, &canvas, 0o640).unwrap();
-        let path = dir.0.join(LOGIN_FILE);
+        write(&dir.0, LOCK_FILE, &canvas, 0o640).unwrap();
+        let path = dir.0.join(LOCK_FILE);
         let found = fs::metadata(&path).unwrap();
         assert_eq!(found.permissions().mode() & 0o7777, 0o640);
         assert_eq!(read(&path, None), Some(canvas.clone()));
@@ -429,12 +442,12 @@ mod tests {
         let dir = Temp::new("links");
         let secret = dir.0.join("secret");
         fs::write(&secret, "keep me").unwrap();
-        let target = dir.0.join(LOGIN_FILE);
+        let target = dir.0.join(LOCK_FILE);
         symlink(&secret, &target).unwrap();
         // Also where the temporary file is to go.
-        let temporary = dir.0.join(format!(".{LOGIN_FILE}.{}", std::process::id()));
+        let temporary = dir.0.join(format!(".{LOCK_FILE}.{}", std::process::id()));
         symlink(&secret, temporary).unwrap();
-        write(&dir.0, LOGIN_FILE, &Canvas::plain(2, 2, [0; 3]), 0o640).unwrap();
+        write(&dir.0, LOCK_FILE, &Canvas::plain(2, 2, [0; 3]), 0o640).unwrap();
         assert_eq!(fs::read_to_string(&secret).unwrap(), "keep me");
         assert!(
             !fs::symlink_metadata(&target)
@@ -445,29 +458,28 @@ mod tests {
     }
 
     #[test]
-    fn the_login_screens_line_is_read_with_care() {
-        let dir = Temp::new("source");
-        let path = dir.0.join(LOGIN_SOURCE);
-        for source in [LoginSource::Generated(3), LoginSource::Plain] {
-            write_source(&dir.0, source).unwrap();
-            let uid = fs::metadata(&path).unwrap().uid();
-            assert_eq!(read_source(&path, Some(uid)), Some(source));
-            assert_eq!(read_source(&path, Some(uid + 1)), None);
-        }
-        for bad in [
-            "",
-            "generated",
-            "generated -1",
-            "generated 1000000",
-            "plain x",
-        ] {
-            fs::write(&path, bad).unwrap();
-            assert_eq!(read_source(&path, None), None, "{bad:?}");
-        }
+    fn the_login_screens_accent_is_read_with_care() {
+        let dir = Temp::new("accent");
+        let path = dir.0.join(LOGIN_ACCENT);
+        write_accent(&dir.0, Accent::default()).unwrap();
+        let uid = fs::metadata(&path).unwrap().uid();
+        assert_eq!(read_accent(&path, Some(uid)), Some(Accent::default()));
+        assert_eq!(read_accent(&path, Some(uid + 1)), None);
         let link = dir.0.join("link");
-        write_source(&dir.0, LoginSource::Plain).unwrap();
         symlink(&path, &link).unwrap();
-        assert_eq!(read_source(&link, None), None);
+        assert_eq!(read_accent(&link, None), None);
+    }
+
+    /// The CSS over pictures and the pixels of halfling's own are dimmed alike.
+    #[test]
+    fn one_dim_for_both_kinds_of_wallpaper() {
+        let css = include_str!("style.css");
+        assert!(css.contains(&format!("rgb(0 0 0 / {DIM_PERCENT}%)")));
+        assert!(css.contains(&format!("rgb(255 255 255 / {DIM_PERCENT}%)")));
+        assert_eq!((dimmed(0), dimmed(100), dimmed(255)), (0, 30, 77));
+        // Until it is drawn, the window has the drawing's own color.
+        let [r, g, b] = crate::generated::constants::BACKGROUND.map(dimmed);
+        assert!(css.contains(&format!("background-color: #{r:02x}{g:02x}{b:02x};")));
     }
 
     #[test]

@@ -11,9 +11,10 @@ use crate::Clock;
 const LARGE: f64 = 1.5;
 /// Between the clock and what is under it.
 const GAP: i32 = 6;
+/// Kept free above the clock and under the login. The corner's row is at the
+/// top, beside the clock and not over it.
 const ABOVE: i32 = 24;
-/// Keeps clear of the corners.
-const UNDER: i32 = 72;
+const UNDER: i32 = 24;
 const MILLISECONDS: u32 = 450;
 
 /// Where the clock is drawn: its left and top, and its scale.
@@ -37,6 +38,38 @@ fn place(size: (i32, i32), open_y: i32, width: i32, screen: i32, progress: f64) 
         y: middle + (f64::from(open_y) - middle) * progress,
         scale,
     }
+}
+
+/// Where a clock of `size` is on a screen of `screen` logical pixels, and how
+/// high what is under it gets, given the height it would like: the left, top,
+/// width and height of the clock at rest and open, and the top of the rest.
+/// For drawing and checking the screens without a display.
+pub fn arrangement(size: (i32, i32), below: i32, screen: (i32, i32)) -> Arrangement {
+    let (width, height) = screen;
+    let room = height - ABOVE - UNDER - GAP - size.1;
+    let top = ABOVE + (room - below.min(room)).max(0) / 2;
+    let rect = |progress| {
+        let at = place(size, top, width, height, progress);
+        (
+            at.x,
+            at.y,
+            f64::from(size.0) * at.scale,
+            f64::from(size.1) * at.scale,
+        )
+    };
+    Arrangement {
+        rest: rect(0.0),
+        open: rect(1.0),
+        below: top + size.1 + GAP,
+    }
+}
+
+/// See [`arrangement`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Arrangement {
+    pub rest: (f64, f64, f64, f64),
+    pub open: (f64, f64, f64, f64),
+    pub below: i32,
 }
 
 /// How much of what is under the clock shows: it waits for the clock to be

@@ -7,6 +7,8 @@
 pub mod accent;
 pub mod backdrop;
 mod confirm;
+pub mod contrast;
+pub mod corner;
 mod entry;
 pub mod generated;
 mod indicator;
@@ -21,7 +23,7 @@ mod widgets;
 pub use confirm::Confirmation;
 pub use entry::{password_entry, seal, take_secret};
 pub use indicator::{IndicatorRow, speaks_up};
-pub use stage::Stage;
+pub use stage::{Stage, arrangement};
 pub use widgets::{
     Clock, avatar, caps_lock_warning, only_wakes, picture, shake, show_status, status_label, style,
     user_pictures, watch_keyboard,

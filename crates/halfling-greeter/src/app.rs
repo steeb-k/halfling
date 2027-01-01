@@ -14,7 +14,6 @@ use gtk::{gio, glib};
 
 use halfling_auth::greeter;
 use halfling_auth::secret::Secret;
-use halfling_config::capture::Dirs;
 use halfling_config::{Config, Origins, Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
 use halfling_greeter::accounts::{self, Account, usable_name};
 use halfling_greeter::ipc::{self, Client, Heard, Request};
@@ -335,10 +334,6 @@ pub fn run() -> ExitCode {
         time_format(&config),
         System {
             wallpapers: config.wallpaper.enabled && config.wallpaper.use_on_login,
-            seed: config
-                .wallpaper
-                .choice(None, true, &Dirs::from_env())
-                .generated,
             accent: config.appearance.accent,
             show_logo: config.greeter.show_logo,
         },

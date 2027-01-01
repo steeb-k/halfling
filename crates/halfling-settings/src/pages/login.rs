@@ -293,10 +293,10 @@ pub fn build(store: &Rc<Store>) -> View {
         ),
         sessions: found.iter().map(|(id, _)| id.clone()).collect(),
         wallpaper: switch(
-            "Wallpaper of the chosen user",
-            "Behind the login screen, where they allow it",
+            "halfling wallpaper",
+            "Blurred, behind the login screen, whoever is chosen",
         ),
-        logo: switch("halfling logo", "Where there is room for it"),
+        logo: switch("halfling logo", "Without the wallpaper, which has its own"),
         clock: combo(
             "Clock",
             "Also the bar's, for users who set none",

@@ -20,12 +20,12 @@ use gtk::{cairo, gdk, glib};
 use halfling_config::capture::Dirs;
 use halfling_config::wallpaper::Choice;
 use halfling_config::{Accent, Wallpaper};
-use halfling_screen::backdrop::{self, LoginSource};
+use halfling_screen::backdrop;
 use halfling_screen::generated::{self, constants::BACKGROUND};
 use halfling_screen::picture::{Canvas, Stamp, Unusable};
 
 pub use worker::Done;
-use worker::{Copies, Job, Key, LoginCopy, Overdue, Rendered, Worker};
+use worker::{Copies, Job, Key, Overdue, Rendered, Worker};
 
 use crate::app::{Msg, WallpaperMsg};
 use crate::layer::{self, KeyboardMode, Layer, Zone};
@@ -172,7 +172,7 @@ pub struct Failure {
 }
 
 /// For which screens, and from what on each output.
-type Published = (bool, bool, Vec<Shown>);
+type Published = (bool, Vec<Shown>);
 /// An output, and the picture on it with the file as it was.
 type Shown = (String, Option<(Key, Option<Stamp>)>);
 
@@ -191,7 +191,6 @@ pub struct Desktop {
     animate: bool,
     publish: bool,
     use_on_lock: bool,
-    use_on_login: bool,
     /// What the copies were last made from.
     published: Option<Published>,
     /// Monitors whose name is waited for.
@@ -256,7 +255,6 @@ impl Desktop {
             animate: true,
             publish: false,
             use_on_lock: false,
-            use_on_login: false,
             published: None,
             unnamed: Vec::new(),
             said: HashSet::new(),
@@ -268,7 +266,6 @@ impl Desktop {
         self.animate = wanted.animate;
         self.publish = wanted.publish;
         self.use_on_lock = wanted.config.enabled && wanted.config.use_on_lock;
-        self.use_on_login = wanted.config.enabled && wanted.config.use_on_login;
         let mut monitors: Vec<gdk::Monitor> = match gdk::Display::default() {
             Some(display) if wanted.config.enabled => display
                 .monitors()
@@ -495,7 +492,7 @@ impl Desktop {
         Some(why.to_string())
     }
 
-    /// Leaves the lock and login screens their copies, once every output has
+    /// Leaves the lock screen its copies, once every output has
     /// what it is to show.
     fn publish_copies(&mut self) {
         let settled = self
@@ -518,16 +515,16 @@ impl Desktop {
                 Some((connector, drawn.map(|d| (s.wanted.clone(), d.stamp))))
             })
             .collect();
-        let shown = (self.use_on_lock, self.use_on_login, outputs);
+        let shown = (self.use_on_lock, outputs);
         if self.published.as_ref() == Some(&shown) {
             return;
         }
-        // Only a picture is copied: the screens draw the generated one.
+        // Only a picture is copied: the screen draws the generated one.
         let soft = |entry: &Option<(Key, Option<Stamp>)>| -> Option<Canvas> {
             let (key, _) = entry.as_ref().filter(|(key, _)| key.path.is_some())?;
             Some(self.drawn.get(key)?.soft.clone())
         };
-        let outputs = &shown.2;
+        let outputs = &shown.1;
         let first = outputs.first().and_then(|(_, entry)| soft(entry));
         let lock_dir = backdrop::lock_directory(
             std::env::var_os("XDG_CACHE_HOME").as_deref(),
@@ -545,20 +542,7 @@ impl Desktop {
             files.push((backdrop::LOCK_FILE.into(), all));
             (dir, files)
         });
-        // The login screen shows what the first output does.
-        let copy = match outputs.first().filter(|_| self.use_on_login) {
-            None => LoginCopy::Nothing,
-            Some((_, entry)) => match entry.as_ref().and_then(|(key, _)| key.generated) {
-                Some(spec) => LoginCopy::Source(LoginSource::Generated(spec.seed)),
-                None => first.map_or(LoginCopy::Source(LoginSource::Plain), LoginCopy::Picture),
-            },
-        };
-        let user = glib::user_name();
-        let login = user
-            .to_str()
-            .and_then(backdrop::login_directory)
-            .map(|dir| (dir, copy));
-        self.worker.send(Job::Publish(Copies { lock, login }));
+        self.worker.send(Job::Publish(Copies { lock }));
         self.published = Some(shown);
     }
 }

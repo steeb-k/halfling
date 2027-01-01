@@ -93,6 +93,7 @@ pub fn leave_accent_for_greeter(accent: Accent) {
     if !dir.is_dir() {
         return;
     }
+    remove_old_login_copies(&dir);
     let file = dir.join(halfling_screen::backdrop::LOGIN_ACCENT);
     let text = accent.text();
     if fs::read_to_string(&file).is_ok_and(|known| known == text) {
@@ -100,6 +101,19 @@ pub fn leave_accent_for_greeter(accent: Accent) {
     }
     if let Err(error) = halfling_screen::backdrop::write_accent(&dir, accent) {
         log::warn!("{}: {error}", file.display());
+    }
+}
+
+/// Earlier versions left the login screen a blurred copy of the wallpaper, or
+/// a line naming it. It reads neither any more, and other accounts need not.
+fn remove_old_login_copies(dir: &std::path::Path) {
+    for name in ["login.halfwall", "source"] {
+        match fs::remove_file(dir.join(name)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                log::warn!("{}: {error}", dir.join(name).display());
+            }
+            _ => {}
+        }
     }
 }
 

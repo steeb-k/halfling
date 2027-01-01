@@ -44,7 +44,7 @@ let
   haveGaze = options.security.pam.services.type.getSubOptions [ ] ? gaze;
   gazeOn = name: haveGaze && config.security.pam.services.${name}.gaze.enable;
 
-  # Where each person's shell leaves the login screen its copy of the wallpaper.
+  # Where each person's shell leaves the login screen their accent color.
   loginWallpapers = "/var/cache/halfling-wallpaper";
   declaredPeople = lib.filter (user: user.enable && user.isNormalUser) (
     lib.attrValues config.users.users
@@ -411,8 +411,8 @@ in
       systemd.services.halfling-greeter-recover.path = [ config.systemd.package ];
 
       # A folder for each declared person, which only they can write to and only
-      # they and the login screen can read. The group is passed on to the copy.
-      # Nobody can make a folder for another, so nobody can plant a picture or a
+      # they and the login screen can read. The group is passed on to the file.
+      # Nobody can make a folder for another, so nobody can plant a file or a
       # link where another's shell will write.
       systemd.tmpfiles.settings."10-halfling-wallpaper" = {
         ${loginWallpapers}.d = {

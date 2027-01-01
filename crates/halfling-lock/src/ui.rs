@@ -20,6 +20,7 @@ use halfling_config::wallpaper::reserved;
 use halfling_config::{Bar, Wallpaper};
 use halfling_lockinfo::user::User;
 use halfling_screen::backdrop::{self, Backdrop};
+use halfling_screen::corner::{self, Corner};
 use halfling_screen::generated;
 use halfling_screen::picture::Canvas;
 use halfling_screen::power::{Confirmable, PowerMenu};
@@ -170,6 +171,23 @@ pub struct Ui {
     volume_timer: RefCell<Option<glib::SourceId>>,
 }
 
+/// What goes behind an output's screen. Both are blurred and dimmed.
+#[derive(Debug, PartialEq)]
+enum Behind {
+    /// halfling's own, drawn here, with the logo sharp over it.
+    Generated(generated::Spec),
+    /// The blurred copy of the picture the shell left.
+    Copy(Canvas),
+    Nothing,
+}
+
+fn behind(own: Option<generated::Spec>, copy: impl FnOnce() -> Option<Canvas>) -> Behind {
+    match own {
+        Some(spec) => Behind::Generated(spec),
+        None => copy().map_or(Behind::Nothing, Behind::Copy),
+    }
+}
+
 /// What the lock screen needs to know of the wallpaper.
 pub struct Wallpapers {
     /// Where the shell leaves the pictures' blurred copies.
@@ -230,7 +248,7 @@ fn draw_generated(
     let root = backdrop.root.downgrade();
     let backdrop = backdrop.clone();
     glib::spawn_future_local(async move {
-        let drawn = gio::spawn_blocking(move || generated::render(&spec)).await;
+        let drawn = gio::spawn_blocking(move || generated::render_blurred(&spec)).await;
         match drawn.ok().flatten() {
             Some(canvas) if root.upgrade().is_some() && awaited.get() == Some(spec) => {
                 backdrop.show_generated(&canvas.texture());
@@ -285,7 +303,6 @@ impl Ui {
         let avatar = halfling_screen::avatar(&self.user.real_name, picture(&self.user).as_ref());
         let name = gtk::Label::new(Some(&self.user.real_name));
         name.add_css_class("title-3");
-        name.add_css_class("halfling-user-name");
         name.set_halign(gtk::Align::Center);
         name.set_wrap(true);
 
@@ -341,19 +358,27 @@ impl Ui {
         question.add_css_class("card");
         question.append(&confirmation.root);
         question.set_halign(gtk::Align::End);
-        question.set_valign(gtk::Align::End);
+        question.set_valign(gtk::Align::Start);
         question.set_margin_end(24);
-        question.set_margin_bottom(72);
+        // Under the corner's row, which asks.
+        question.set_margin_top(corner::TOP + corner::TARGET + 8);
         question.set_visible(false);
 
-        let corner = gtk::Box::new(gtk::Orientation::Horizontal, 18);
-        corner.set_halign(gtk::Align::End);
-        corner.set_valign(gtk::Align::End);
-        corner.set_margin_end(24);
-        corner.set_margin_bottom(24);
-        corner.append(&layout);
-        corner.append(&battery);
-        corner.append(&suspend);
+        let corner = Corner::new(&layout, &[battery.upcast_ref(), suspend.upcast_ref()]);
+        window.connect_realize({
+            let (corner, question) = (corner.clone(), question.downgrade());
+            move |window| {
+                let (corner, question) = (corner.clone(), question.clone());
+                if let Some(surface) = window.surface() {
+                    surface.connect_layout(move |_, width, _| {
+                        corner.fit(width);
+                        if let Some(question) = question.upgrade() {
+                            question.set_margin_end(corner::side(corner::is_narrow(width)));
+                        }
+                    });
+                }
+            }
+        });
 
         // A lock surface larger than its display is a protocol error: the lock
         // screen would end, each time, and leave the session locked for good.
@@ -361,10 +386,11 @@ impl Ui {
         page.set_child(Some(&stage));
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&page));
-        overlay.add_overlay(&corner);
+        overlay.add_overlay(&corner.row);
+        overlay.add_overlay(&corner.other);
         overlay.add_overlay(&question);
 
-        // Clear of the corner under it, and never in the way of a click.
+        // Over the foot of the screen, and never in the way of a click.
         let volume_icon = gtk::Image::new();
         volume_icon.set_pixel_size(24);
         volume_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
@@ -382,18 +408,19 @@ impl Ui {
         volume.append(&volume_icon);
         volume.append(&volume_level);
         overlay.add_overlay(&volume);
-        // Small, and read without a decoder: the lock does not wait for it.
+        // The copy is small, and read without a decoder: the lock does not
+        // wait for it.
         let own = self
             .wallpapers
             .as_ref()
-            .filter(|wallpapers| wallpapers.spec(monitor).is_some());
-        match self.wallpaper(connector.as_deref()) {
-            _ if own.is_some() => {
+            .and_then(|wallpapers| wallpapers.spec(monitor));
+        match behind(own, || self.wallpaper(connector.as_deref())) {
+            Behind::Generated(_) => {
                 let backdrop = Backdrop::new();
                 window.add_css_class("halfling-generated");
                 window.set_child(Some(&backdrop.behind(&overlay)));
                 let awaited = Rc::default();
-                if let Some(wallpapers) = own {
+                if let Some(wallpapers) = &self.wallpapers {
                     draw_generated(wallpapers, monitor, &backdrop, &awaited);
                 }
                 for property in ["geometry", "scale"] {
@@ -409,12 +436,12 @@ impl Ui {
                     });
                 }
             }
-            Some(canvas) => {
+            Behind::Copy(canvas) => {
                 let backdrop = Backdrop::new();
                 backdrop.show(Some(&canvas));
                 window.set_child(Some(&backdrop.behind(&overlay)));
             }
-            None => window.set_child(Some(&overlay)),
+            Behind::Nothing => window.set_child(Some(&overlay)),
         }
 
         let screen = Rc::new(Screen {
@@ -868,6 +895,19 @@ mod tests {
         ] {
             assert_eq!(while_asking(key, NONE), WhileAsking::Button, "{key:?}");
         }
+    }
+
+    #[test]
+    fn a_picture_by_its_copy_and_halflings_own_drawn() {
+        let spec = generated::Spec::new((640, 400), 1.0, 7, Accent::default());
+        let copy = || Some(Canvas::plain(2, 2, [1; 3]));
+        // halfling's own is drawn whatever copy is left from a picture before.
+        assert_eq!(behind(Some(spec), copy), Behind::Generated(spec));
+        assert_eq!(
+            behind(None, copy),
+            Behind::Copy(Canvas::plain(2, 2, [1; 3]))
+        );
+        assert_eq!(behind(None, || None), Behind::Nothing);
     }
 
     #[test]

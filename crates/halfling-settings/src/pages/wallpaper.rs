@@ -94,17 +94,9 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["wallpaper", "use_on_lock"],
         title: "On the lock screen",
-        subtitle: "A picture is blurred there, halfling's own is not",
+        subtitle: "Blurred there",
         kind: Kind::Switch {
             get: |config| config.wallpaper.use_on_lock,
-        },
-    },
-    Setting {
-        key: &["wallpaper", "use_on_login"],
-        title: "On the login screen",
-        subtitle: "Leaves what the login screen needs where it can read it",
-        kind: Kind::Switch {
-            get: |config| config.wallpaper.use_on_login,
         },
     },
 ];

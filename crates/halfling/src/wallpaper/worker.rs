@@ -1,5 +1,4 @@
-//! The thread that reads pictures and writes the copies for the lock and login
-//! screens, one job at a time, so that no more than one picture is being
+//! The thread that reads pictures and writes the copies for the lock screen, one job at a time, so that no more than one picture is being
 //! decoded and the copies are written in the order they were asked for.
 
 use std::collections::HashSet;
@@ -15,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gtk::gdk;
 use halfling_config::wallpaper::Fit;
-use halfling_screen::backdrop::{self, LoginSource};
+use halfling_screen::backdrop;
 use halfling_screen::generated;
 use halfling_screen::picture::{self, Canvas, Stamp, Unusable};
 
@@ -61,7 +60,7 @@ impl Wanted {
 #[derive(Clone)]
 pub struct Rendered {
     pub texture: gdk::Texture,
-    /// The blurred copy for the lock and login screens.
+    /// The blurred copy for the lock screen.
     pub soft: Canvas,
     pub stamp: Option<Stamp>,
 }
@@ -69,23 +68,13 @@ pub struct Rendered {
 /// Each copy the lock screen is to have, by file name.
 pub type LockFiles = Vec<(String, Option<Canvas>)>;
 
-/// The copies to be written, or removed where there is no picture.
+/// The lock screen's copies to be written, or removed where there is no
+/// picture.
 #[derive(Default)]
 pub struct Copies {
-    /// The lock screen's directory, and each file it is to have; any other
-    /// copy in it is removed.
+    /// Its directory, and each file it is to have; any other copy in it is
+    /// removed.
     pub lock: Option<(PathBuf, LockFiles)>,
-    /// The login screen's directory, which the system has to have made.
-    pub login: Option<(PathBuf, LoginCopy)>,
-}
-
-/// What the login screen is to find.
-pub enum LoginCopy {
-    Picture(Canvas),
-    /// Nothing to copy: a line says what it is to show.
-    Source(LoginSource),
-    /// Neither: the system's own.
-    Nothing,
 }
 
 pub enum Job {
@@ -121,7 +110,7 @@ fn render(key: &Key) -> Result<Rendered, (Unusable, Option<Stamp>)> {
         log::debug!("drew {spec:?} in {:?}", started.elapsed());
         return Ok(Rendered {
             texture: canvas.texture(),
-            // The lock and login screens draw their own.
+            // The lock screen draws its own.
             soft: Canvas::plain(1, 1, key.color),
             stamp: None,
         });
@@ -156,27 +145,6 @@ fn publish(copies: Copies) {
             {
                 log::warn!("cannot write the lock screen's wallpaper: {error}");
             }
-        }
-    }
-    if let Some((dir, copy)) = copies.login {
-        let picture = dir.join(backdrop::LOGIN_FILE);
-        let source = dir.join(backdrop::LOGIN_SOURCE);
-        let result = match copy {
-            // Readable by the directory's group, which is the login screen's.
-            LoginCopy::Picture(canvas) => remove(&source)
-                .and_then(|()| backdrop::write(&dir, backdrop::LOGIN_FILE, &canvas, 0o640)),
-            LoginCopy::Source(said) => {
-                remove(&picture).and_then(|()| backdrop::write_source(&dir, said))
-            }
-            LoginCopy::Nothing => remove(&picture).and_then(|()| remove(&source)),
-        };
-        match result {
-            Ok(()) => {}
-            // No directory: no login screen of ours, or not for this account.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                log::debug!("no login screen wallpaper in {}", dir.display());
-            }
-            Err(error) => log::warn!("cannot write the login screen's wallpaper: {error}"),
         }
     }
 }

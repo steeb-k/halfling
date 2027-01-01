@@ -2,6 +2,9 @@
 //! code seen from far away, mostly dark gray with a few in the accent, fading
 //! out toward the top left, and the logo in the bottom right corner.
 //!
+//! The desktop has it as it is. The lock and login screens have it with the
+//! bars blurred and dimmed, as they have pictures, and the logo sharp on top.
+//!
 //! A port of the owner's generator (`data/wallpaper/reference/`), laid out in
 //! the output's logical pixels and drawn at its physical ones: a larger or
 //! denser screen shows more bars, not larger ones. Needs no display. The same
@@ -12,6 +15,7 @@ use gtk::gdk::prelude::GdkCairoContextExt as _;
 use halfling_config::Accent;
 use halfling_config::logo::{self, Lockup, Scheme};
 
+use crate::backdrop;
 use crate::picture::Canvas;
 
 /// The values the look is made of, with the reference script's names, in
@@ -42,8 +46,10 @@ pub mod constants {
     pub const ACCENT_TONE_RANGE: (f64, f64) = (-0.6, 0.25);
 
     pub const LOGO_WIDTH: f64 = 300.0;
-    pub const LOGO_MARGIN_RIGHT: f64 = 90.0;
-    pub const LOGO_MARGIN_BOTTOM: f64 = 80.0;
+    /// The script has 90 and 80: changed at the owner's request on
+    /// 2026-12-31, for a slight and even padding at the corner.
+    pub const LOGO_MARGIN_RIGHT: f64 = 40.0;
+    pub const LOGO_MARGIN_BOTTOM: f64 = 40.0;
     /// Bars keep this far away from the logo.
     pub const LOGO_CLEAR_X: f64 = 50.0;
     pub const LOGO_CLEAR_Y: f64 = 40.0;
@@ -61,8 +67,6 @@ pub use halfling_config::wallpaper::DEFAULT_SEED;
 
 /// Wide enough for the lock and login screens' column of clock and prompt.
 const COLUMN: f64 = 400.0;
-/// The height their corner buttons take.
-const CORNER: u16 = 48;
 const SMALLEST_LOGO: f64 = 88.0;
 
 /// Everything a drawing depends on.
@@ -105,16 +109,16 @@ impl Spec {
     }
 
     /// For the lock and login screens: where the output is too narrow for the
-    /// logo to stand beside the clock and the prompt, it is made smaller and
-    /// lifted over the corner's buttons.
+    /// logo to stand beside the clock and the prompt, it is made smaller. Its
+    /// distance from the corner stays the desktop's.
     pub fn clear_of_the_prompt(mut self) -> Self {
-        let width = f64::from(self.width) / self.factor();
-        let beside = (width - COLUMN) / 2.0;
-        let share = 1.0 + LOGO_MARGIN_RIGHT / LOGO_WIDTH;
-        let widest = (beside / share).max(SMALLEST_LOGO);
-        if widest < logo_width(width - f64::from(self.right)) {
+        let usable = f64::from(self.width) / self.factor() - f64::from(self.right);
+        let beside = (f64::from(self.width) / self.factor() - COLUMN) / 2.0;
+        let desktop = logo_width(usable);
+        let margin = LOGO_MARGIN_RIGHT * desktop / LOGO_WIDTH;
+        let widest = (beside - f64::from(self.right) - margin).max(SMALLEST_LOGO);
+        if widest < desktop {
             self.logo_limit = widest as u16;
-            self.bottom = self.bottom.max(CORNER);
         }
         self
     }
@@ -243,17 +247,20 @@ fn logo_width(usable: f64) -> f64 {
 /// Where the logo goes on a screen of this logical size, and how far bars stay
 /// from it.
 fn logo_place(spec: &Spec, width: f64, height: f64) -> (Rect, (f64, f64)) {
-    let mut wide = logo_width(width - f64::from(spec.right));
-    if spec.logo_limit > 0 {
-        wide = wide.min(f64::from(spec.logo_limit));
-    }
-    let shrunk = wide / LOGO_WIDTH;
+    let desktop = logo_width(width - f64::from(spec.right));
+    let wide = match spec.logo_limit {
+        0 => desktop,
+        limit => desktop.min(f64::from(limit)),
+    };
+    // The distance from the corner goes with the desktop's logo, the clear
+    // zone with this one.
+    let (from, shrunk) = (desktop / LOGO_WIDTH, wide / LOGO_WIDTH);
     let svg = logo::source(Lockup::Horizontal, Scheme::OnDark);
     let (across, down) = logo::size(svg).unwrap_or((4.0, 1.0));
     let high = wide * down / across;
     let at = Rect {
-        x: width - f64::from(spec.right) - LOGO_MARGIN_RIGHT * shrunk - wide,
-        y: height - f64::from(spec.bottom) - LOGO_MARGIN_BOTTOM * shrunk - high,
+        x: width - f64::from(spec.right) - LOGO_MARGIN_RIGHT * from - wide,
+        y: height - f64::from(spec.bottom) - LOGO_MARGIN_BOTTOM * from - high,
         width: wide,
         height: high,
     };
@@ -332,20 +339,26 @@ fn rounded(cr: &cairo::Context, (x, y, w, h): (i32, i32, i32, i32), radius: f64)
     cr.close_path();
 }
 
-fn paint(cr: &cairo::Context, spec: &Spec, layout: &Layout) -> Option<()> {
-    let color = |[r, g, b]: [u8; 3], alpha: f64| {
-        let part = |c: u8| f64::from(c) / 255.0;
-        cr.set_source_rgba(part(r), part(g), part(b), alpha);
-    };
-    color(BACKGROUND, 1.0);
+fn set_color(cr: &cairo::Context, [r, g, b]: [u8; 3], alpha: f64) {
+    let part = |c: u8| f64::from(c) / 255.0;
+    cr.set_source_rgba(part(r), part(g), part(b), alpha);
+}
+
+/// The background and the bars, in physical pixels.
+fn paint_field(cr: &cairo::Context, spec: &Spec, layout: &Layout) -> Option<()> {
+    set_color(cr, BACKGROUND, 1.0);
     cr.paint().ok()?;
     let factor = spec.factor();
     for bar in &layout.bars {
-        color(bar.color, bar.opacity);
+        set_color(cr, bar.color, bar.opacity);
         rounded(cr, snapped(bar.at, factor), BAR_RADIUS * factor);
         cr.fill().ok()?;
     }
-    let (left, top, width, _) = snapped(layout.logo, factor);
+    Some(())
+}
+
+fn paint_logo(cr: &cairo::Context, spec: &Spec, layout: &Layout) -> Option<()> {
+    let (left, top, width, _) = snapped(layout.logo, spec.factor());
     let svg = logo::source(Lockup::Horizontal, Scheme::OnDark);
     let svg = logo::recolor(svg, Scheme::OnDark, Accent::Custom(spec.accent)).ok()?;
     let drawn = crate::logo::rasterize(&svg, width as u32)?;
@@ -359,22 +372,27 @@ pub fn physical((width, height): (i32, i32), scale: f64) -> (u32, u32) {
     (side(width), side(height))
 }
 
-/// Draws it. `None` without an SVG loader for the logo, or without the memory.
-pub fn render(spec: &Spec) -> Option<Canvas> {
-    let (width, height) = (
-        i32::try_from(spec.width).ok()?,
-        i32::try_from(spec.height).ok()?,
-    );
-    let mut surface = cairo::ImageSurface::create(cairo::Format::Rgb24, width, height).ok()?;
+/// What `paint` draws on a surface of this size.
+fn canvas(
+    width: u32,
+    height: u32,
+    paint: impl FnOnce(&cairo::Context) -> Option<()>,
+) -> Option<Canvas> {
+    let mut surface = cairo::ImageSurface::create(
+        cairo::Format::Rgb24,
+        i32::try_from(width).ok()?,
+        i32::try_from(height).ok()?,
+    )
+    .ok()?;
     {
         let cr = cairo::Context::new(&surface).ok()?;
-        paint(&cr, spec, &layout(spec))?;
+        paint(&cr)?;
     }
     surface.flush();
     let stride = usize::try_from(surface.stride()).ok()?;
     let pixels = surface.data().ok()?;
-    let row = spec.width as usize;
-    let mut data = vec![0; row * spec.height as usize * 3];
+    let row = width as usize;
+    let mut data = vec![0; row * height as usize * 3];
     for (from, to) in pixels.chunks(stride).zip(data.chunks_mut(row * 3)) {
         for (pixel, rgb) in from
             .as_chunks::<4>()
@@ -387,9 +405,81 @@ pub fn render(spec: &Spec) -> Option<Canvas> {
         }
     }
     Some(Canvas {
-        width: spec.width,
-        height: spec.height,
+        width,
+        height,
         data,
+    })
+}
+
+/// A copy of `small` as a surface of cairo's.
+fn surface_of(small: &Canvas) -> Option<cairo::ImageSurface> {
+    let (width, height) = (
+        i32::try_from(small.width).ok()?,
+        i32::try_from(small.height).ok()?,
+    );
+    let mut surface = cairo::ImageSurface::create(cairo::Format::Rgb24, width, height).ok()?;
+    let stride = usize::try_from(surface.stride()).ok()?;
+    {
+        let mut pixels = surface.data().ok()?;
+        let rows = small.data.chunks(small.width as usize * 3);
+        for (from, to) in rows.zip(pixels.chunks_mut(stride)) {
+            for (rgb, pixel) in from
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(to.as_chunks_mut::<4>().0)
+            {
+                let [r, g, b] = *rgb;
+                *pixel = u32::from_le_bytes([b, g, r, 0]).to_ne_bytes();
+            }
+        }
+    }
+    Some(surface)
+}
+
+/// Draws it. `None` without an SVG loader for the logo, or without the memory.
+pub fn render(spec: &Spec) -> Option<Canvas> {
+    let layout = layout(spec);
+    canvas(spec.width, spec.height, |cr| {
+        paint_field(cr, spec, &layout)?;
+        paint_logo(cr, spec, &layout)
+    })
+}
+
+/// The bars alone as the lock and login screens have them: small, blurred and
+/// dimmed as the copy of a picture is. Drawn small to begin with.
+pub fn blurred_field(spec: &Spec) -> Option<Canvas> {
+    let factor = backdrop::shrink(spec.width, spec.height);
+    let (width, height) = ((spec.width / factor).max(1), (spec.height / factor).max(1));
+    let layout = layout(spec);
+    let mut small = canvas(width, height, |cr| {
+        let back = 1.0 / f64::from(factor);
+        cr.scale(back, back);
+        paint_field(cr, spec, &layout)
+    })?;
+    backdrop::blur(&mut small);
+    backdrop::dim(&mut small);
+    Some(small)
+}
+
+/// For the lock and login screens: [`blurred_field`] at the screen's size, and
+/// over it the logo, sharp, where the desktop has it.
+pub fn render_blurred(spec: &Spec) -> Option<Canvas> {
+    let small = blurred_field(spec)?;
+    let soft = surface_of(&small)?;
+    let layout = layout(spec);
+    canvas(spec.width, spec.height, |cr| {
+        cr.save().ok()?;
+        cr.scale(
+            f64::from(spec.width) / f64::from(small.width),
+            f64::from(spec.height) / f64::from(small.height),
+        );
+        cr.set_source_surface(&soft, 0.0, 0.0).ok()?;
+        cr.source().set_filter(cairo::Filter::Bilinear);
+        cr.source().set_extend(cairo::Extend::Pad);
+        cr.paint().ok()?;
+        cr.restore().ok()?;
+        paint_logo(cr, spec, &layout)
     })
 }
 
@@ -440,7 +530,7 @@ mod tests {
         assert!(one.bars.len() > smaller.bars.len());
         assert!(one.bars.iter().all(|b| b.at.height == BAR_HEIGHT));
         // At 1920x1080 the units are the reference's.
-        assert_eq!((one.logo.width, one.logo.x), (300.0, 1530.0));
+        assert_eq!((one.logo.width, one.logo.x), (300.0, 1580.0));
     }
 
     #[test]
@@ -534,8 +624,8 @@ mod tests {
         // The VM's 640x400: everything about the logo at the same factor.
         let layout = layout(&spec(1280, 800, 2.0));
         let logo = layout.logo;
-        assert_eq!((logo.width, logo.x), (192.0, 640.0 - 57.6 - 192.0));
-        assert!((400.0 - (logo.y + logo.height) - 51.2).abs() < 1e-9);
+        assert_eq!((logo.width, logo.x), (192.0, 640.0 - 25.6 - 192.0));
+        assert!((400.0 - (logo.y + logo.height) - 25.6).abs() < 1e-9);
         assert!((logo.x - layout.clear.0 - 32.0).abs() < 1e-9);
         assert!((logo.y - layout.clear.1 - 25.6).abs() < 1e-9);
         // The smallest it gets, and on next to no screen at all it still fits.
@@ -580,24 +670,127 @@ mod tests {
         }
     }
 
-    /// style.css puts the background at 80% behind the lock and login
-    /// screens' user name. White text keeps 4.5 on that over any bar there
-    /// could be: a solid one of any color at all.
+    /// The logo's left, top and width, and its distance from the right and
+    /// bottom edges, on the desktop and on the lock and login screens.
     #[test]
-    fn the_user_name_reads_over_any_bar() {
-        assert!(include_str!("style.css").contains("background-color: rgb(11 12 15 / 80%)"));
-        assert_eq!(BACKGROUND, [11, 12, 15]);
-        let linear = |value: f64| {
-            let value = value / 255.0;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
+    fn the_logos_rectangle_at_each_size() {
+        for (size, scale, desktop, screens) in [
+            ((1280, 800), 2.0, (192.0, 25.6), (94.0, 25.6)),
+            ((1280, 800), 1.0, (300.0, 40.0), (300.0, 40.0)),
+            ((1920, 1080), 1.0, (300.0, 40.0), (300.0, 40.0)),
+        ] {
+            let plain = spec(size.0, size.1, scale);
+            for (spec, (wide, margin)) in [(plain, desktop), (plain.clear_of_the_prompt(), screens)]
+            {
+                let logo = layout(&spec).logo;
+                let (width, height) = (
+                    f64::from(spec.width) / scale,
+                    f64::from(spec.height) / scale,
+                );
+                assert_eq!(logo.width, wide, "{spec:?}");
+                assert!((width - logo.x - logo.width - margin).abs() < 1e-9);
+                assert!((height - logo.y - logo.height - margin).abs() < 1e-9);
             }
+        }
+    }
+
+    /// The owner's script at 1920x1080 (`data/wallpaper/reference/`), as x, y,
+    /// width, color and opacity of each bar. It keeps the logo further from
+    /// the corner, and its random sequence skips the slots near the logo, so
+    /// the rows from the first one either logo clears are arranged otherwise.
+    #[test]
+    fn above_the_logo_the_bars_are_the_owners_scripts() {
+        let owners: Vec<String> = include_str!("../tests/owners-bars-1920x1080.txt")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let layout = layout(&spec(1920, 1080, 1.0));
+        let ours: Vec<String> = layout
+            .bars
+            .iter()
+            .map(|bar| {
+                let [r, g, b] = bar.color;
+                let color = if bar.accented {
+                    "accent".into()
+                } else {
+                    format!("#{r:02x}{g:02x}{b:02x}")
+                };
+                let at = bar.at;
+                format!("{} {} {} {color} {:.2}", at.x, at.y, at.width, bar.opacity)
+            })
+            .collect();
+        // The script's clear zone starts here.
+        let theirs = 1080.0 - 80.0 - layout.logo.height - LOGO_CLEAR_Y;
+        let above = |bar: &&String| {
+            let y: f64 = bar.split(' ').nth(1).unwrap().parse().unwrap();
+            y + BAR_HEIGHT <= theirs
         };
-        let [r, g, b] = BACKGROUND.map(|c| linear(f64::from(c) * 0.8 + 255.0 * 0.2));
-        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        assert!(1.05 / (luminance + 0.05) >= 4.5);
+        assert_eq!(
+            ours.iter().filter(above).collect::<Vec<_>>(),
+            owners.iter().filter(above).collect::<Vec<_>>()
+        );
+        assert!(owners.iter().filter(above).count() > 180);
+        let gone = owners.iter().filter(|bar| !ours.contains(bar)).count();
+        let new = ours.iter().filter(|bar| !owners.contains(bar)).count();
+        // One bar more, and every one of the script's still there.
+        assert_eq!((owners.len(), ours.len(), gone, new), (220, 221, 0, 1));
+    }
+
+    #[test]
+    fn blurred_the_bars_are_soft_and_the_logo_is_not() {
+        let spec = spec(1280, 800, 1.0);
+        let sharp = render(&spec).unwrap();
+        let soft = render_blurred(&spec).unwrap();
+        assert_eq!((soft.width, soft.height), (sharp.width, sharp.height));
+        let (left, top, width, height) = snapped(layout(&spec).logo, 1.0);
+        let pixel = |canvas: &Canvas, x: i32, y: i32| {
+            let at = (y as usize * canvas.width as usize + x as usize) * 3;
+            [canvas.data[at], canvas.data[at + 1], canvas.data[at + 2]]
+        };
+        // The logo's own pixels are as on the desktop, undimmed.
+        let mut solid = 0;
+        for y in top..top + height {
+            for x in left..left + width {
+                let drawn = pixel(&sharp, x, y);
+                // Opaque, not an edge: the wordmark's white.
+                if drawn.iter().all(|&part| part > 225) {
+                    assert!(pixel(&soft, x, y)[0].abs_diff(drawn[0]) <= 2);
+                    solid += 1;
+                }
+            }
+        }
+        assert!(solid > 1000, "{solid}");
+        // Elsewhere no edge is left: one pixel is close to the next, and none
+        // is as light as a bar was.
+        for y in 0..799 {
+            for x in 0..1279 {
+                if x >= left - 1 && y >= top - 1 && x <= left + width && y <= top + height {
+                    continue;
+                }
+                let here = pixel(&soft, x, y);
+                for next in [pixel(&soft, x + 1, y), pixel(&soft, x, y + 1)] {
+                    assert!(here[0].abs_diff(next[0]) <= 2, "{x} {y} {here:?} {next:?}");
+                }
+                assert!(here.iter().all(|&part| part <= 77), "{here:?}");
+            }
+        }
+        // As the shell's copy of a picture of the same bars would be, dimmed.
+        let field = Layout {
+            bars: layout(&spec).bars,
+            ..layout(&spec)
+        };
+        let full = canvas(spec.width, spec.height, |cr| paint_field(cr, &spec, &field)).unwrap();
+        let mut copy = backdrop::soften(&full);
+        backdrop::dim(&mut copy);
+        let drawn = blurred_field(&spec).unwrap();
+        assert_eq!((copy.width, copy.height), (drawn.width, drawn.height));
+        let far = copy
+            .data
+            .iter()
+            .zip(&drawn.data)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(far < copy.data.len() / 500, "{far} of {}", copy.data.len());
     }
 
     /// One small drawing, kept beside the test. `HALFLING_UPDATE_GOLDEN=1`

@@ -15,9 +15,10 @@ use halfling_config::logo::Lockup;
 use halfling_greeter::accounts::{Account, uid_of, usable_name};
 use halfling_greeter::machine::View;
 use halfling_greeter::sessions::Session;
-use halfling_greeter::{Behind, behind, logo_fits};
+use halfling_greeter::{logo_fits, wallpaper};
 use halfling_screen::accent::AccentStyle;
 use halfling_screen::backdrop::{self, Backdrop};
+use halfling_screen::corner::{self, Corner};
 use halfling_screen::generated;
 use halfling_screen::logo::Logo;
 use halfling_screen::power::{Confirmable, PowerMenu};
@@ -102,13 +103,11 @@ struct PowerSection {
 pub struct System {
     /// Whether wallpapers are wanted here.
     pub wallpapers: bool,
-    /// The arrangement, where the system's wallpaper is halfling's own.
-    pub seed: Option<u32>,
     pub accent: Accent,
     pub show_logo: bool,
 }
 
-/// Drawings of halfling's own wallpaper kept, one for each user looked at.
+/// Drawings of the wallpaper kept, one for each accent looked at.
 const DRAWN: usize = 4;
 
 pub struct Ui {
@@ -121,10 +120,8 @@ pub struct Ui {
     /// Over the system's accent, the chosen user's.
     accent: AccentStyle,
     system: System,
-    /// The configured style, which halfling's own wallpaper puts aside.
-    style: adw::ColorScheme,
-    /// The arrangement and accent behind the screen, where it is halfling's.
-    generated: Cell<Option<(u32, Accent)>>,
+    /// The accent of the moment, which the wallpaper is drawn in.
+    drawn_in: Cell<Accent>,
     /// The window's size and scale, once it has them.
     shape: Cell<Option<((i32, i32), f64)>>,
     drawn: RefCell<Vec<(generated::Spec, gdk::Texture)>>,
@@ -147,10 +144,7 @@ pub struct Ui {
     /// How many characters of a name the closed session menu shows.
     session_chars: Cell<i32>,
     layout: gtk::Label,
-    corner: gtk::Box,
-    /// The bottom left.
-    other_corner: gtk::Box,
-    narrow: Cell<bool>,
+    corner: Corner,
     power: PowerSection,
     view: RefCell<View>,
     /// What the screen itself has to say, until the next thing entered.
@@ -168,12 +162,6 @@ fn button(label: &str) -> gtk::Button {
 
 fn picture(account: &Account) -> Option<gdk::Texture> {
     halfling_screen::picture(&account.picture().into_iter().collect::<Vec<_>>())
-}
-
-/// Below this width, the corner at its usual size and what is in the middle
-/// would meet.
-fn is_narrow(width: i32) -> bool {
-    width < 960
 }
 
 /// How much of a session's name has room beside the middle column.
@@ -260,7 +248,6 @@ impl Ui {
         let avatar = halfling_screen::avatar("", None);
         let name = gtk::Label::new(None);
         name.add_css_class("title-3");
-        name.add_css_class("halfling-user-name");
         name.set_halign(gtk::Align::Center);
         name.set_wrap(true);
         name.set_max_width_chars(32);
@@ -356,20 +343,7 @@ impl Ui {
         // The list that drops down keeps the whole names.
         session.set_list_factory(session.factory().as_ref());
 
-        let corner = gtk::Box::new(gtk::Orientation::Horizontal, 18);
-        corner.set_halign(gtk::Align::End);
-        corner.set_valign(gtk::Align::End);
-        corner.set_margin_end(24);
-        corner.set_margin_bottom(24);
-        corner.append(&layout);
-        corner.append(&session);
-        corner.append(&power.button);
-        // Only for the keyboard layout, and only on a narrow screen.
-        let other_corner = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        other_corner.set_halign(gtk::Align::Start);
-        other_corner.set_valign(gtk::Align::End);
-        other_corner.set_margin_start(24);
-        other_corner.set_margin_bottom(32);
+        let corner = Corner::new(&layout, &[session.upcast_ref(), power.button.upcast_ref()]);
 
         let overlay = gtk::Overlay::new();
         // A low screen scrolls rather than losing the entry.
@@ -377,9 +351,9 @@ impl Ui {
         page.set_hscrollbar_policy(gtk::PolicyType::Never);
         page.set_child(Some(&stage));
         overlay.set_child(Some(&page));
-        overlay.add_overlay(&corner);
-        overlay.add_overlay(&other_corner);
-        // Small and low, in the corner the session and power are not in.
+        overlay.add_overlay(&corner.row);
+        overlay.add_overlay(&corner.other);
+        // Small and low, at the bottom left.
         let logo = system.show_logo.then(|| {
             let logo = Logo::new(Lockup::Stacked, 88, system.accent);
             logo.widget.set_halign(gtk::Align::Start);
@@ -392,7 +366,12 @@ impl Ui {
             overlay.add_overlay(&logo.widget);
             logo
         });
-        // The listed user's wallpaper goes behind everything.
+        // halfling's own wallpaper goes behind everything. It is dark in both
+        // styles, and what stands on it has to be read.
+        if system.wallpapers {
+            adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+            window.add_css_class("halfling-generated");
+        }
         let backdrop = system.wallpapers.then(Backdrop::new);
         match &backdrop {
             Some(backdrop) => window.set_child(Some(&backdrop.behind(&overlay))),
@@ -407,6 +386,7 @@ impl Ui {
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
             );
         }
+        let drawn_in = Cell::new(system.accent);
         let ui = Rc::new(Self {
             accent: AccentStyle::new(accent),
             send: Box::new(send),
@@ -415,8 +395,7 @@ impl Ui {
             window,
             backdrop,
             system,
-            style: adw::StyleManager::default().color_scheme(),
-            generated: Cell::default(),
+            drawn_in,
             shape: Cell::default(),
             drawn: RefCell::default(),
             logo,
@@ -438,8 +417,6 @@ impl Ui {
             session_chars: Cell::default(),
             layout,
             corner,
-            other_corner,
-            narrow: Cell::default(),
             power,
             view: RefCell::default(),
             note: RefCell::default(),
@@ -724,9 +701,9 @@ impl Ui {
             .unwrap_or_else(|| Account::named(name))
     }
 
-    /// The listed user's wallpaper and accent, or else the system's. Only for
-    /// an account that is listed: for a typed name it would tell that the name
-    /// exists.
+    /// The listed user's accent, or else the system's: in the wallpaper too,
+    /// which is otherwise the same for everyone. Only for an account that is
+    /// listed: for a typed name it would tell that the name exists.
     fn show_looks(self: &Rc<Self>, name: Option<&str>) {
         let listed = name.filter(|name| self.accounts.iter().any(|a| a.name == *name));
         let own = listed.and_then(|name| Some((backdrop::login_directory(name)?, uid_of(name)?)));
@@ -738,33 +715,8 @@ impl Ui {
         if let Some(logo) = &self.logo {
             logo.set_accent(accent);
         }
-        let Some(backdrop) = &self.backdrop else {
-            return;
-        };
-        let said = own.as_ref().and_then(|(directory, uid)| {
-            backdrop::read_source(&directory.join(backdrop::LOGIN_SOURCE), Some(*uid))
-        });
-        let copy = own.as_ref().and_then(|(directory, uid)| {
-            backdrop::read(&directory.join(backdrop::LOGIN_FILE), Some(*uid))
-        });
-        let shown = behind(said, copy.is_some(), self.system.seed);
-        let seed = match shown {
-            Behind::Generated(seed) => Some(seed),
-            Behind::Copy | Behind::Nothing => None,
-        };
-        self.generated.set(seed.map(|seed| (seed, accent)));
-        // halfling's own is dark in both styles, and what stands on it has to
-        // be read.
-        let style = adw::StyleManager::default();
-        if seed.is_some() {
-            style.set_color_scheme(adw::ColorScheme::ForceDark);
-            self.window.add_css_class("halfling-generated");
-            self.draw_generated();
-        } else {
-            style.set_color_scheme(self.style);
-            self.window.remove_css_class("halfling-generated");
-            backdrop.show(copy.filter(|_| shown == Behind::Copy).as_ref());
-        }
+        self.drawn_in.set(accent);
+        self.draw_generated();
         self.show_logo();
     }
 
@@ -773,27 +725,15 @@ impl Ui {
         self.show_looks(None);
     }
 
-    /// On a narrow screen the corner reaches under the middle column, where
-    /// the password is typed: it is drawn closer together, long session names
-    /// are cut short, and the keyboard layout goes to the other corner.
+    /// On a narrow screen the corner is drawn closer together and long session
+    /// names are cut short.
     fn fit_corner(&self, width: i32) {
         let chars = session_chars(width);
         if self.session_chars.replace(chars) != chars {
             self.session.set_factory(Some(&short_names(chars)));
         }
-        let narrow = is_narrow(width);
-        if self.narrow.replace(narrow) == narrow {
-            return;
-        }
-        self.corner.set_spacing(if narrow { 6 } else { 18 });
-        self.corner.set_margin_end(if narrow { 12 } else { 24 });
-        if narrow {
-            self.corner.remove(&self.layout);
-            self.other_corner.append(&self.layout);
-        } else {
-            self.other_corner.remove(&self.layout);
-            self.corner.prepend(&self.layout);
-        }
+        self.corner.fit(width);
+        self.show_logo();
     }
 
     /// The small logo, where there is room and the wallpaper has none.
@@ -803,12 +743,21 @@ impl Ui {
                 .shape
                 .get()
                 .is_some_and(|((_, height), _)| logo_fits(height));
-            logo.widget
-                .set_visible(fits && self.generated.get().is_none());
+            // The wallpaper has its own.
+            let shown = fits && self.backdrop.is_none();
+            logo.widget.set_visible(shown);
+            // The keyboard layout, down here on a narrow screen, goes beside.
+            let narrow = self
+                .shape
+                .get()
+                .is_some_and(|((width, _), _)| corner::is_narrow(width));
+            self.corner
+                .other
+                .set_margin_start(if shown && narrow { 132 } else { 24 });
         }
     }
 
-    /// Puts halfling's own up, drawing it off the main loop if it is not at
+    /// Puts the wallpaper up, drawing it off the main loop if it is not at
     /// hand.
     fn draw_generated(self: &Rc<Self>) {
         let (Some(spec), Some(backdrop)) = (self.spec(), &self.backdrop) else {
@@ -822,7 +771,7 @@ impl Ui {
         drop(drawn);
         let ui = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let canvas = gio::spawn_blocking(move || generated::render(&spec)).await;
+            let canvas = gio::spawn_blocking(move || generated::render_blurred(&spec)).await;
             let Some(ui) = ui.upgrade() else { return };
             let Some(canvas) = canvas.ok().flatten() else {
                 log::warn!("cannot draw the wallpaper");
@@ -835,7 +784,7 @@ impl Ui {
             }
             drawn.push((spec, texture.clone()));
             drop(drawn);
-            // Another user may have been picked meanwhile.
+            // Another accent may have been picked meanwhile.
             if ui.spec() == Some(spec)
                 && let Some(backdrop) = &ui.backdrop
             {
@@ -845,10 +794,8 @@ impl Ui {
     }
 
     fn spec(&self) -> Option<generated::Spec> {
-        let (seed, accent) = self.generated.get()?;
         let (size, scale) = self.shape.get()?;
-        let size = generated::physical(size, scale);
-        Some(generated::Spec::new(size, scale, seed, accent).clear_of_the_prompt())
+        Some(wallpaper(size, scale, self.drawn_in.get()))
     }
 
     pub fn set_user(self: &Rc<Self>, account: &Account) {
@@ -1049,16 +996,6 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_corner_is_drawn_together_only_where_it_would_meet_the_entry() {
-        for width in [640, 731, 853] {
-            assert!(super::is_narrow(width));
-        }
-        for width in [960, 1280, 1920] {
-            assert!(!super::is_narrow(width));
-        }
-    }
-
     #[test]
     fn a_session_name_is_cut_to_the_room_there_is() {
         let chars = [320, 640, 731, 853, 960, 3840].map(super::session_chars);

@@ -16,6 +16,10 @@ use crate::pages;
 /// Keys no page writes, and why.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
+        "wallpaper.use_on_login",
+        "the login screen reads the system's file alone: the switch is on the Login Screen page",
+    ),
+    (
         "wallpaper.directories",
         "the folders are managed in the shell's wallpaper browser, which the Wallpaper page opens",
     ),

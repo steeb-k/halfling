@@ -109,10 +109,10 @@ pub struct Wallpaper {
     /// Where the browser looks; `default` stands for the standard places.
     #[serde(deserialize_with = "directories")]
     pub directories: Vec<String>,
-    /// Whether the lock screen shows the wallpaper: a picture blurred, the
-    /// generated one as it is.
+    /// Whether the lock screen shows the wallpaper, blurred.
     pub use_on_lock: bool,
-    /// Whether the login screen does.
+    /// Whether the login screen shows halfling's own, blurred. Read from the
+    /// system's file.
     pub use_on_login: bool,
     /// Per output, by connector name.
     pub outputs: BTreeMap<String, WallpaperOutput>,

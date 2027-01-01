@@ -1,7 +1,9 @@
 //! halfling's login screen, a greeter for greetd. Everything here is plain
 //! Rust and tested; the program in `main.rs` draws it.
 
-use halfling_screen::backdrop::LoginSource;
+use halfling_config::Accent;
+use halfling_config::wallpaper::DEFAULT_SEED;
+use halfling_screen::generated::{self, Spec};
 
 pub mod accounts;
 pub mod ipc;
@@ -12,26 +14,12 @@ pub mod runtime;
 pub mod sessions;
 pub mod workers;
 
-/// What goes behind the login screen for a user, or before one is chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Behind {
-    /// halfling's own wallpaper, drawn here, in this arrangement.
-    Generated(u32),
-    /// The blurred copy the user's shell left.
-    Copy,
-    Nothing,
-}
-
-/// By what the user's shell said, whether it left a copy, and the system's own
-/// arrangement if its wallpaper is halfling's (`system`). The user's files are
-/// not looked at for this: only what their shell left where it may.
-pub fn behind(said: Option<LoginSource>, has_copy: bool, system: Option<u32>) -> Behind {
-    match said {
-        Some(LoginSource::Generated(seed)) => Behind::Generated(seed),
-        Some(LoginSource::Plain) => Behind::Nothing,
-        None if has_copy => Behind::Copy,
-        None => system.map_or(Behind::Nothing, Behind::Generated),
-    }
+/// What goes behind the login screen, before and after a user is picked: the
+/// default arrangement of halfling's own wallpaper, whatever anybody's
+/// wallpaper is. Only the accent is somebody's.
+pub fn wallpaper(size: (i32, i32), scale: f64, accent: Accent) -> Spec {
+    let size = generated::physical(size, scale);
+    Spec::new(size, scale, DEFAULT_SEED, accent).clear_of_the_prompt()
 }
 
 /// Below this height, in logical pixels, the screen has no room to spare for
@@ -48,16 +36,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_goes_behind_the_login_screen() {
-        let said = Some(LoginSource::Generated(9));
-        assert_eq!(behind(said, false, Some(3)), Behind::Generated(9));
-        assert_eq!(behind(said, false, None), Behind::Generated(9));
-        let plain = Some(LoginSource::Plain);
-        assert_eq!(behind(plain, false, Some(3)), Behind::Nothing);
-        assert_eq!(behind(None, true, Some(3)), Behind::Copy);
-        // Before a user is chosen, and for one who has left nothing.
-        assert_eq!(behind(None, false, Some(3)), Behind::Generated(3));
-        assert_eq!(behind(None, false, None), Behind::Nothing);
+    fn the_wallpaper_is_always_the_default_one() {
+        let amber = Accent::default();
+        let blue = Accent::parse("blue").unwrap();
+        let one = wallpaper((1280, 800), 1.5, amber);
+        assert_eq!(
+            (one.seed, one.width, one.height),
+            (DEFAULT_SEED, 1920, 1200)
+        );
+        assert_eq!((one.right, one.bottom), (0, 0));
+        // The accent is all a user changes.
+        let other = wallpaper((1280, 800), 1.5, blue);
+        assert_eq!(
+            Spec {
+                accent: one.accent,
+                ..other
+            },
+            one
+        );
+        assert_ne!(other, one);
     }
 
     #[test]
