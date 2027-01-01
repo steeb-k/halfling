@@ -26,6 +26,8 @@ pub enum Options {
     Fonts,
     /// The installed cursor themes.
     CursorThemes,
+    /// The time zones there are; none is the system's.
+    TimeZones,
 }
 
 #[derive(Clone, Copy)]
@@ -880,6 +882,19 @@ fn choices(
                 .collect(),
         ),
         Options::CursorThemes => named(cursor_themes()),
+        Options::TimeZones => {
+            let mut values = vec![String::new()];
+            values.extend(halfling_services::zone::names());
+            if !values.contains(&current) {
+                values.push(current);
+            }
+            let label = |zone: &String| match zone.as_str() {
+                "" => "The system's".to_owned(),
+                zone => zone.replace('_', " "),
+            };
+            let labels = values.iter().map(label).collect();
+            (values, labels)
+        }
     }
 }
 
@@ -953,7 +968,7 @@ mod tests {
         let all = pages::appearance::SETTINGS
             .iter()
             .chain(pages::bar::SETTINGS)
-            .chain(pages::bar::CLOCK)
+            .chain(pages::clock::SETTINGS)
             .chain(pages::notifications::SETTINGS)
             .chain(pages::launcher::SETTINGS)
             .chain(pages::clipboard::SETTINGS)
@@ -992,6 +1007,13 @@ mod tests {
                     .iter()
                     .map(|(value, _)| Scalar::Text((*value).to_owned()))
                     .collect(),
+                Kind::Choice {
+                    options: Options::TimeZones,
+                    ..
+                } => vec![
+                    Scalar::Text("UTC".into()),
+                    Scalar::Text("Europe/Berlin".into()),
+                ],
                 Kind::Choice { .. } => vec![Scalar::Text("Some Family".into())],
                 Kind::Color { .. } => vec![Scalar::Text("#102030".into())],
                 Kind::Accent { .. } => {

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 halfling-config.workspace = true
 halfling-ipc.workspace = true
+chrono.workspace = true
 futures-channel.workspace = true
 futures-util.workspace = true
 pulseaudio.workspace = true

@@ -968,6 +968,7 @@ dependencies = [
 name = "halfling-services"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "futures-channel",
  "futures-util",
  "gio",

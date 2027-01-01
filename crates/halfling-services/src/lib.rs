@@ -28,6 +28,7 @@ mod secret;
 pub mod step;
 mod store;
 pub mod wallpaper;
+pub mod zone;
 
 use std::fmt;
 use std::path::Path;

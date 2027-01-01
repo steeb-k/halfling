@@ -4,12 +4,15 @@
 mod calendar;
 mod media;
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use chrono::Local;
+use gtk::accessible::Property;
 use gtk::prelude::*;
 use halfling_config::strftime;
 use halfling_services::media::State;
+use halfling_services::zone::{self, Time};
 
 use crate::app::Msg;
 use crate::bar::clock::Ticker;
@@ -33,19 +36,54 @@ pub enum MediaMsg {
 
 /// The time and the calendar, which follow the clock.
 struct Now {
+    card: gtk::Box,
     time: gtk::Label,
+    /// Which half of the day, where hours are counted to twelve.
+    half: gtk::Label,
     date: gtk::Label,
+    /// The time in the zone of the bar's clock, if that is another.
+    other: gtk::Label,
     calendar: Calendar,
-    format: std::cell::Cell<&'static str>,
+    half_days: Cell<bool>,
+    zone: RefCell<String>,
+}
+
+/// The other time under the system's, with its date if that is another.
+fn second_line(here: &Time, other: &Time, hours: &str) -> String {
+    let text = |format| strftime::format_time(&other.at, format).unwrap_or_default();
+    let mut line = format!("{} {}", text(hours), other.zone);
+    if other.at.date_naive() != here.at.date_naive() {
+        line.push_str(&text(" \u{b7} %a, %b %-d"));
+    }
+    line
 }
 
 impl Now {
     fn show(&self) {
-        let now = Local::now();
-        let text = |format| strftime::format_time(&now, format).unwrap_or_default();
-        self.time.set_text(&text(self.format.get()));
-        self.date.set_text(&text("%A, %B %-d"));
-        self.calendar.set_today(now.date_naive());
+        let here = zone::here();
+        let other = zone::elsewhere(&self.zone.borrow());
+        let half_days = self.half_days.get();
+        let text = |format| strftime::format_time(&here.at, format).unwrap_or_default();
+        self.time
+            .set_text(&text(if half_days { "%-I:%M" } else { "%H:%M" }));
+        self.half.set_text(&text("%p"));
+        self.half.set_visible(half_days);
+        let hours = if half_days { "%-I:%M %p" } else { "%H:%M" };
+        let mut date = text("%a, %b %-d");
+        // Each has its zone's name once there are two.
+        if other.is_some() {
+            date = format!("{} \u{b7} {date}", here.zone);
+        }
+        self.date.set_text(&date);
+        let other = other.map(|other| second_line(&here, &other, hours));
+        self.other.set_visible(other.is_some());
+        self.other.set_text(other.as_deref().unwrap_or_default());
+        let mut words = text(&format!("{hours}, %A, %B %-d"));
+        if let Some(other) = &other {
+            words = format!("{words}, {}. {other}", here.zone);
+        }
+        self.card.update_property(&[Property::Label(&words)]);
+        self.calendar.set_today(here.at.date_naive());
     }
 }
 
@@ -63,16 +101,38 @@ impl Side {
         root.set_width_request(WIDTH);
         // What is to come beside the clock goes in this row.
         let top = gtk::Box::new(gtk::Orientation::Horizontal, SPACING);
-        let clock = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        top.set_homogeneous(true);
+        let clock = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
         clock.add_css_class("card");
         clock.add_css_class("cp-clock");
         clock.set_hexpand(true);
         let time = gtk::Label::new(None);
         time.add_css_class("cp-time");
-        let date = gtk::Label::new(None);
-        date.add_css_class("dim-label");
-        clock.append(&time);
+        let half = gtk::Label::new(None);
+        half.set_valign(gtk::Align::Baseline);
+        time.set_valign(gtk::Align::Baseline);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        line.set_halign(gtk::Align::Center);
+        line.append(&time);
+        line.append(&half);
+        let small = |class| {
+            let label = gtk::Label::new(None);
+            label.add_css_class(class);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label
+        };
+        let (date, other) = (small("dim-label"), small("cp-other"));
+        clock.set_valign(gtk::Align::Fill);
+        line.set_vexpand(true);
+        line.set_valign(gtk::Align::End);
+        date.set_vexpand(true);
+        date.set_valign(gtk::Align::Start);
+        clock.append(&line);
         clock.append(&date);
+        clock.append(&other);
         top.append(&clock);
         root.append(&top);
 
@@ -83,10 +143,14 @@ impl Side {
         Self {
             root,
             now: Rc::new(Now {
+                card: clock,
                 time,
+                half,
                 date,
+                other,
                 calendar,
-                format: std::cell::Cell::new("%H:%M"),
+                half_days: Cell::new(false),
+                zone: RefCell::default(),
             }),
             media,
             ticker: None,
@@ -96,12 +160,9 @@ impl Side {
     /// The hours are counted as on the bar's clock.
     pub fn configure(&self, clock: &halfling_config::Clock) {
         self.now
-            .format
-            .set(if strftime::has_half_days(&clock.format) {
-                "%-I:%M %p"
-            } else {
-                "%H:%M"
-            });
+            .half_days
+            .set(strftime::has_half_days(&clock.format));
+        self.now.zone.replace(clock.timezone.clone());
         self.now.show();
     }
 
@@ -122,5 +183,26 @@ impl Side {
 
     pub fn show_media(&self, media: &State) {
         self.media.show(media);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_other_time_has_its_date_only_where_it_differs() {
+        let time = |text: &str, zone: &str| Time {
+            at: text.parse().unwrap(),
+            zone: zone.into(),
+        };
+        let utc = time("2027-01-02T00:30:00+00:00", "UTC");
+        let here = time("2027-01-01T17:30:00-07:00", "MST");
+        assert_eq!(
+            second_line(&here, &utc, "%H:%M"),
+            "00:30 UTC \u{b7} Sat, Jan 2"
+        );
+        let here = time("2027-01-02T01:30:00+01:00", "CET");
+        assert_eq!(second_line(&here, &utc, "%-I:%M %p"), "12:30 AM UTC");
     }
 }

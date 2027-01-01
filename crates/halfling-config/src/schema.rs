@@ -192,6 +192,10 @@ pub enum Module {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clock {
+    /// Which time it shows: a zone's name, such as `UTC` or `Europe/Berlin`.
+    /// Empty is the system's.
+    #[serde(deserialize_with = "time_zone")]
+    pub timezone: String,
     /// strftime format on a horizontal bar.
     #[serde(deserialize_with = "time_format")]
     pub format: String,
@@ -203,6 +207,7 @@ pub struct Clock {
 impl Default for Clock {
     fn default() -> Self {
         Self {
+            timezone: String::new(),
             format: "%b %-d  %H:%M".into(),
             format_vertical: "%H%n%M".into(),
         }
@@ -673,6 +678,16 @@ fn time_format<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::
         )));
     }
     Ok(format)
+}
+
+/// Only whether it can be a name: which zones there are is the system's to say.
+fn time_zone<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let zone = String::deserialize(deserializer)?;
+    let fits = |c: char| c.is_ascii_alphanumeric() || "/_+-".contains(c);
+    if zone.len() > 64 || zone.starts_with('/') || !zone.chars().all(fits) {
+        return Err(D::Error::custom(format!("invalid time zone {zone:?}")));
+    }
+    Ok(zone)
 }
 
 /// The font name ends up inside a quoted CSS string.

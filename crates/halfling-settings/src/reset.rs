@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn a_reset_takes_the_pages_keys_alone_and_can_be_undone() {
-        let text = "# mine\n[bar]\nsize = 40\nstart = [\"clock\"]\n\n[bar.clock]\nformat = \"%H\"\n\n[launcher]\nmax_results = 7\n";
+        let text = "# mine\n[bar]\nsize = 40\nstart = [\"clock\"]\n\n[launcher]\nmax_results = 7\n";
         let (dir, paths) = paths("bar", text);
         let store = Store::new(paths);
         let saved = reset(&store, SettingsPage::Bar).unwrap().unwrap();

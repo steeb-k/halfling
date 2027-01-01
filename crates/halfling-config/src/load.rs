@@ -442,6 +442,10 @@ mod tests {
             ("[bar]\nstart = [\"weather\"]", "bar.start[0]"),
             ("[bar]\nsize = 4", "bar.size"),
             ("[bar.clock]\nformat = \"%Q\"", "bar.clock.format"),
+            (
+                "[bar.clock]\ntimezone = \"../shadow\"",
+                "bar.clock.timezone",
+            ),
             ("[appearance]\nfont = 'a\"b'", "appearance.font"),
         ] {
             let error = rejected(text);

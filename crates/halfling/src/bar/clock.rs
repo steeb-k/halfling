@@ -3,11 +3,11 @@
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::Local;
 use gtk::accessible::Property;
 use gtk::glib;
 use gtk::prelude::*;
 use halfling_config::strftime;
+use halfling_services::zone;
 use rustix::time::{
     Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create,
     timerfd_settime,
@@ -40,10 +40,26 @@ impl Clock {
             let named = button.button.clone();
             let label = label.clone();
             let format = format.clone();
+            let name = clock.timezone.clone();
+            if !name.is_empty() && !zone::exists(&name) {
+                log::warn!("there is no time zone {name}; the clock shows the system's");
+            }
+            let gap = if context.config.position.is_vertical() {
+                "\n"
+            } else {
+                " "
+            };
             move || {
-                let text = strftime::format_time(&Local::now(), &format);
-                let text = text.as_deref().unwrap_or_default();
-                label.set_text(text);
+                let (time, other) = match zone::elsewhere(&name) {
+                    Some(time) => (time, true),
+                    None => (zone::here(), false),
+                };
+                let mut text = strftime::format_time(&time.at, &format).unwrap_or_default();
+                if other {
+                    text.push_str(gap);
+                    text.push_str(&time.zone);
+                }
+                label.set_text(&text);
                 named.update_property(&[Property::Label(&format!(
                     "{}, calendar and notifications",
                     text.replace('\n', ":")

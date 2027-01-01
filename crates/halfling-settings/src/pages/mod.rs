@@ -7,6 +7,7 @@ mod biometrics;
 pub mod bluetooth;
 pub mod capture;
 pub mod clipboard;
+pub mod clock;
 pub mod displays;
 pub mod gestures;
 mod hotspot;
@@ -125,6 +126,7 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Appearance => ("Appearance", "preferences-desktop-appearance-symbolic"),
         SettingsPage::Wallpaper => ("Wallpaper", "preferences-desktop-wallpaper-symbolic"),
         SettingsPage::Bar => ("Bar", "view-continuous-symbolic"),
+        SettingsPage::Clock => ("Clock", "preferences-system-time-symbolic"),
         SettingsPage::Windows => ("Windows and layout", "view-dual-symbolic"),
         SettingsPage::Rules => ("Window rules", "focus-windows-symbolic"),
         SettingsPage::Shortcuts => (
@@ -156,7 +158,10 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
 /// [`SettingsPage::ALL`].
 pub fn section(page: SettingsPage) -> &'static str {
     match page {
-        SettingsPage::Appearance | SettingsPage::Wallpaper | SettingsPage::Bar => "Look",
+        SettingsPage::Appearance
+        | SettingsPage::Wallpaper
+        | SettingsPage::Bar
+        | SettingsPage::Clock => "Look",
         SettingsPage::Windows
         | SettingsPage::Rules
         | SettingsPage::Shortcuts
@@ -190,10 +195,11 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
         SettingsPage::Appearance => listed(appearance::SETTINGS),
         SettingsPage::Wallpaper => listed(wallpaper::SETTINGS),
         SettingsPage::Bar => {
-            let mut keys = listed(bar::SETTINGS.iter().chain(bar::CLOCK));
+            let mut keys = listed(bar::SETTINGS);
             keys.extend(bar::PARTS.iter().map(|part| part.0.to_vec()));
             keys
         }
+        SettingsPage::Clock => listed(clock::SETTINGS),
         SettingsPage::Windows => {
             let mut keys = listed(windows::settings());
             keys.extend(
@@ -260,6 +266,7 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
             view
         }
         SettingsPage::Bar => bar::build(store, written),
+        SettingsPage::Clock => clock::build(store, written),
         SettingsPage::Windows => windows::build(store, written),
         SettingsPage::Rules => {
             let rules = rules::Page::new(store, written);

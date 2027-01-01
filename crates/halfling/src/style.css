@@ -214,14 +214,18 @@ window.halfling-notification-center {
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
-/* The time, as large as a number on the lock screen is thin. */
 .halfling-notification-center .cp-clock {
     padding: 8px 12px 12px;
 }
 
 .halfling-notification-center .cp-time {
-    font-size: 56px;
+    font-size: 40px;
     font-weight: 300;
+    font-feature-settings: "tnum";
+}
+
+.halfling-notification-center .cp-other {
+    font-size: 15px;
     font-feature-settings: "tnum";
 }
 

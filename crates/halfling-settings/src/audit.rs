@@ -57,6 +57,7 @@ fn sample() -> Config {
             center: d.bar.center,
             end: d.bar.end,
             clock: Clock {
+                timezone: d.bar.clock.timezone,
                 format: d.bar.clock.format,
                 format_vertical: d.bar.clock.format_vertical,
             },

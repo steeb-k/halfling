@@ -189,6 +189,7 @@ pub enum SettingsPage {
     Appearance,
     Wallpaper,
     Bar,
+    Clock,
     Windows,
     Rules,
     Shortcuts,
@@ -214,10 +215,11 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// In the order they are listed.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Appearance,
         Self::Wallpaper,
         Self::Bar,
+        Self::Clock,
         Self::Windows,
         Self::Rules,
         Self::Shortcuts,
@@ -247,6 +249,7 @@ impl SettingsPage {
             Self::Appearance => "appearance",
             Self::Wallpaper => "wallpaper",
             Self::Bar => "bar",
+            Self::Clock => "clock",
             Self::Notifications => "notifications",
             Self::Launcher => "launcher",
             Self::Clipboard => "clipboard",

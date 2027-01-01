@@ -48,25 +48,6 @@ pub const SETTINGS: &[Setting] = &[
     },
 ];
 
-pub const CLOCK: &[Setting] = &[
-    Setting {
-        key: &["bar", "clock", "format"],
-        title: "Clock format",
-        subtitle: "strftime, on a horizontal bar",
-        kind: Kind::Text {
-            get: |config| config.bar.clock.format.clone(),
-        },
-    },
-    Setting {
-        key: &["bar", "clock", "format_vertical"],
-        title: "Clock format on a side bar",
-        subtitle: "strftime; %n starts a new line",
-        kind: Kind::Text {
-            get: |config| config.bar.clock.format_vertical.clone(),
-        },
-    },
-];
-
 /// The three parts of the bar.
 pub const PARTS: &[(&[&str], &str, &str)] = &[
     (&["bar", "start"], "Start", "Left, or the top of a side bar"),
@@ -239,16 +220,13 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         .collect();
     let modules = Rc::new(Modules {
         store: store.clone(),
-        written: written.clone(),
+        written,
         groups,
         rows: RefCell::default(),
         shown: RefCell::default(),
     });
     modules.fill();
-    let clock = Group::new(store, "Clock", written);
-    clock.add_all(CLOCK);
-    page.add(&clock.widget);
-    let mut view = View::groups(&page, vec![bar, clock]);
+    let mut view = View::groups(&page, vec![bar]);
     view.also_apply(move || modules.fill());
     view
 }
