@@ -26,14 +26,15 @@ pub const DARK: Palette = Palette {
     ],
 };
 
-/// Darker inks, so that the colors stay readable on white, and over a black
-/// window at the default opacity.
+/// Darker inks, so that the colors read on white. They are no darker than that:
+/// programs also write in black on them (tmux's bar, htop's header), and both
+/// that and the colors over a black window at the default opacity have to do.
 pub const LIGHT: Palette = Palette {
     foreground: "#1e1e1e",
     background: "#ffffff",
     colors: [
-        "#1e1e1e", "#8c141d", "#115032", "#5f4100", "#134685", "#642f79", "#004e5b", "#474649",
-        "#4f4d54", "#9d1319", "#155939", "#684902", "#1c4e8c", "#723388", "#005665", "#3d3846",
+        "#1e1e1e", "#c51d29", "#177348", "#875c00", "#1c64bc", "#8e44ac", "#006f81", "#6d6c71",
+        "#5e5c64", "#d71a22", "#1d7c4f", "#906503", "#276dc4", "#9e47bb", "#00788d", "#3d3846",
     ],
 };
 
@@ -85,10 +86,9 @@ mod tests {
         assert!(css.contains("backdrop-filter: blur(10px)"), "{css}");
     }
 
-    /// WCAG's contrast of `color` on `palette`'s background at the default
-    /// opacity, over a window of one gray.
-    fn contrast(palette: &Palette, color: &str, behind: f32) -> f32 {
-        let alpha = Terminal::default().opacity as f32 / 100.0;
+    /// WCAG's contrast of `color` on `under` at `alpha`, over a window of one
+    /// gray.
+    fn contrast(color: &str, under: &str, alpha: f32, behind: f32) -> f32 {
         let luminance = |channels: [f32; 3]| {
             let [r, g, b] = channels.map(|value| {
                 if value <= 0.04045 {
@@ -103,25 +103,33 @@ mod tests {
             let color = rgba(text);
             [color.red(), color.green(), color.blue()]
         };
-        let under = of(palette.background).map(|c| c * alpha + behind * (1.0 - alpha));
+        let under = of(under).map(|c| c * alpha + behind * (1.0 - alpha));
         let (one, two) = (luminance(of(color)), luminance(under));
         (one.max(two) + 0.05) / (one.min(two) + 0.05)
     }
 
     #[test]
     fn colors_read_over_the_worst_window_behind() {
-        let read = |palette: &Palette, color: &str, behind| {
-            let found = contrast(palette, color, behind);
-            assert!(found >= 4.5, "{color}: {found}");
+        let alpha = Terminal::default().opacity as f32 / 100.0;
+        let read = |color: &str, under: &str, alpha, behind, least| {
+            let found = contrast(color, under, alpha, behind);
+            assert!(found >= least, "{color} on {under}: {found}");
         };
-        read(&DARK, DARK.foreground, 1.0);
+        read(DARK.foreground, DARK.background, alpha, 1.0, 4.5);
         // Not black and the grays and inks meant to be dim, nor red, blue and
         // magenta, which would have to turn pastel.
         for at in [2, 3, 6, 7, 10, 11, 14, 15] {
-            read(&DARK, DARK.colors[at], 1.0);
+            read(DARK.colors[at], DARK.background, alpha, 1.0, 4.5);
         }
         for color in LIGHT.colors.iter().chain([&LIGHT.foreground]) {
-            read(&LIGHT, color, 0.0);
+            read(color, LIGHT.background, 1.0, 0.0, 4.5);
+            read(color, LIGHT.background, alpha, 0.0, 2.8);
+        }
+        // Black on the colors, but for the grays near it in the light palette.
+        for palette in [&DARK, &LIGHT] {
+            for at in [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14] {
+                read(palette.colors[0], palette.colors[at], 1.0, 0.0, 2.7);
+            }
         }
     }
 
