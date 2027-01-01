@@ -44,8 +44,8 @@ pub enum Msg {
     StartSearch(Option<char>),
     /// The words searched for changed.
     Search,
-    /// A result of the search was chosen.
-    Found(usize),
+    /// Open the page that fits what is typed best.
+    OpenBest,
     /// Reset the page on screen, after asking.
     AskReset,
 }
@@ -77,7 +77,9 @@ pub struct Window {
     ticks: u32,
 }
 
-/// What a finger can hit, and the mark on a row the search led to.
+/// What a finger can hit, and the marks of the search: on a page with the words
+/// in its name, and on a setting it led to. The page on screen keeps the plain
+/// mark of a selected row.
 const STYLE: &str = "
 window.halfling-settings row button,
 window.halfling-settings row spinbutton > button,
@@ -86,6 +88,9 @@ window.halfling-settings button.text-button,
 window.halfling-settings headerbar button.image-button,
 window.halfling-settings dialog button { min-height: 34px; min-width: 34px; }
 window.halfling-settings .navigation-sidebar > row { min-height: 44px; }
+window.halfling-settings .navigation-sidebar > row.named { background-color: alpha(@accent_bg_color, 0.25); }
+window.halfling-settings .navigation-sidebar > row.named:hover { background-color: alpha(@accent_bg_color, 0.35); }
+window.halfling-settings .navigation-sidebar > row.named:selected { background-color: alpha(@accent_bg_color, 0.55); }
 window.halfling-settings row.found { background-color: alpha(@accent_bg_color, 0.35); }
 ";
 
@@ -266,10 +271,10 @@ impl SimpleComponent for Window {
             let _ = input.send(Msg::AskReset);
         });
         let input = sender.input_sender().clone();
-        search.connect(move |found| {
-            let _ = input.send(match found {
+        search.connect(move |event| {
+            let _ = input.send(match event {
                 search::Event::Changed => Msg::Search,
-                search::Event::Chosen(at) => Msg::Found(at),
+                search::Event::Entered => Msg::OpenBest,
             });
         });
         // Ctrl+F, or just typing, searches.
@@ -345,6 +350,8 @@ impl SimpleComponent for Window {
         match message {
             Msg::Show(page) => {
                 if let Some(page) = page {
+                    // Or the page may not be in the list.
+                    self.search.clear();
                     self.select(page);
                     self.split.set_show_content(true);
                 }
@@ -371,11 +378,7 @@ impl SimpleComponent for Window {
                     row.grab_focus();
                 }
             }
-            Msg::Picked(page) => {
-                self.select(page);
-                self.split.set_show_content(true);
-                self.show_page();
-            }
+            Msg::Picked(page) => self.open(page),
             Msg::Tick => {
                 self.ticks = self.ticks.wrapping_add(1);
                 if self.store.refresh() {
@@ -403,13 +406,18 @@ impl SimpleComponent for Window {
             }
             Msg::Search => {
                 if self.search.is_searching() {
-                    // Every page's rows are searched, so every page is built.
-                    let built = self.views.iter().flatten().count();
-                    for page in SettingsPage::ALL {
-                        self.view(page);
+                    // The names of settings are on the pages, so these are built.
+                    let missing: Vec<_> = SettingsPage::ALL
+                        .into_iter()
+                        .zip(&self.views)
+                        .filter(|(page, view)| view.is_none() && search::needs_rows(*page))
+                        .map(|(page, _)| page)
+                        .collect();
+                    for page in &missing {
+                        self.view(*page);
                     }
                     // Rows that wait for a service's answer are not there yet.
-                    if built < SettingsPage::ALL.len() {
+                    if !missing.is_empty() {
                         let input = sender.input_sender().clone();
                         glib::timeout_add_local_once(Duration::from_millis(600), move || {
                             input.emit(Msg::Search);
@@ -420,14 +428,16 @@ impl SimpleComponent for Window {
                     .views
                     .iter()
                     .map(|view| view.as_ref().map(|v| &v.widget));
-                self.search.fill(views);
+                self.search.narrow(views);
+                let row = self.select_row();
+                // Back in the whole list, the page may be further down.
+                if let Some(row) = row.filter(|_| !self.search.is_searching()) {
+                    scroll_soon(&row);
+                }
             }
-            Msg::Found(at) => {
-                if let Some(found) = self.search.found(at) {
-                    self.select(found.page);
-                    self.split.set_show_content(true);
-                    self.show_page();
-                    found.highlight();
+            Msg::OpenBest => {
+                if let Some(page) = self.search.best() {
+                    self.open(page);
                 }
             }
             Msg::AskReset => {
@@ -467,30 +477,42 @@ impl Window {
         })
     }
 
-    /// The page's row in the sidebar.
+    /// Shows a page that was asked for here, and on it what was searched for.
+    fn open(&mut self, page: SettingsPage) {
+        self.select(page);
+        self.split.set_show_content(true);
+        self.show_page();
+        let widget = self.view(page).widget.clone();
+        self.search.point_out(page, &widget);
+    }
+
+    /// Selects the row of the page on screen. The search may have hidden it:
+    /// then no row is, as the focus could not go to the list otherwise.
+    fn select_row(&self) -> Option<gtk::ListBoxRow> {
+        if !self.search.lists(self.page) {
+            self.sidebar.unselect_all();
+            return None;
+        }
+        let index = SettingsPage::ALL.iter().position(|p| *p == self.page)?;
+        let row = self.sidebar.row_at_index(index as i32)?;
+        self.sidebar.select_row(Some(&row));
+        Some(row)
+    }
+
+    /// Shows the page. Returns its row in the sidebar.
     fn select(&mut self, page: SettingsPage) -> Option<gtk::ListBoxRow> {
         self.page = page;
         let resets = !self.view(page).no_reset;
         self.reset.set_visible(resets);
         self.stack.set_visible_child_name(page.name());
         self.content.set_title(title(page).0);
-        let index = SettingsPage::ALL.iter().position(|known| *known == page)?;
-        let row = self.sidebar.row_at_index(index as i32)?;
-        self.sidebar.select_row(Some(&row));
+        let row = self.select_row()?;
         // It may be further down, when the page was opened from elsewhere. A
         // window that is only just opening has no sizes to go by yet.
-        let list = self.sidebar.ancestor(gtk::Viewport::static_type());
-        if let Some(list) = list.and_downcast::<gtk::Viewport>() {
-            if row.height() > 0 {
-                list.scroll_to(&row, None);
-            } else {
-                let row = row.downgrade();
-                glib::timeout_add_local_once(Duration::from_millis(150), move || {
-                    if let Some(row) = row.upgrade().filter(|row| row.is_selected()) {
-                        list.scroll_to(&row, None);
-                    }
-                });
-            }
+        if row.height() > 0 {
+            scroll_to(&row);
+        } else {
+            scroll_soon(&row);
         }
         Some(row)
     }
@@ -533,6 +555,24 @@ impl Window {
             ));
         }
     }
+}
+
+/// Brings a row of the sidebar into view.
+fn scroll_to(row: &gtk::ListBoxRow) {
+    let list = row.ancestor(gtk::Viewport::static_type());
+    if let Some(list) = list.and_downcast::<gtk::Viewport>() {
+        list.scroll_to(row, None);
+    }
+}
+
+/// The same once the list has been laid out, if the row is still the one.
+fn scroll_soon(row: &gtk::ListBoxRow) {
+    let row = row.downgrade();
+    glib::timeout_add_local_once(Duration::from_millis(150), move || {
+        if let Some(row) = row.upgrade().filter(|row| row.is_selected()) {
+            scroll_to(&row);
+        }
+    });
 }
 
 /// Hidden altogether when it does not apply: a banner that is only not revealed

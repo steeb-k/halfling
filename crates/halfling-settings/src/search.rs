@@ -1,5 +1,5 @@
-//! Search: over the names of the pages and the title and subtitle of every
-//! row on them, from the top of the sidebar.
+//! Search: narrows the sidebar down to the pages that have to do with what is
+//! typed. It never lists anything that is not there without it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,78 +9,127 @@ use adw::prelude::*;
 use gtk::glib;
 use halfling_ipc::SettingsPage;
 
-use crate::pages::{shortcuts, title};
+use crate::pages::title;
 
-/// The most listed; more says nothing.
-const MOST: usize = 40;
+/// Marks a page that has the words in its name.
+const NAMED: &str = "named";
 
-/// Something to be found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub page: SettingsPage,
-    /// Empty for the page itself.
-    pub title: String,
-    pub subtitle: String,
+/// What a page is also looked for by, besides its name and its settings.
+fn related(page: SettingsPage) -> &'static str {
+    match page {
+        SettingsPage::Displays => "monitor screen resolution scale rotation refresh rate hdmi",
+        SettingsPage::Appearance => "theme dark light color font transparency",
+        SettingsPage::Wallpaper => "background desktop picture image blur",
+        SettingsPage::Bar => "panel taskbar clock time date tray",
+        SettingsPage::Windows => "gaps border focus columns tiling animations",
+        SettingsPage::Rules => "floating opacity applications",
+        SettingsPage::Shortcuts => "keyboard keys keybinds hotkeys bindings",
+        SettingsPage::Launcher => "applications apps menu",
+        SettingsPage::Notifications => "popups alerts do not disturb",
+        SettingsPage::Clipboard => "copy paste history",
+        SettingsPage::Capture => "screenshot screencast recording video",
+        SettingsPage::Terminal => "console shell command dropdown",
+        SettingsPage::Keyboard => "layout language typing repeat caps lock",
+        SettingsPage::Gestures => "trackpad swipe fingers tap scrolling",
+        SettingsPage::Mouse => "cursor speed acceleration scrolling",
+        SettingsPage::Sound => "audio volume speakers microphone output input",
+        SettingsPage::Idle => "suspend timeout power",
+        SettingsPage::Lock => "password fingerprint face security",
+        SettingsPage::Login => "greeter users password",
+        SettingsPage::Network => {
+            "wifi wi-fi wireless internet ethernet wired vpn wireguard hotspot airplane metered"
+        }
+        SettingsPage::Bluetooth => "wireless devices pairing headphones",
+        SettingsPage::Power => "battery energy performance saver charge",
+        SettingsPage::About => "version system information",
+    }
 }
 
-/// The entries with every word of the query in their page, title or subtitle,
-/// those that have it in the name first. In the order given otherwise.
-pub fn matching(entries: &[Entry], query: &str) -> Vec<usize> {
-    if query.trim().is_empty() {
-        return Vec::new();
-    }
-    let mut found: Vec<(u8, usize)> = entries
+/// Whether the rows of a page are mostly not settings but things of the
+/// user's: every shortcut, every network in reach. Their names keep no page
+/// listed.
+fn lists_things(page: SettingsPage) -> bool {
+    matches!(
+        page,
+        SettingsPage::Shortcuts
+            | SettingsPage::Rules
+            | SettingsPage::Network
+            | SettingsPage::Bluetooth
+    )
+}
+
+/// Whether what the rows of a page are called matters to the search.
+pub fn needs_rows(page: SettingsPage) -> bool {
+    !lists_things(page)
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(Into::into)
+        .collect()
+}
+
+/// Whether a word of the text starts with this.
+fn has(text: &str, start: &str) -> bool {
+    words(text).iter().any(|word| word.starts_with(start))
+}
+
+/// Whether the name of the page has all of the query.
+fn named(page: SettingsPage, query: &[String]) -> bool {
+    !query.is_empty() && query.iter().all(|word| has(title(page).0, word))
+}
+
+/// Whether the page has to do with the query: every word is in its name, in
+/// what it is also called, or in the name of one and the same setting.
+fn listed(page: SettingsPage, rows: &[String], query: &[String]) -> bool {
+    let rest: Vec<_> = query
         .iter()
-        .enumerate()
-        .filter_map(|(at, entry)| {
-            let name = if entry.title.is_empty() {
-                title(entry.page).0
-            } else {
-                &entry.title
-            };
-            let rank = if shortcuts::matches(query, name, "") {
-                0
-            } else if shortcuts::matches(query, name, &entry.subtitle) {
-                1
-            } else if !entry.title.is_empty()
-                && shortcuts::matches(query, title(entry.page).0, name)
-            {
-                2
-            } else {
-                return None;
-            };
-            Some((rank, at))
-        })
+        .filter(|word| !has(title(page).0, word) && !has(related(page), word))
         .collect();
-    found.sort();
-    found.into_iter().map(|(_, at)| at).take(MOST).collect()
+    rest.is_empty()
+        || rows
+            .iter()
+            .any(|row| rest.iter().all(|word| has(row, word)))
 }
 
-/// A row on a page, and what it says.
-pub struct Found {
-    pub page: SettingsPage,
-    row: Option<glib::WeakRef<adw::PreferencesRow>>,
-}
-
-impl Found {
-    /// Scrolls to the row and marks it for a moment.
-    pub fn highlight(&self) {
-        let Some(row) = self.row.clone() else { return };
-        // Once the page has been laid out.
-        glib::timeout_add_local_once(Duration::from_millis(150), move || {
-            let Some(row) = row.upgrade() else { return };
-            if !row.grab_focus() {
-                row.child_focus(gtk::DirectionType::TabForward);
-            }
-            row.add_css_class("found");
-            let row = row.downgrade();
-            glib::timeout_add_local_once(Duration::from_millis(2000), move || {
-                if let Some(row) = row.upgrade() {
-                    row.remove_css_class("found");
-                }
-            });
-        });
+/// The setting that the query is about, if it is not the page as a whole.
+fn meant(page: SettingsPage, rows: &[String], query: &[String]) -> Option<usize> {
+    let rest: Vec<_> = query
+        .iter()
+        .filter(|word| !has(title(page).0, word))
+        .collect();
+    if rest.is_empty() {
+        return None;
     }
+    rows.iter()
+        .position(|row| rest.iter().all(|word| has(row, word)))
+}
+
+/// Scrolls to the row and marks it for a moment.
+fn mark(row: &adw::PreferencesRow) {
+    let around = row
+        .parent()
+        .and_then(|parent| parent.ancestor(adw::ExpanderRow::static_type()));
+    if let Some(group) = around.and_downcast::<adw::ExpanderRow>() {
+        group.set_expanded(true);
+    }
+    let row = row.downgrade();
+    // Once the page has been laid out.
+    glib::timeout_add_local_once(Duration::from_millis(150), move || {
+        let Some(row) = row.upgrade() else { return };
+        if !row.grab_focus() {
+            row.child_focus(gtk::DirectionType::TabForward);
+        }
+        row.add_css_class("found");
+        let row = row.downgrade();
+        glib::timeout_add_local_once(Duration::from_millis(2000), move || {
+            if let Some(row) = row.upgrade() {
+                row.remove_css_class("found");
+            }
+        });
+    });
 }
 
 /// The rows below `widget` that are shown.
@@ -97,29 +146,30 @@ fn rows(widget: &gtk::Widget, found: &mut Vec<adw::PreferencesRow>) {
     }
 }
 
-fn subtitle_of(row: &adw::PreferencesRow) -> String {
-    if let Some(row) = row.downcast_ref::<adw::ActionRow>() {
-        row.subtitle().map(Into::into).unwrap_or_default()
-    } else if let Some(row) = row.downcast_ref::<adw::ExpanderRow>() {
-        row.subtitle().into()
-    } else if row.is::<adw::EntryRow>() {
-        row.tooltip_text().map(Into::into).unwrap_or_default()
-    } else {
-        String::new()
+/// The rows of a page, and what they are called.
+fn rows_of(page: &gtk::Widget) -> (Vec<adw::PreferencesRow>, Vec<String>) {
+    let mut found = Vec::new();
+    // The page itself may be the hidden child of the stack.
+    for child in std::iter::successors(page.first_child(), WidgetExt::next_sibling) {
+        rows(&child, &mut found);
     }
+    let names = found.iter().map(|row| row.title().into()).collect();
+    (found, names)
 }
 
 pub enum Event {
     Changed,
-    Chosen(usize),
+    /// Enter: the page that fits best is wanted.
+    Entered,
 }
 
 pub struct Search {
     pub entry: gtk::SearchEntry,
-    /// The list of pages, or what was found.
-    pub widget: gtk::Stack,
-    results: gtk::ListBox,
-    found: Rc<RefCell<Vec<Found>>>,
+    /// The list of pages, to be scrolled.
+    pub widget: gtk::ScrolledWindow,
+    pages: gtk::ListBox,
+    /// Which pages are listed, in the order of `SettingsPage::ALL`.
+    shown: Rc<RefCell<Vec<bool>>>,
 }
 
 impl Search {
@@ -131,25 +181,25 @@ impl Search {
         entry.set_margin_end(8);
         entry.set_margin_bottom(6);
         entry.update_property(&[gtk::accessible::Property::Label("Search settings")]);
-        let results = gtk::ListBox::new();
-        results.add_css_class("navigation-sidebar");
-        results.update_property(&[gtk::accessible::Property::Label("Search results")]);
-        let nothing = gtk::Label::new(Some("Nothing found"));
+        let nothing = gtk::Label::new(Some("No matches"));
         nothing.add_css_class("dim-label");
         nothing.set_margin_top(24);
-        results.set_placeholder(Some(&nothing));
-        let widget = gtk::Stack::new();
-        for (name, list) in [("pages", pages), ("results", &results)] {
-            let scrolled = gtk::ScrolledWindow::new();
-            scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-            scrolled.set_child(Some(list));
-            widget.add_named(&scrolled, Some(name));
-        }
+        nothing.set_valign(gtk::Align::Start);
+        pages.set_placeholder(Some(&nothing));
+        let shown = Rc::new(RefCell::new(vec![true; SettingsPage::ALL.len()]));
+        let listed = shown.clone();
+        pages.set_filter_func(move |row| {
+            let listed = listed.borrow();
+            listed.get(row.index() as usize).copied().unwrap_or(true)
+        });
+        let widget = gtk::ScrolledWindow::new();
+        widget.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        widget.set_child(Some(pages));
         Self {
             entry,
             widget,
-            results,
-            found: Rc::default(),
+            pages: pages.clone(),
+            shown,
         }
     }
 
@@ -158,15 +208,11 @@ impl Search {
         let send = event.clone();
         self.entry
             .connect_search_changed(move |_| send(Event::Changed));
-        let send = event.clone();
-        self.results
-            .connect_row_activated(move |_, row| send(Event::Chosen(row.index() as usize)));
-        // Enter takes the first of what the words find now: the list follows
-        // the typing a moment later.
-        let send = event.clone();
+        // The list follows the typing a moment later; Enter goes by what is
+        // typed now.
         self.entry.connect_activate(move |_| {
-            send(Event::Changed);
-            send(Event::Chosen(0));
+            event(Event::Changed);
+            event(Event::Entered);
         });
         self.entry.connect_stop_search(|entry| entry.set_text(""));
     }
@@ -181,77 +227,69 @@ impl Search {
         self.entry.set_position(-1);
     }
 
+    /// Lists every page again.
+    pub fn clear(&self) {
+        self.entry.set_text("");
+        // Now, rather than when the entry says so.
+        self.narrow(std::iter::repeat(None));
+    }
+
+    fn query(&self) -> Vec<String> {
+        words(&self.entry.text())
+    }
+
     pub fn is_searching(&self) -> bool {
-        !self.entry.text().trim().is_empty()
+        !self.query().is_empty()
     }
 
-    /// Lists what the words find on these pages, given in the order of
+    /// Whether the page is in the list now.
+    pub fn lists(&self, page: SettingsPage) -> bool {
+        let at = SettingsPage::ALL.iter().position(|known| *known == page);
+        at.is_some_and(|at| self.shown.borrow()[at])
+    }
+
+    /// Leaves the pages in the list that have to do with what is typed, and
+    /// marks those that are called so. Takes the pages in the order of
     /// `SettingsPage::ALL`.
-    pub fn fill<'a>(&self, pages: impl Iterator<Item = Option<&'a gtk::Widget>>) {
-        while let Some(row) = self.results.first_child().and_downcast::<gtk::ListBoxRow>() {
-            self.results.remove(&row);
-        }
-        self.found.borrow_mut().clear();
-        if !self.is_searching() {
-            self.widget.set_visible_child_name("pages");
-            return;
-        }
-        let mut entries = Vec::new();
-        let mut widgets = Vec::new();
-        for (page, widget) in SettingsPage::ALL.into_iter().zip(pages) {
-            entries.push(Entry {
-                page,
-                title: String::new(),
-                subtitle: String::new(),
-            });
-            widgets.push(None);
-            let mut shown = Vec::new();
-            if let Some(widget) = widget {
-                // The page itself may be the hidden child of the stack.
-                let children = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
-                for child in children {
-                    rows(&child, &mut shown);
+    pub fn narrow<'a>(&self, pages: impl Iterator<Item = Option<&'a gtk::Widget>>) {
+        let query = self.query();
+        let mut shown = Vec::new();
+        for (at, (page, widget)) in SettingsPage::ALL.into_iter().zip(pages).enumerate() {
+            let rows = match widget {
+                Some(widget) if !query.is_empty() && needs_rows(page) => rows_of(widget).1,
+                _ => Vec::new(),
+            };
+            shown.push(listed(page, &rows, &query));
+            if let Some(row) = self.pages.row_at_index(at as i32) {
+                if named(page, &query) {
+                    row.add_css_class(NAMED);
+                } else {
+                    row.remove_css_class(NAMED);
                 }
             }
-            for row in shown {
-                let title: String = row.title().into();
-                if title.is_empty() {
-                    continue;
-                }
-                entries.push(Entry {
-                    page,
-                    title,
-                    subtitle: subtitle_of(&row),
-                });
-                widgets.push(Some(row.downgrade()));
-            }
         }
-        for at in matching(&entries, &self.entry.text()) {
-            let entry = &entries[at];
-            let row = adw::ActionRow::new();
-            row.set_use_markup(false);
-            row.set_activatable(true);
-            let page = title(entry.page).0;
-            if entry.title.is_empty() {
-                row.set_title(page);
-            } else {
-                row.set_title(&entry.title);
-                row.set_subtitle(page);
-            }
-            self.results.append(&row);
-            self.found.borrow_mut().push(Found {
-                page: entry.page,
-                row: widgets[at].clone(),
-            });
-        }
-        self.widget.set_visible_child_name("results");
+        // The list asks for these while it filters.
+        self.shown.replace(shown);
+        self.pages.invalidate_filter();
     }
 
-    pub fn found(&self, at: usize) -> Option<Found> {
-        self.found.borrow().get(at).map(|found| Found {
-            page: found.page,
-            row: found.row.clone(),
-        })
+    /// The first page called what is typed, or else the first one left.
+    pub fn best(&self) -> Option<SettingsPage> {
+        let query = self.query();
+        if query.is_empty() {
+            return None;
+        }
+        let left = || SettingsPage::ALL.into_iter().filter(|p| self.lists(*p));
+        left().find(|p| named(*p, &query)).or_else(|| left().next())
+    }
+
+    /// Shows on an opened page what the search was about.
+    pub fn point_out(&self, page: SettingsPage, widget: &gtk::Widget) {
+        let query = self.query();
+        let (rows, names) = rows_of(widget);
+        if let Some(at) = meant(page, &names, &query) {
+            mark(&rows[at]);
+        }
     }
 }
 
@@ -259,38 +297,58 @@ impl Search {
 mod tests {
     use super::*;
 
-    fn entry(page: SettingsPage, title: &str, subtitle: &str) -> Entry {
-        Entry {
-            page,
-            title: title.into(),
-            subtitle: subtitle.into(),
+    fn names(rows: &[&str]) -> Vec<String> {
+        rows.iter().map(|row| (*row).into()).collect()
+    }
+
+    #[test]
+    fn a_page_is_named_by_the_starts_of_its_words() {
+        let called = |query: &str| -> Vec<_> {
+            SettingsPage::ALL
+                .into_iter()
+                .filter(|page| named(*page, &words(query)))
+                .collect()
+        };
+        assert_eq!(called("lock"), [SettingsPage::Lock]);
+        assert_eq!(called("SCREEN cap"), [SettingsPage::Capture]);
+        let screens = called("screen");
+        assert_eq!(screens.len(), 3);
+        for page in [
+            SettingsPage::Capture,
+            SettingsPage::Lock,
+            SettingsPage::Login,
+        ] {
+            assert!(screens.contains(&page));
         }
+        // Not from the middle of a word, and not for nothing.
+        assert!(called("board").is_empty());
+        assert!(called(" - ").is_empty());
     }
 
     #[test]
-    fn titles_subtitles_and_pages_are_searched() {
-        let entries = [
-            entry(SettingsPage::Sound, "", ""),
-            entry(SettingsPage::Windows, "Gaps", "Space around windows"),
-            entry(SettingsPage::Bar, "Size", "Thickness in logical pixels"),
-            entry(SettingsPage::Windows, "Space at the left", ""),
-        ];
-        assert_eq!(matching(&entries, "gaps"), [1]);
-        // In the name before in the subtitle.
-        assert_eq!(matching(&entries, "space"), [3, 1]);
-        assert_eq!(matching(&entries, "PIXELS thick"), [2]);
-        assert_eq!(matching(&entries, "sound"), [0]);
-        assert_eq!(matching(&entries, "layout gaps"), [1]);
-        assert_eq!(matching(&entries, "  "), [0usize; 0]);
-        assert_eq!(matching(&entries, "zebra"), [0usize; 0]);
+    fn pages_stay_for_their_settings_and_related_words() {
+        let rows = names(&["Gaps", "Space at the left"]);
+        let stays = |page, query: &str| listed(page, &rows, &words(query));
+        assert!(stays(SettingsPage::Windows, "left"));
+        assert!(stays(SettingsPage::Windows, "layout left sp"));
+        // Two settings with one word each are not one with both.
+        assert!(!stays(SettingsPage::Terminal, "gaps left"));
+        assert!(!stays(SettingsPage::Windows, "zebra"));
+        assert!(stays(SettingsPage::Displays, "monitor"));
+        assert!(stays(SettingsPage::Network, "wifi"));
+        assert!(stays(SettingsPage::Network, "Wi-Fi"));
+        assert!(!stays(SettingsPage::Sound, "monitor"));
+        // Nothing typed hides nothing.
+        assert!(stays(SettingsPage::About, "  "));
     }
 
     #[test]
-    fn a_long_list_is_cut() {
-        let many: Vec<_> = (0..500)
-            .map(|at| entry(SettingsPage::Bar, &format!("Row {at}"), ""))
-            .collect();
-        assert_eq!(matching(&many, "row").len(), MOST);
-        assert!(matching(&many, &"x".repeat(100_000)).is_empty());
+    fn the_setting_is_pointed_out_unless_the_page_is_meant() {
+        let rows = names(&["Position", "Blur strength", "Blur behind"]);
+        let at = |query: &str| meant(SettingsPage::Terminal, &rows, &words(query));
+        assert_eq!(at("blur"), Some(1));
+        assert_eq!(at("terminal blur beh"), Some(2));
+        assert_eq!(at("terminal"), None);
+        assert_eq!(at("console"), None);
     }
 }
