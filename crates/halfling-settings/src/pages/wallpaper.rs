@@ -86,7 +86,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["wallpaper", "in_overview_backdrop"],
         title: "Keep still in the overview",
-        subtitle: "Behind the workspaces rather than on each of them",
+        subtitle: "Blurred behind the workspaces, rather than on each of them",
         kind: Kind::Switch {
             get: |config| config.wallpaper.in_overview_backdrop,
         },

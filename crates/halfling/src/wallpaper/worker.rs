@@ -60,6 +60,8 @@ impl Wanted {
 #[derive(Clone)]
 pub struct Rendered {
     pub texture: gdk::Texture,
+    /// The same blurred, for the overview. A color alone has none.
+    pub blurred: Option<gdk::Texture>,
     /// The blurred copy for the lock screen.
     pub soft: Canvas,
     pub stamp: Option<Stamp>,
@@ -107,9 +109,12 @@ fn render(key: &Key) -> Result<Rendered, (Unusable, Option<Stamp>)> {
     if let Some(spec) = &key.generated {
         let started = Instant::now();
         let canvas = generated::render(spec).ok_or((Unusable::Broken, None))?;
+        // As on the lock screen, the logo stays sharp.
+        let blurred = generated::render_blurred(spec);
         log::debug!("drew {spec:?} in {:?}", started.elapsed());
         return Ok(Rendered {
             texture: canvas.texture(),
+            blurred: blurred.map(|canvas| canvas.texture()),
             // The lock screen draws its own.
             soft: Canvas::plain(1, 1, key.color),
             stamp: None,
@@ -119,16 +124,21 @@ fn render(key: &Key) -> Result<Rendered, (Unusable, Option<Stamp>)> {
         let canvas = Canvas::plain(1, 1, key.color);
         return Ok(Rendered {
             texture: canvas.texture(),
+            blurred: None,
             soft: canvas,
             stamp: None,
         });
     };
     match picture::render(path, key.fit, key.size, key.color, 1.0) {
-        Ok((canvas, stamp)) => Ok(Rendered {
-            texture: canvas.texture(),
-            soft: backdrop::soften(&canvas),
-            stamp: Some(stamp),
-        }),
+        Ok((canvas, stamp)) => {
+            let soft = backdrop::soften(&canvas);
+            Ok(Rendered {
+                texture: canvas.texture(),
+                blurred: Some(soft.texture()),
+                soft,
+                stamp: Some(stamp),
+            })
+        }
         Err(error) => Err((error, picture::stamp(path))),
     }
 }

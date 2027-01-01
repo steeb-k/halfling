@@ -420,6 +420,7 @@ impl SimpleComponent for Shell {
             Msg::OverviewSearch(ready) => self.search_ready = ready,
             Msg::Niri(snapshot) => {
                 self.snapshot = snapshot;
+                self.wallpaper.desktop.set_overview(self.snapshot.overview);
                 self.update_bars();
             }
             Msg::Capture(message) => self.capture_asked(message),

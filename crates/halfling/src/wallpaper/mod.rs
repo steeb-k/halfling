@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::{cairo, gdk, glib};
 use halfling_config::capture::Dirs;
 use halfling_config::wallpaper::Choice;
@@ -32,6 +32,8 @@ use crate::layer::{self, KeyboardMode, Layer, Zone};
 
 const NAMESPACE: &str = "halfling-wallpaper";
 const FADE: Duration = Duration::from_millis(300);
+/// How long the blur takes to come and go with the overview, in milliseconds.
+const BLUR: u32 = 250;
 /// Threads that may be left to finish something slow.
 const MOST_STUCK: usize = 3;
 
@@ -55,6 +57,10 @@ struct Surface {
     monitor: gdk::Monitor,
     window: gtk::Window,
     stack: gtk::Stack,
+    /// Over what is shown, the same blurred.
+    blurred: gtk::Picture,
+    /// Brings that in and takes it away.
+    blur: adw::TimedAnimation,
     wanted: Key,
     shown: Option<Key>,
     /// What is shown has been drawn anew.
@@ -86,7 +92,30 @@ impl Surface {
         let stack = gtk::Stack::new();
         stack.set_hhomogeneous(false);
         stack.set_vhomogeneous(false);
-        window.set_child(Some(&stack));
+        let blurred = gtk::Picture::new();
+        blurred.set_content_fit(gtk::ContentFit::Fill);
+        blurred.set_can_shrink(true);
+        blurred.set_accessible_role(gtk::AccessibleRole::Presentation);
+        blurred.set_opacity(0.0);
+        // Costs nothing outside the overview.
+        blurred.set_visible(false);
+        let both = gtk::Overlay::new();
+        both.set_child(Some(&stack));
+        both.add_overlay(&blurred);
+        window.set_child(Some(&both));
+        let faded = blurred.downgrade();
+        let blur = adw::TimedAnimation::new(
+            &window,
+            0.0,
+            0.0,
+            BLUR,
+            adw::CallbackAnimationTarget::new(move |opacity| {
+                if let Some(blurred) = faded.upgrade() {
+                    blurred.set_opacity(opacity);
+                    blurred.set_visible(opacity > 0.0);
+                }
+            }),
+        );
         window.set_application(Some(&relm4::main_application()));
         // A new mode or scale asks for a new drawing.
         let mut signals = Vec::new();
@@ -100,11 +129,31 @@ impl Surface {
             monitor: monitor.clone(),
             window,
             stack,
+            blurred,
+            blur,
             wanted,
             shown: None,
             stale: false,
             changes: Rc::default(),
             signals,
+        }
+    }
+
+    /// Blurs what is shown, or no longer, from wherever that is at.
+    fn set_blur(&self, on: bool, animate: bool) {
+        let to = if on { 1.0 } else { 0.0 };
+        if self.blur.value_to() == to {
+            return;
+        }
+        // One that runs would go on from its own start.
+        self.blur.pause();
+        self.blur.set_value_from(self.blurred.opacity());
+        self.blur.set_value_to(to);
+        self.blur.reset();
+        // It leaves the fade out by itself where animations are off.
+        self.blur.play();
+        if !animate {
+            self.blur.skip();
         }
     }
 
@@ -191,6 +240,10 @@ pub struct Desktop {
     animate: bool,
     publish: bool,
     use_on_lock: bool,
+    /// Whether niri shows the overview.
+    overview: bool,
+    /// Whether the wallpaper is one picture behind it all there.
+    behind_overview: bool,
     /// What the copies were last made from.
     published: Option<Published>,
     /// Monitors whose name is waited for.
@@ -255,6 +308,8 @@ impl Desktop {
             animate: true,
             publish: false,
             use_on_lock: false,
+            overview: false,
+            behind_overview: false,
             published: None,
             unnamed: Vec::new(),
             said: HashSet::new(),
@@ -266,6 +321,7 @@ impl Desktop {
         self.animate = wanted.animate;
         self.publish = wanted.publish;
         self.use_on_lock = wanted.config.enabled && wanted.config.use_on_lock;
+        self.behind_overview = wanted.config.in_overview_backdrop;
         let mut monitors: Vec<gdk::Monitor> = match gdk::Display::default() {
             Some(display) if wanted.config.enabled => display
                 .monitors()
@@ -312,7 +368,25 @@ impl Desktop {
                 }
             }
         }
+        self.blur();
         self.update();
+    }
+
+    /// The overview was opened or closed: behind it the wallpaper is blurred.
+    pub fn set_overview(&mut self, open: bool) {
+        if self.overview != open {
+            self.overview = open;
+            self.blur();
+        }
+    }
+
+    /// Where each workspace has the wallpaper to itself, it stays as it is:
+    /// those are small pictures of the desktop.
+    fn blur(&self) {
+        for surface in &self.surfaces {
+            let fade = self.animate && surface.shown.is_some();
+            surface.set_blur(self.overview && self.behind_overview, fade);
+        }
     }
 
     /// Draws what is missing and shows what is there.
@@ -358,6 +432,8 @@ impl Desktop {
                 None if !drawing => Canvas::plain(1, 1, target.color).texture(),
                 None => continue,
             };
+            let blurred = self.drawn.get(&target).and_then(|d| d.blurred.as_ref());
+            surface.blurred.set_paintable(blurred);
             surface.show(target, &texture, self.animate);
         }
         self.publish_copies();
