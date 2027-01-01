@@ -194,7 +194,7 @@ pub enum Module {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clock {
-    /// Another time for the panel behind the clock to show under the system's: a
+    /// Whose time the panel behind the clock has in place of the system's: a
     /// zone's name, such as `UTC` or `Europe/Berlin`. The bar has the system's.
     #[serde(deserialize_with = "time_zone")]
     pub timezone: String,

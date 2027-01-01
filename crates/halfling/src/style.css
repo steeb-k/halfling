@@ -112,7 +112,6 @@ window.halfling-quick-settings {
     border-radius: 24px;
     background-color: var(--popover-bg-color);
     color: var(--popover-fg-color);
-    box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
 /* A tile, with its icon inset: that is what is lit while the thing is on. */
@@ -208,7 +207,6 @@ window.halfling-notification-center {
     border-radius: 24px;
     background-color: var(--popover-bg-color);
     color: var(--popover-fg-color);
-    box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
 /* A tint instead of a shadow: in light the cards and the panel are both white,
@@ -236,9 +234,9 @@ window.halfling-notification-center {
     font-feature-settings: "tnum";
 }
 
-.halfling-notification-center .cp-other {
+.halfling-notification-center .cp-zone {
     font-size: 15px;
-    font-feature-settings: "tnum";
+    font-weight: 600;
 }
 
 .halfling-notification-center button.cp-weather {

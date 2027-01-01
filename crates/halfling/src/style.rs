@@ -9,9 +9,32 @@ const BUILT_IN: &str = include_str!("style.css");
 
 pub struct Styles {
     built_in: gtk::CssProvider,
+    outline: gtk::CssProvider,
     user: gtk::CssProvider,
     accent: AccentStyle,
     user_path: Option<PathBuf>,
+}
+
+/// What fits in the margin around the panels' cards.
+const WIDEST: u32 = 6;
+
+/// With niri's ring, or else its border. With neither there is still one here.
+fn outline(layout: &halfling_config::niri::Layout) -> String {
+    let (ring, border) = (&layout.focus_ring, &layout.border);
+    let (width, color) = if ring.enabled {
+        (ring.width, ring.active_color.as_str())
+    } else if border.enabled {
+        (border.width, border.active_color.as_str())
+    } else {
+        (2, "")
+    };
+    // niri and GTK do not write every color the same.
+    let color = gdk::RGBA::parse(color).map_or("var(--accent-bg-color)".into(), |c| c.to_string());
+    let width = width.min(WIDEST);
+    format!(
+        ".halfling-quick-settings .qs-card, .halfling-notification-center .nc-content {{ \
+         box-shadow: 0 0 0 {width}px {color}, 0 1px 5px {width}px rgb(0 0 0 / 15%); }}\n"
+    )
 }
 
 impl Styles {
@@ -19,6 +42,7 @@ impl Styles {
         let accent = gtk::CssProvider::new();
         let styles = Self {
             built_in: gtk::CssProvider::new(),
+            outline: gtk::CssProvider::new(),
             user: gtk::CssProvider::new(),
             accent: AccentStyle::new(accent.clone()),
             user_path,
@@ -30,6 +54,11 @@ impl Styles {
             gtk::style_context_add_provider_for_display(
                 &display,
                 &styles.built_in,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &styles.outline,
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
             gtk::style_context_add_provider_for_display(
@@ -56,6 +85,12 @@ impl Styles {
         self.built_in.load_from_string(&css);
     }
 
+    /// The control panel and the clock's get the focused window's outline, to
+    /// stand out from windows of their own gray.
+    pub fn set_outline(&self, layout: &halfling_config::niri::Layout) {
+        self.outline.load_from_string(&outline(layout));
+    }
+
     pub fn set_accent(&self, accent: halfling_config::Accent) {
         self.accent.set(Some(accent));
     }
@@ -65,5 +100,25 @@ impl Styles {
             Some(path) if path.is_file() => self.user.load_from_path(path),
             _ => self.user.load_from_string(""),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use halfling_config::niri::Layout;
+
+    use super::outline;
+
+    #[test]
+    fn panels_have_the_focused_windows_outline() {
+        let mut layout = Layout::default();
+        layout.focus_ring.active_color = "#102030".into();
+        layout.focus_ring.width = 3;
+        assert!(outline(&layout).contains("0 0 0 3px rgb(16,32,48),"));
+        layout.focus_ring.enabled = false;
+        layout.border.enabled = true;
+        layout.border.width = 50;
+        layout.border.active_color = "red; }".into();
+        assert!(outline(&layout).contains("0 0 0 6px var(--accent-bg-color),"));
     }
 }

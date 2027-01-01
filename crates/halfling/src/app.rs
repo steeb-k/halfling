@@ -1538,7 +1538,9 @@ impl Shell {
             if !self.config.osd.enabled {
                 self.osd.hide();
             }
-            if old.appearance != self.config.appearance {
+            if old.appearance != self.config.appearance
+                || old.niri.layout != self.config.niri.layout
+            {
                 self.apply_appearance();
             }
             // Placement and slider ranges. The panel stays open through this.
@@ -1586,6 +1588,8 @@ impl Shell {
         });
         self.styles.set_font(&appearance.font);
         self.styles.set_accent(appearance.accent);
+        self.styles
+            .set_outline(&self.config.effective_niri().layout);
         session::follow_color_scheme(&self.system, appearance.color_scheme);
         session::follow_accent(&self.system, appearance.accent);
         session::leave_accent_for_greeter(appearance.accent);

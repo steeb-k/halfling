@@ -15,7 +15,7 @@ use gtk::accessible::Property;
 use gtk::prelude::*;
 use halfling_config::{WeatherUnits, strftime};
 use halfling_services::media::State;
-use halfling_services::zone::{self, Time};
+use halfling_services::zone;
 
 use crate::app::Msg;
 use crate::bar::clock::Ticker;
@@ -51,8 +51,8 @@ struct Now {
     /// Which half of the day, where hours are counted to twelve.
     half: gtk::Label,
     date: gtk::Label,
-    /// The time in the other zone chosen, if it is not the system's.
-    other: gtk::Label,
+    /// Whose time it is, if it is not the system's.
+    zone_name: gtk::Label,
     weather: WeatherCard,
     forecast: ForecastPage,
     calendar: Calendar,
@@ -60,39 +60,25 @@ struct Now {
     zone: RefCell<String>,
 }
 
-/// The other time under the system's, with its date if that is another.
-fn second_line(here: &Time, other: &Time, hours: &str) -> String {
-    let text = |format| strftime::format_time(&other.at, format).unwrap_or_default();
-    let mut line = format!("{} {}", text(hours), other.zone);
-    if other.at.date_naive() != here.at.date_naive() {
-        line.push_str(&text(" \u{b7} %a, %b %-d"));
-    }
-    line
-}
-
 impl Now {
     fn show(&self) {
         let here = zone::here();
+        // The bar has the system's.
         let other = zone::elsewhere(&self.zone.borrow());
+        self.zone_name.set_visible(other.is_some());
+        let shown = other.as_ref().unwrap_or(&here);
+        self.zone_name.set_text(&shown.zone);
         let half_days = self.half_days.get();
-        let text = |format| strftime::format_time(&here.at, format).unwrap_or_default();
+        let text = |format| strftime::format_time(&shown.at, format).unwrap_or_default();
         self.time
             .set_text(&text(if half_days { "%-I:%M" } else { "%H:%M" }));
         self.half.set_text(&text("%p"));
         self.half.set_visible(half_days);
+        self.date.set_text(&text("%a, %b %-d"));
         let hours = if half_days { "%-I:%M %p" } else { "%H:%M" };
-        let mut date = text("%a, %b %-d");
-        // Each has its zone's name once there are two.
-        if other.is_some() {
-            date = format!("{} \u{b7} {date}", here.zone);
-        }
-        self.date.set_text(&date);
-        let other = other.map(|other| second_line(&here, &other, hours));
-        self.other.set_visible(other.is_some());
-        self.other.set_text(other.as_deref().unwrap_or_default());
         let mut words = text(&format!("{hours}, %A, %B %-d"));
-        if let Some(other) = &other {
-            words = format!("{words}, {}. {other}", here.zone);
+        if other.is_some() {
+            words = format!("{}: {words}", shown.zone);
         }
         self.card.update_property(&[Property::Label(&words)]);
         self.calendar.set_today(here.at.date_naive());
@@ -149,15 +135,16 @@ impl Side {
             label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             label
         };
-        let (date, other) = (small("dim-label"), small("cp-other"));
+        let (date, zone_name) = (small("dim-label"), small("cp-zone"));
         clock.set_valign(gtk::Align::Fill);
-        line.set_vexpand(true);
-        line.set_valign(gtk::Align::End);
-        date.set_vexpand(true);
-        date.set_valign(gtk::Align::Start);
-        clock.append(&line);
-        clock.append(&date);
-        clock.append(&other);
+        // Together in the middle, whether there are two lines or three.
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        lines.set_vexpand(true);
+        lines.set_valign(gtk::Align::Center);
+        lines.append(&zone_name);
+        lines.append(&line);
+        lines.append(&date);
+        clock.append(&lines);
         let weather = WeatherCard::new();
         top.append(&clock);
         top.append(&weather.root);
@@ -207,7 +194,7 @@ impl Side {
                 time,
                 half,
                 date,
-                other,
+                zone_name,
                 weather,
                 forecast,
                 calendar,
@@ -269,26 +256,5 @@ impl Side {
 
     pub fn show_media(&self, media: &State) {
         self.media.show(media);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_other_time_has_its_date_only_where_it_differs() {
-        let time = |text: &str, zone: &str| Time {
-            at: text.parse().unwrap(),
-            zone: zone.into(),
-        };
-        let utc = time("2027-01-02T00:30:00+00:00", "UTC");
-        let here = time("2027-01-01T17:30:00-07:00", "MST");
-        assert_eq!(
-            second_line(&here, &utc, "%H:%M"),
-            "00:30 UTC \u{b7} Sat, Jan 2"
-        );
-        let here = time("2027-01-02T01:30:00+01:00", "CET");
-        assert_eq!(second_line(&here, &utc, "%-I:%M %p"), "12:30 AM UTC");
     }
 }
