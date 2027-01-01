@@ -376,7 +376,13 @@ in
       # default.
       boot.consoleLogLevel = lib.mkIf cfg.plymouth.quiet (lib.mkOverride 1100 3);
 
-      # greetd waits for Plymouth to end but never tells it to: this unit does.
+      # NixOS has the splash's font in the initrd only. Plymouth outlives the
+    # initrd: with the file gone, text in a size it has not drawn yet is empty
+    # boxes, such as a wrong passphrase's message for a disk opened later.
+    environment.etc."plymouth/fonts".source =
+      config.boot.initrd.systemd.contents."/etc/plymouth/fonts".source;
+
+    # greetd waits for Plymouth to end but never tells it to: this unit does.
       # NixOS's GDM module takes it out of the boot, as GDM does it itself. With
       # GDM still enabled and greetd in its place, nobody would, and the boot
       # would wait for good.

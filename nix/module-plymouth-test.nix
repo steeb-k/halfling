@@ -77,6 +77,9 @@ let
       "on: theme package" = lib.elem "halfling-plymouth-theme-dark" (themes on);
       "on: quiet" = has on "quiet" && has on "splash" && on.boot.consoleLogLevel == 3;
       "on: our font" = lib.hasInfix "IBMPlexSans" (toString on.boot.plymouth.font);
+      "on: the font outlives the initrd" =
+        on.environment.etc."plymouth/fonts".source
+        == on.boot.initrd.systemd.contents."/etc/plymouth/fonts".source;
       "on: scale" = lib.hasInfix "DeviceScale=1" on.boot.plymouth.extraConfig;
       "light: package" = lib.elem "halfling-plymouth-theme-light" (themes light);
       "light: not quiet" = !has light "quiet" && light.boot.consoleLogLevel == 4;
