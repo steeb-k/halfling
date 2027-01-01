@@ -22,7 +22,7 @@ fn related(page: SettingsPage) -> &'static str {
         SettingsPage::Wallpaper => "background desktop picture image blur",
         SettingsPage::Bar => "panel taskbar tray",
         SettingsPage::Clock => "time date zone utc calendar weather",
-        SettingsPage::Windows => "gaps border focus columns tiling animations",
+        SettingsPage::Windows => "gaps border focus columns tiling animations restore",
         SettingsPage::Rules => "floating opacity applications",
         SettingsPage::Shortcuts => "keyboard keys keybinds hotkeys bindings",
         SettingsPage::Launcher => "applications apps menu",

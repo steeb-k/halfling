@@ -506,6 +506,10 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
     if niri.window.maximize_keeps_border && niri.maximize_request {
         text.push_str(MAXIMIZE_REQUEST);
     }
+    // Only a niri with the patch `0016` takes this.
+    if niri.window.remember_size && niri.window_memory {
+        text.push_str(REMEMBER_SIZES);
+    }
     if niri.overview_search {
         text.push_str(&overview_search());
     }
@@ -520,6 +524,9 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
 
 /// A window's maximize request fills its column.
 pub(crate) const MAXIMIZE_REQUEST: &str = "maximize-request-fills-column\n";
+
+/// Windows open at the size that they were last given by hand.
+pub(crate) const REMEMBER_SIZES: &str = "remember-window-sizes\n";
 
 /// The layer surface of the launcher.
 const LAUNCHER: &str = "halfling-launcher";
@@ -675,6 +682,20 @@ pub(crate) mod tests {
         niri.maximize_request = true;
         assert!(written(&niri));
         niri.window.maximize_keeps_border = false;
+        assert!(!written(&niri));
+    }
+
+    #[test]
+    fn window_sizes_are_remembered_only_where_niri_can() {
+        let mut niri = Niri::default();
+        let written = |niri: &Niri| {
+            let files = render(niri, None, false).unwrap();
+            files["halfling/misc.kdl"].contains("remember-window-sizes")
+        };
+        assert!(!written(&niri), "not for a niri without the patch");
+        niri.window_memory = true;
+        assert!(written(&niri));
+        niri.window.remember_size = false;
         assert!(!written(&niri));
     }
 

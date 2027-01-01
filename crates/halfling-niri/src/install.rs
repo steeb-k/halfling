@@ -179,6 +179,8 @@ pub struct Request {
     /// The niri that reads the files can fill the column on a window's maximize
     /// request ([`crate::maximize::supported`]).
     pub maximize_request: bool,
+    /// And remember the sizes of windows ([`crate::memory::supported`]).
+    pub window_memory: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -439,6 +441,7 @@ impl Generator<'_> {
     ) -> Result<Report, String> {
         let mut niri = niri.clone();
         niri.maximize_request = self.request.maximize_request;
+        niri.window_memory = self.request.window_memory;
         let mut files =
             render::render(&niri, screenshot_path, backdrop).map_err(|error| error.0)?;
         if let Some(gestures) = gestures {

@@ -174,6 +174,7 @@ pub fn kdl_paths(key: &[&str]) -> Vec<Vec<String>> {
         ["niri", "misc", "hot_corners"] => one(&["gestures", "hot_corners"]),
         ["niri", "window", "prefer_no_csd"] => one(&["prefer_no_csd"]),
         ["niri", "window", "maximize_keeps_border"] => one(&["maximize-request-fills-column"]),
+        ["niri", "window", "remember_size"] => one(&["remember-window-sizes"]),
         // Written into niri's one blur strength.
         ["terminal", "blur_strength"] => ["passes", "offset"]
             .map(|name| vec!["blur".to_owned(), name.to_owned()])

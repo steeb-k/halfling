@@ -40,6 +40,9 @@ pub struct Features {
     /// for the keyboard since the user opened it, and niri says when that is
     /// so (patch `0013`).
     pub overview_guard: bool,
+    /// Windows can open at the size they were last given (patch
+    /// `0016`).
+    pub window_memory: bool,
 }
 
 impl Features {
@@ -54,6 +57,7 @@ impl Features {
             swipe_progress: has("swipe-progress"),
             maximize_request: has("maximize-request-column"),
             overview_guard: has("overview-search-state"),
+            window_memory: has("window-memory"),
         }
     }
 }

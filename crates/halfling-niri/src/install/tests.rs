@@ -856,6 +856,7 @@ fn gestures_are_written_only_for_a_niri_that_knows_them() {
     let only = Request {
         swipe_lock_only: true,
         maximize_request: true,
+        window_memory: true,
         ..locks
     };
     dir.run(off, only, &accept);

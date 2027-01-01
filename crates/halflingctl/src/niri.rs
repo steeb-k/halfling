@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use halfling_config::{Loaded, Paths};
 use halfling_niri::{
-    ENTRY, Entry, Outcome, Report, Request, USER, Validation, apply, entry_owner, generate,
+    ENTRY, Entry, Niri, Outcome, Report, Request, USER, Validation, apply, entry_owner, generate,
     last_record, user_skipped, validate_with_niri,
 };
 
@@ -26,6 +26,8 @@ pub enum NiriCommand {
     Status,
     /// Move a config.kdl that halfling did not write aside, and take over.
     Adopt,
+    /// Forget the sizes and positions that windows were given.
+    ForgetSizes,
 }
 
 pub fn run(command: NiriCommand) -> ExitCode {
@@ -47,6 +49,7 @@ pub fn run(command: NiriCommand) -> ExitCode {
                         swipe_lock: halfling_niri::gestures::lock_supported(),
                         swipe_lock_only: halfling_niri::gestures::lock_only_supported(),
                         maximize_request: halfling_niri::maximize::supported(),
+                        window_memory: halfling_niri::memory::supported(),
                         ..request
                     };
                     generate(
@@ -63,6 +66,17 @@ pub fn run(command: NiriCommand) -> ExitCode {
         }
         NiriCommand::Status => status(&paths, &loaded),
         NiriCommand::Adopt => adopt(&paths, &loaded),
+        NiriCommand::ForgetSizes => forget_sizes(),
+    }
+}
+
+fn forget_sizes() -> ExitCode {
+    match Niri::from_env().forget_window_sizes() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("halflingctl: {error}");
+            ExitCode::FAILURE
+        }
     }
 }
 

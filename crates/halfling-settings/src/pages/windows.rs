@@ -9,10 +9,12 @@ use gtk::glib;
 use halfling_config::Config;
 use halfling_config::edit::{Edit, Scalar};
 use halfling_config::niri::{CenterFocusedColumn, ColumnDisplay, DefaultWidth, PresetWidth};
+use halfling_niri::Niri;
 
 use super::View;
 use crate::bind::{Group, Kind, Options, Setting, overridden, unless_written};
 use crate::settle::{self, Settle};
+use crate::shell::background;
 use crate::store::Store;
 
 macro_rules! setting {
@@ -378,6 +380,16 @@ pub const WINDOWS: &[Setting] = &[
         "niri",
         "input",
         "workspace_auto_back_and_forth"
+    ),
+    setting!(
+        "Remember window sizes",
+        "Apps open at the size, and floating at the position, you last gave them. Window rules go first. Needs halfling’s niri",
+        Kind::Switch {
+            get: |c| c.niri.window.remember_size
+        },
+        "niri",
+        "window",
+        "remember_size"
     ),
 ];
 
@@ -797,6 +809,48 @@ impl Widths {
     }
 }
 
+/// Starts over with the remembered sizes.
+fn forget_row() -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    row.set_title("Forget window sizes");
+    row.set_subtitle("Apps open at their own size again");
+    let button = gtk::Button::with_label("Forget…");
+    button.set_valign(gtk::Align::Center);
+    crate::bind::named(&button, "Forget window sizes");
+    row.add_suffix(&button);
+    let weak = row.downgrade();
+    button.connect_clicked(move |button| {
+        let dialog = adw::AlertDialog::new(
+            Some("Forget window sizes?"),
+            Some(
+                "The sizes and positions of all apps are forgotten. Open windows stay as they are.",
+            ),
+        );
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("forget", "Forget");
+        dialog.set_response_appearance("forget", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        super::focus_first(&dialog, "Cancel");
+        let weak = weak.clone();
+        dialog.connect_response(Some("forget"), move |_, _| {
+            let weak = weak.clone();
+            background(
+                || Niri::from_env().forget_window_sizes(),
+                move |done| {
+                    let Some(row) = weak.upgrade() else { return };
+                    row.set_subtitle(&match done {
+                        Ok(()) => "Forgotten".into(),
+                        Err(error) => glib::markup_escape_text(&format!("Not forgotten: {error}")),
+                    });
+                },
+            );
+        });
+        dialog.present(Some(button));
+    });
+    row
+}
+
 pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let page = adw::PreferencesPage::new();
     let mut groups = Vec::new();
@@ -838,7 +892,9 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         BORDER,
     );
     group("Shadows", "", SHADOW);
-    group("Windows and workspaces", "", WINDOWS);
+    group("Windows and workspaces", "", WINDOWS)
+        .widget
+        .add(&forget_row());
     group("Background", "", BACKGROUND);
     group("Motion and overview", "", MOTION);
 

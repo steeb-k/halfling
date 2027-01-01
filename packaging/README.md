@@ -214,7 +214,8 @@ rm -f ~/.local/share/icons/hicolor/{scalable,16x16}/apps/dev.halfling.Halfling.s
 halfling's niri files are `~/.config/niri/config.kdl` (only if its first line
 says halfling wrote it), `~/.config/niri/halfling/` and
 `~/.config/niri/user.kdl`. If you used `adopt`, move
-`config.kdl.pre-halfling` back to `config.kdl`. To undo the color settings:
+`config.kdl.pre-halfling` back to `config.kdl`. The remembered window sizes are in
+`~/.local/state/niri/`. To undo the color settings:
 
 ```sh
 gsettings reset org.gnome.desktop.interface color-scheme

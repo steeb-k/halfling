@@ -7,6 +7,7 @@ mod displays;
 pub mod gestures;
 mod install;
 pub mod maximize;
+pub mod memory;
 mod overview_search;
 mod render;
 pub mod rules;
@@ -57,6 +58,7 @@ pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> 
         swipe_lock: request.swipe_lock || gestures::lock_supported(),
         swipe_lock_only: request.swipe_lock_only || gestures::lock_only_supported(),
         maximize_request: request.maximize_request || maximize::supported(),
+        window_memory: request.window_memory || memory::supported(),
         ..request
     };
     let report = match &paths.niri {

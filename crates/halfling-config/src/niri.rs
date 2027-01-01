@@ -44,6 +44,9 @@ pub struct Niri {
     /// asks for. Set by the generator, never read.
     #[serde(skip)]
     pub maximize_request: bool,
+    /// And what `window.remember_size` asks for.
+    #[serde(skip)]
+    pub window_memory: bool,
 }
 
 impl Default for Niri {
@@ -63,6 +66,7 @@ impl Default for Niri {
             terminal_blur: None,
             overview_search: false,
             maximize_request: false,
+            window_memory: false,
         }
     }
 }
@@ -619,6 +623,9 @@ pub struct Window {
     /// its maximize button) fills its column as `maximize-column` does, keeping
     /// gaps and border. Off, it fills the screen edge to edge.
     pub maximize_keeps_border: bool,
+    /// An application's window opens at the size, and floating at the position,
+    /// that it was last given by hand. A window rule goes before it.
+    pub remember_size: bool,
 }
 
 impl Default for Window {
@@ -627,6 +634,7 @@ impl Default for Window {
             corner_radius: 12,
             prefer_no_csd: true,
             maximize_keeps_border: true,
+            remember_size: true,
         }
     }
 }

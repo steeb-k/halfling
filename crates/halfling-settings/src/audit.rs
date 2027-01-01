@@ -260,6 +260,7 @@ fn sample() -> Config {
                 corner_radius: 0,
                 prefer_no_csd: false,
                 maximize_keeps_border: false,
+                remember_size: false,
             },
             cursor: Cursor {
                 theme: "Adwaita".into(),
@@ -282,6 +283,7 @@ fn sample() -> Config {
             terminal_blur: None,
             overview_search: false,
             maximize_request: false,
+            window_memory: false,
         },
     }
 }

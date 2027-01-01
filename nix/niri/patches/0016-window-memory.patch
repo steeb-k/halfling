@@ -1,0 +1,2465 @@
+`remember-window-sizes`, a config option. A window opens with what the user last gave a window of its
+application by hand: the width of its column, tiled; its size and position, floating; and whether it
+floats. By hand are the actions and the mouse, and a window's maximize request where
+`maximize-request-fills-column` is set; not fullscreen, maximizing to the edges, or what a window
+does to its own size. What a window rule sets goes before it. The first configure already has the
+size, so that nothing jumps.
+
+It goes by app ID; windows without one, and windows with a parent, are left alone. An application's
+only window is its main one, as is one that opens with the title the main one opened with. Others are
+remembered apart, by that title, of which only a hash is kept. A position is a fraction of the
+working area, and the window is moved within it, away from one that is exactly there. The output is
+not remembered.
+
+The file is `$XDG_STATE_HOME/niri/window-sizes.json`, readable by its user alone. The IPC request
+`ForgetWindowSizes` empties it.
+
+Why: otherwise a size lasts as long as its window, or takes a window rule.
+
+Used by: crates/halfling-niri/src/render.rs, from `niri.window.remember_size`, and
+crates/halfling-niri/src/memory.rs.
+
+Present at run time: the feature "window-memory".
+
+diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
+index 074dbf3..7c2475a 100644
+--- a/niri-config/src/lib.rs
++++ b/niri-config/src/lib.rs
+@@ -77,6 +77,8 @@ pub struct Config {
+     /// A window's request to be maximized toggles its column's full width, as `maximize-column`
+     /// does, rather than maximizing it to the edges.
+     pub maximize_request_fills_column: bool,
++    /// Windows open at the size and position that the user last gave one of their application.
++    pub remember_window_sizes: bool,
+     pub cursor: Cursor,
+     pub screenshot_path: ScreenshotPath,
+     pub clipboard: Clipboard,
+@@ -251,6 +253,10 @@ where
+                         Flag::decode_node(node, ctx)?.0
+                 }
+ 
++                "remember-window-sizes" => {
++                    config.borrow_mut().remember_window_sizes = Flag::decode_node(node, ctx)?.0
++                }
++
+                 "screenshot-path" => {
+                     let part = knuffel::Decode::decode_node(node, ctx)?;
+                     config.borrow_mut().screenshot_path = part;
+@@ -2009,6 +2015,7 @@ mod tests {
+             },
+             prefer_no_csd: true,
+             maximize_request_fills_column: false,
++            remember_window_sizes: false,
+             cursor: Cursor {
+                 xcursor_theme: "breeze_cursors",
+                 xcursor_size: 16,
+diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+index 195c851..163a05a 100644
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -131,6 +131,8 @@ pub enum Request {
+     /// changes. A stream of its own, so that [`Request::EventStream`] clients see nothing new. It
+     /// ends when the client closes its side, for writing too.
+     OverviewSearchStream,
++    /// Forget the sizes and positions that `remember-window-sizes` has kept.
++    ForgetWindowSizes,
+     /// Perform one of the screenshot actions and reply once it is over.
+     ///
+     /// The reply is `Response::Screenshot`. For the screenshot UI it comes when the UI has been
+diff --git a/src/handlers/compositor.rs b/src/handlers/compositor.rs
+index 893d3a5..ead0e9e 100644
+--- a/src/handlers/compositor.rs
++++ b/src/handlers/compositor.rs
+@@ -24,6 +24,7 @@ use crate::niri::{CastTarget, ClientState, LockState, State};
+ use crate::utils::transaction::Transaction;
+ use crate::utils::{is_mapped, send_scale_transform};
+ use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped};
++use crate::window_memory::Remembered;
+ 
+ impl CompositorHandler for State {
+     fn compositor_state(&mut self) -> &mut CompositorState {
+@@ -98,6 +99,8 @@ impl CompositorHandler for State {
+                         output,
+                         workspace_id,
+                         is_pending_maximized,
++                        memory_key,
++                        remembered,
+                     ) = if let InitialConfigureState::Configured {
+                         rules,
+                         width,
+@@ -108,6 +111,8 @@ impl CompositorHandler for State {
+                         output,
+                         workspace_name,
+                         is_pending_maximized,
++                        memory_key,
++                        remembered,
+                     } = state
+                     {
+                         // Check that the output is still connected.
+@@ -128,6 +133,8 @@ impl CompositorHandler for State {
+                             output,
+                             workspace_id,
+                             is_pending_maximized,
++                            memory_key,
++                            remembered,
+                         )
+                     } else {
+                         // Can happen when a surface unmaps by attaching a null buffer while
+@@ -141,13 +148,18 @@ impl CompositorHandler for State {
+                             None,
+                             None,
+                             false,
++                            None,
++                            Remembered::default(),
+                         )
+                     };
+ 
++                    // It may have become a dialog since.
++                    let memory_key = memory_key.filter(|_| toplevel.parent().is_none());
++
+                     // The GTK about dialog sets min/max size after the initial configure but
+                     // before mapping, so we need to compute open_floating at the last possible
+                     // moment, that is here.
+-                    let is_floating = rules.compute_open_floating(toplevel);
++                    let is_floating = rules.compute_open_floating(toplevel, remembered.floating());
+ 
+                     // Figure out if we should activate the window.
+                     let activate = rules.open_focused.map(|focus| {
+@@ -207,7 +219,9 @@ impl CompositorHandler for State {
+                     let hook = add_mapped_toplevel_pre_commit_hook(toplevel);
+                     let mapped = {
+                         let config = self.niri.config.borrow();
+-                        Mapped::new(window, rules, hook, &config)
++                        let mut mapped = Mapped::new(window, rules, hook, &config);
++                        mapped.set_remembered(memory_key, &remembered);
++                        mapped
+                     };
+                     let window = mapped.window.clone();
+ 
+@@ -283,6 +297,8 @@ impl CompositorHandler for State {
+                 // Must start the close animation before window.on_commit().
+                 let transaction = Transaction::new();
+                 if !is_mapped {
++                    self.remember_closing_window(surface);
++
+                     let blocker = transaction.blocker();
+                     self.backend.with_primary_renderer(|renderer| {
+                         self.niri
+diff --git a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
+index 29b3882..40dd8a7 100644
+--- a/src/handlers/xdg_shell.rs
++++ b/src/handlers/xdg_shell.rs
+@@ -39,13 +39,13 @@ use tracing::field::Empty;
+ use crate::input::move_grab::MoveGrab;
+ use crate::input::resize_grab::ResizeGrab;
+ use crate::input::{AnyStartData, DOUBLE_CLICK_TIME};
+-use crate::layout::ActivateWindow;
++use crate::layout::{ActivateWindow, Adjusted};
+ use crate::niri::{CastTarget, PopupGrabState, State};
+ use crate::utils::transaction::Transaction;
+ use crate::utils::{
+     get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state, ResizeEdge,
+ };
+-use crate::window::{InitialConfigureState, ResolvedWindowRules, Unmapped, WindowRef};
++use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
+ 
+ impl XdgShellHandler for State {
+     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+@@ -482,8 +482,10 @@ impl XdgShellHandler for State {
+             mapped.set_needs_configure();
+ 
+             let window = mapped.window.clone();
++            self.remember_window(&window);
+             if self.niri.config.borrow().maximize_request_fills_column {
+                 self.niri.layout.client_maximize(&window);
++                self.note_client_maximize(&window);
+             } else {
+                 self.niri.layout.set_maximized(&window, true);
+             }
+@@ -500,10 +502,12 @@ impl XdgShellHandler for State {
+                     rules,
+                     output,
+                     is_pending_maximized,
++                    width,
+                     floating_width,
+                     floating_height,
+                     height,
+                     is_full_width,
++                    remembered,
+                     ..
+                 } => {
+                     // Figure out the monitor following a similar logic to initial configure.
+@@ -541,12 +545,17 @@ impl XdgShellHandler for State {
+                     let fills = self.niri.config.borrow().maximize_request_fills_column;
+                     if let Some(ws) = ws.filter(|_| fills) {
+                         // Idempotent: a window may ask more than once before it opens.
+-                        let is_floating = rules.compute_open_floating(&toplevel);
++                        let is_floating =
++                            rules.compute_open_floating(&toplevel, remembered.floating());
+                         let fullscreen = toplevel.with_pending_state(|state| {
+                             state.states.contains(xdg_toplevel::State::Fullscreen)
+                         });
+                         if !is_floating {
+-                            *is_full_width = rules.open_maximized.unwrap_or(true);
++                            // The size that the user last gave it goes before what it asks for.
++                            *is_full_width = rules
++                                .open_maximized
++                                .or(remembered.full_width())
++                                .unwrap_or(true);
+                         }
+                         if !fullscreen {
+                             toplevel.with_pending_state(|state| {
+@@ -554,8 +563,10 @@ impl XdgShellHandler for State {
+                             });
+                             let width = if is_floating {
+                                 *floating_width
++                            } else if *is_full_width {
++                                Some(PresetSize::Proportion(1.))
+                             } else {
+-                                is_full_width.then_some(PresetSize::Proportion(1.))
++                                *width
+                             };
+                             let height = if is_floating {
+                                 *floating_height
+@@ -610,6 +621,7 @@ impl XdgShellHandler for State {
+             let window = mapped.window.clone();
+             if self.niri.config.borrow().maximize_request_fills_column {
+                 self.niri.layout.client_unmaximize(&window);
++                self.note_client_maximize(&window);
+             } else {
+                 self.niri.layout.set_maximized(&window, false);
+             }
+@@ -632,6 +644,8 @@ impl XdgShellHandler for State {
+                     output,
+                     workspace_name,
+                     is_pending_maximized,
++                    remembered,
++                    ..
+                 } => {
+                     // Figure out the monitor following a similar logic to initial configure.
+                     // FIXME: deduplicate.
+@@ -691,7 +705,8 @@ impl XdgShellHandler for State {
+                             state.states.unset(xdg_toplevel::State::Maximized);
+                         });
+ 
+-                        let is_floating = rules.compute_open_floating(&toplevel);
++                        let is_floating =
++                            rules.compute_open_floating(&toplevel, remembered.floating());
+                         let configure_width = if is_floating {
+                             *floating_width
+                         } else if *is_full_width {
+@@ -752,6 +767,7 @@ impl XdgShellHandler for State {
+                 }
+             }
+ 
++            self.remember_window(&window);
+             self.niri.layout.set_fullscreen(&window, true);
+         } else if let Some(unmapped) = self.niri.unmapped_windows.get_mut(toplevel.wl_surface()) {
+             match &mut unmapped.state {
+@@ -846,6 +862,8 @@ impl XdgShellHandler for State {
+                     output,
+                     workspace_name,
+                     is_pending_maximized,
++                    remembered,
++                    ..
+                 } => {
+                     // Figure out the monitor following a similar logic to initial configure.
+                     // FIXME: deduplicate.
+@@ -901,7 +919,8 @@ impl XdgShellHandler for State {
+                             }
+                         });
+ 
+-                        let is_floating = rules.compute_open_floating(&toplevel);
++                        let is_floating =
++                            rules.compute_open_floating(&toplevel, remembered.floating());
+                         let configure_width = if is_floating {
+                             *floating_width
+                         } else if *is_full_width {
+@@ -959,6 +978,7 @@ impl XdgShellHandler for State {
+         let output = output.cloned();
+ 
+         let id = mapped.id();
++        self.remember_closing_window(surface.wl_surface());
+         self.niri
+             .stop_casts_for_target(CastTarget::Window { id: id.get() });
+ 
+@@ -1140,9 +1160,26 @@ impl XdgForeignHandler for State {
+ }
+ 
+ impl State {
++    /// Notes that the user pressed a window's maximize button, unless it asked on its own.
++    fn note_client_maximize(&mut self, window: &Window) {
++        let is_opening = |mapped: &Mapped| mapped.window == *window && mapped.is_opening();
++        if !self
++            .niri
++            .layout
++            .windows()
++            .any(|(_, mapped)| is_opening(mapped))
++        {
++            self.niri
++                .layout
++                .note_adjusted(window, Adjusted::FULL_WIDTH, Adjusted::empty());
++        }
++    }
++
+     pub fn send_initial_configure(&mut self, toplevel: &ToplevelSurface) {
+         let _span = tracy_client::span!("State::send_initial_configure");
+ 
++        let memory_key = self.window_memory_key(toplevel);
++
+         let Some(unmapped) = self.niri.unmapped_windows.get_mut(toplevel.wl_surface()) else {
+             error!("window must be present in unmapped_windows in send_initial_configure()");
+             return;
+@@ -1155,6 +1192,13 @@ impl State {
+             self.niri.is_at_startup,
+         );
+ 
++        let remembered = memory_key
++            .as_ref()
++            .filter(|_| config.remember_window_sizes)
++            .map(|key| self.niri.window_memory.recall(key))
++            .unwrap_or_default()
++            .without_ruled(&rules);
++
+         let Unmapped { window, state, .. } = unmapped;
+ 
+         let InitialConfigureState::NotConfigured {
+@@ -1224,15 +1268,22 @@ impl State {
+         let mut floating_width = None;
+         let mut height = None;
+         let mut floating_height = None;
+-        let mut is_full_width = rules.open_maximized.unwrap_or(false);
+-        let is_floating = rules.compute_open_floating(toplevel);
++        let mut is_full_width = rules
++            .open_maximized
++            .or(remembered.full_width())
++            .unwrap_or(false);
++        let is_floating = rules.compute_open_floating(toplevel, remembered.floating());
+ 
+         // Where a window's maximize request fills the column, one made before it opens does that
+         // too. Only a window rule maximizes it to the edges.
+         let fills = config.maximize_request_fills_column;
+         let wants_fill = fills && *wants_maximized && rules.open_maximized_to_edges != Some(true);
+         if wants_fill && !is_floating {
+-            is_full_width = rules.open_maximized.unwrap_or(true);
++            // The size that the user last gave it goes before what it asks for.
++            is_full_width = rules
++                .open_maximized
++                .or(remembered.full_width())
++                .unwrap_or(true);
+         }
+ 
+         // Tell the surface the preferred size and bounds for its likely output.
+@@ -1269,6 +1320,19 @@ impl State {
+             height = ws.resolve_default_height(rules.default_height, false);
+             floating_height = ws.resolve_default_height(rules.default_height, true);
+ 
++            if let Some(remembered) = remembered.column_width(ws.working_area().size.w) {
++                width = Some(remembered);
++            }
++            let bounds = ws.new_floating_window_bounds(&rules);
++            if let Some((w, h)) = remembered.floating_size(bounds) {
++                if rules.default_width.is_none() {
++                    floating_width = Some(w);
++                }
++                if rules.default_height.is_none() {
++                    floating_height = Some(h);
++                }
++            }
++
+             let configure_width = if is_floating {
+                 floating_width
+             } else if is_full_width {
+@@ -1311,6 +1375,8 @@ impl State {
+             output,
+             workspace_name: ws.and_then(|w| w.name().cloned()),
+             is_pending_maximized,
++            memory_key,
++            remembered,
+         };
+ 
+         trace!(surface = %toplevel.wl_surface().id(), "sending initial configure");
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index c66af20..7581b89 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -58,7 +58,7 @@ use crate::dbus::freedesktop_a11y::KbMonBlock;
+ use crate::dbus::gnome_shell::GlobalShortcutsPortalBinds;
+ use crate::input::click_grab::ClickGrab;
+ use crate::layout::scrolling::ScrollDirection;
+-use crate::layout::{ActivateWindow, LayoutElement as _};
++use crate::layout::{ActivateWindow, Adjusted, LayoutElement as _};
+ use crate::niri::{CastTarget, Niri, PointerVisibility, State};
+ use crate::protocols::xx_hotkey::XxHotkeyManagerState;
+ use crate::screenshot::ScreenshotOptions;
+@@ -2773,6 +2773,16 @@ impl State {
+                 self.niri
+                     .layout
+                     .move_floating_window(window.as_ref(), x, y, true);
++                if let Some(ws) = match &window {
++                    Some(window) => self
++                        .niri
++                        .layout
++                        .workspaces_mut()
++                        .find(|ws| ws.has_window(window)),
++                    None => self.niri.layout.active_workspace_mut(),
++                } {
++                    ws.note_adjusted(window.as_ref(), Adjusted::empty(), Adjusted::POSITION);
++                }
+                 // FIXME: granular
+                 self.niri.queue_redraw_all();
+             }
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index cce7adf..96f64da 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -54,6 +54,7 @@ const FEATURES: &[&str] = &[
+     "maximize-request-column",
+     "overview-search-guard",
+     "overview-search-state",
++    "window-memory",
+ ];
+ 
+ pub struct IpcServer {
+@@ -610,6 +611,15 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+         Request::EventStream | Request::GestureEventStream | Request::OverviewSearchStream => {
+             Response::Handled
+         }
++        Request::ForgetWindowSizes => {
++            let (tx, rx) = async_channel::bounded(1);
++            ctx.event_loop.insert_idle(move |state| {
++                state.forget_window_sizes();
++                let _ = tx.send_blocking(());
++            });
++            let _ = rx.recv().await;
++            Response::Handled
++        }
+         Request::OverviewState => {
+             let state = ctx.event_stream_state.borrow();
+             let is_open = state.overview.is_open;
+@@ -1243,6 +1253,12 @@ mod tests {
+         assert_eq!(line, r#"{"Ok":{"Features":["a"]}}"#);
+     }
+ 
++    #[test]
++    fn forgetting_window_sizes_on_the_wire() {
++        let request: Request = serde_json::from_str("\"ForgetWindowSizes\"").unwrap();
++        assert!(matches!(request, Request::ForgetWindowSizes));
++    }
++
+     #[test]
+     fn a_screenshot_with_a_result_on_the_wire() {
+         let request: Request = serde_json::from_str(
+diff --git a/src/layout/floating.rs b/src/layout/floating.rs
+index a707115..f7d03ba 100644
+--- a/src/layout/floating.rs
++++ b/src/layout/floating.rs
+@@ -471,6 +471,33 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         self.bring_up_descendants_of(idx);
+     }
+ 
++    /// Where to open a tile that is to be at `pos`: within the working area, and not exactly on top
++    /// of another one.
++    pub fn opening_pos(
++        &self,
++        pos: Point<f64, SizeFrac>,
++        size: Size<f64, Logical>,
++    ) -> Point<f64, SizeFrac> {
++        const STEP: f64 = 32.;
++
++        let mut pos = self.clamp_within_working_area(self.scale_by_working_area(pos), size);
++        let is_taken = |pos: Point<f64, Logical>| {
++            self.data.iter().any(|data| {
++                let delta = data.logical_pos - pos;
++                delta.x.abs() < 1. && delta.y.abs() < 1.
++            })
++        };
++        while is_taken(pos) {
++            let next = self.clamp_within_working_area(pos + Point::from((STEP, STEP)), size);
++            if next == pos {
++                // In the corner.
++                break;
++            }
++            pos = next;
++        }
++        self.logical_to_size_frac(pos)
++    }
++
+     pub fn add_tile_above(&mut self, above: &W::Id, mut tile: Tile<W>, activate: bool) {
+         let idx = self.idx_of(above).unwrap();
+ 
+@@ -1132,6 +1159,12 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         Some(edges)
+     }
+ 
++    /// The edges by which the window is being resized.
++    pub fn resize_edges(&self, window: &W::Id) -> Option<ResizeEdge> {
++        let resize = self.interactive_resize.as_ref()?;
++        (resize.window == *window).then_some(resize.data.edges)
++    }
++
+     pub fn interactive_resize_update(
+         &mut self,
+         window: &W::Id,
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index 9107773..4916978 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -36,6 +36,7 @@ use std::mem;
+ use std::rc::Rc;
+ use std::time::Duration;
+ 
++use bitflags::bitflags;
+ use monitor::{InsertHint, InsertPosition, InsertWorkspace, MonitorAddWindowTarget};
+ use niri_config::utils::MergeWith as _;
+ use niri_config::{
+@@ -108,8 +109,44 @@ const OVERVIEW_GESTURE_RUBBER_BAND: RubberBand = RubberBand {
+ };
+ 
+ /// Size-relative units.
++#[derive(Debug)]
+ pub struct SizeFrac;
+ 
++bitflags! {
++    /// What of a window's geometry the user changed by hand.
++    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
++    pub struct Adjusted: u8 {
++        /// The width of its column.
++        const WIDTH = 1;
++        /// Whether its column has the full width.
++        const FULL_WIDTH = 1 << 1;
++        /// Whether it is floating.
++        const FLOATING = 1 << 2;
++        /// The size of the floating window.
++        const SIZE = 1 << 3;
++        /// The position of the floating window.
++        const POSITION = 1 << 4;
++
++        const MADE_FLOATING = Self::FLOATING.bits() | Self::SIZE.bits() | Self::POSITION.bits();
++    }
++}
++
++/// The part of a window's geometry that the user can change.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum WindowGeometry {
++    Tiled {
++        /// Of the column. A fixed one is the window's own.
++        width: PresetSize,
++        is_full_width: bool,
++        /// Whether this is a maximized or fullscreen window that goes back to floating.
++        is_floating_otherwise: bool,
++    },
++    Floating {
++        size: Size<i32, Logical>,
++        position: Point<f64, SizeFrac>,
++    },
++}
++
+ niri_render_elements! {
+     LayoutElementRenderElement<R> => {
+         Wayland = WaylandSurfaceRenderElement<R>,
+@@ -240,6 +277,17 @@ pub trait LayoutElement {
+     fn set_activated(&mut self, active: bool);
+     fn set_active_in_column(&mut self, active: bool);
+     fn set_floating(&mut self, floating: bool);
++
++    /// Notes that the user changed this of the element by hand.
++    fn set_adjusted(&mut self, what: Adjusted) {
++        let _ = what;
++    }
++
++    /// Where a new element that opens floating is to be, if that is known.
++    fn take_opening_position(&mut self) -> Option<Point<f64, SizeFrac>> {
++        None
++    }
++
+     fn set_bounds(&self, bounds: Size<i32, Logical>);
+     fn is_ignoring_opacity_window_rule(&self) -> bool;
+ 
+@@ -2442,6 +2490,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.center_window(id);
++        workspace.note_adjusted(id, Adjusted::empty(), Adjusted::POSITION);
+     }
+ 
+     pub fn center_visible_columns(&mut self) {
+@@ -3152,6 +3201,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.toggle_width(forwards);
++        workspace.note_adjusted(None, Adjusted::WIDTH, Adjusted::SIZE);
+     }
+ 
+     pub fn toggle_window_width(&mut self, window: Option<&W::Id>, forwards: bool) {
+@@ -3175,6 +3225,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.toggle_window_width(window, forwards);
++        workspace.note_adjusted(window, Adjusted::WIDTH, Adjusted::SIZE);
+     }
+ 
+     pub fn toggle_window_height(&mut self, window: Option<&W::Id>, forwards: bool) {
+@@ -3198,6 +3249,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.toggle_window_height(window, forwards);
++        workspace.note_adjusted(window, Adjusted::empty(), Adjusted::SIZE);
+     }
+ 
+     pub fn toggle_full_width(&mut self) {
+@@ -3205,6 +3257,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.toggle_full_width();
++        workspace.note_adjusted(None, Adjusted::FULL_WIDTH, Adjusted::empty());
+     }
+ 
+     pub fn set_column_width(&mut self, change: SizeChange) {
+@@ -3212,6 +3265,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.set_column_width(change);
++        workspace.note_adjusted(None, Adjusted::WIDTH, Adjusted::SIZE);
+     }
+ 
+     pub fn set_window_width(&mut self, window: Option<&W::Id>, change: SizeChange) {
+@@ -3235,6 +3289,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.set_window_width(window, change);
++        workspace.note_adjusted(window, Adjusted::WIDTH, Adjusted::SIZE);
+     }
+ 
+     pub fn set_window_height(&mut self, window: Option<&W::Id>, change: SizeChange) {
+@@ -3258,6 +3313,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.set_window_height(window, change);
++        workspace.note_adjusted(window, Adjusted::empty(), Adjusted::SIZE);
+     }
+ 
+     pub fn reset_window_height(&mut self, window: Option<&W::Id>) {
+@@ -3288,12 +3344,17 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.expand_column_to_available_width();
++        workspace.note_adjusted(None, Adjusted::WIDTH, Adjusted::empty());
+     }
+ 
+     pub fn toggle_window_floating(&mut self, window: Option<&W::Id>) {
+         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
+             if window.is_none() || window == Some(move_.tile.window().id()) {
+                 move_.is_floating = !move_.is_floating;
++                move_
++                    .tile
++                    .window_mut()
++                    .set_adjusted(Adjusted::MADE_FLOATING);
+ 
+                 // When going to floating, restore the floating window size.
+                 if move_.is_floating {
+@@ -3351,6 +3412,7 @@ impl<W: LayoutElement> Layout<W> {
+             return;
+         };
+         workspace.toggle_window_floating(window);
++        workspace.note_adjusted(window, Adjusted::FLOATING, Adjusted::MADE_FLOATING);
+     }
+ 
+     pub fn set_window_floating(&mut self, window: Option<&W::Id>, floating: bool) {
+@@ -3376,7 +3438,9 @@ impl<W: LayoutElement> Layout<W> {
+         let Some(workspace) = workspace else {
+             return;
+         };
+-        workspace.set_window_floating(window, floating);
++        if workspace.set_window_floating(window, floating) {
++            workspace.note_adjusted(window, Adjusted::FLOATING, Adjusted::MADE_FLOATING);
++        }
+     }
+ 
+     pub fn focus_floating(&mut self) {
+@@ -3763,6 +3827,19 @@ impl<W: LayoutElement> Layout<W> {
+         }
+     }
+ 
++    /// Notes what the user changed of a window, depending on whether it is tiled or floating.
++    pub fn note_adjusted(&mut self, window: &W::Id, tiled: Adjusted, floating: Adjusted) {
++        if let Some(ws) = self.workspaces_mut().find(|ws| ws.has_window(window)) {
++            ws.note_adjusted(Some(window), tiled, floating);
++        }
++    }
++
++    /// The part of a window's geometry that the user can change, unless it is being moved.
++    pub fn window_geometry(&self, window: &W::Id) -> Option<WindowGeometry> {
++        self.workspaces()
++            .find_map(|(_, _, ws)| ws.window_geometry(window))
++    }
++
+     /// A window's own maximize request, where it fills the column.
+     pub fn client_maximize(&mut self, id: &W::Id) {
+         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+@@ -4554,6 +4631,8 @@ impl<W: LayoutElement> Layout<W> {
+                 );
+             }
+         }
++
++        self.note_adjusted(window, Adjusted::empty(), Adjusted::POSITION);
+     }
+ 
+     pub fn interactive_move_is_moving_above_output(&self, output: &Output) -> bool {
+@@ -4639,6 +4718,35 @@ impl<W: LayoutElement> Layout<W> {
+         &mut self,
+         window: &W::Id,
+         delta: Point<f64, Logical>,
++    ) -> bool {
++        let is_ongoing = self.interactive_resize_update_inner(window, delta);
++        if is_ongoing {
++            let mut tiled = Adjusted::empty();
++            let mut floating = Adjusted::empty();
++            let edges = self
++                .workspaces()
++                .find_map(|(_, _, ws)| ws.resize_edges(window))
++                .unwrap_or(ResizeEdge::empty());
++            if delta.x != 0. && edges.intersects(ResizeEdge::LEFT_RIGHT) {
++                tiled |= Adjusted::WIDTH;
++                floating |= Adjusted::SIZE;
++            }
++            if delta.y != 0. && edges.intersects(ResizeEdge::TOP_BOTTOM) {
++                floating |= Adjusted::SIZE;
++            }
++            // These move the window too.
++            if !floating.is_empty() && edges.intersects(ResizeEdge::TOP_LEFT) {
++                floating |= Adjusted::POSITION;
++            }
++            self.note_adjusted(window, tiled, floating);
++        }
++        is_ongoing
++    }
++
++    fn interactive_resize_update_inner(
++        &mut self,
++        window: &W::Id,
++        delta: Point<f64, Logical>,
+     ) -> bool {
+         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+             if move_.tile.window().id() == window {
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index 36d5b03..0803cbb 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -3691,6 +3691,12 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         Some(edges)
+     }
+ 
++    /// The edges by which the window is being resized.
++    pub fn resize_edges(&self, window: &W::Id) -> Option<ResizeEdge> {
++        let resize = self.interactive_resize.as_ref()?;
++        (resize.window == *window).then_some(resize.data.edges)
++    }
++
+     pub fn interactive_resize_update(
+         &mut self,
+         window: &W::Id,
+@@ -5523,6 +5529,14 @@ impl<W: LayoutElement> Column<W> {
+         iter::once(active_pos).chain(offsets)
+     }
+ 
++    pub fn width_setting(&self) -> ColumnWidth {
++        self.width
++    }
++
++    pub fn is_full_width(&self) -> bool {
++        self.is_full_width
++    }
++
+     pub fn tiles(&self) -> impl Iterator<Item = (&Tile<W>, Point<f64, Logical>)> + '_ {
+         let offsets = self.tile_offsets_iter(self.data.iter().copied());
+         zip(&self.tiles, offsets)
+diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
+index 576bc4a..ff537c3 100644
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -24,8 +24,8 @@ use super::scrolling::{
+ use super::shadow::Shadow;
+ use super::tile::{Tile, TileRenderSnapshot};
+ use super::{
+-    ActivateWindow, HitType, InsertPosition, InteractiveResizeData, LayoutElement, Options,
+-    RemovedTile, SizeFrac,
++    ActivateWindow, Adjusted, HitType, InsertPosition, InteractiveResizeData, LayoutElement,
++    Options, RemovedTile, SizeFrac, WindowGeometry,
+ };
+ use crate::animation::Clock;
+ use crate::layout::RenderLayer;
+@@ -624,6 +624,7 @@ impl<W: LayoutElement> Workspace<W> {
+     ) {
+         self.enter_output_for_window(tile.window());
+         tile.restore_to_floating = is_floating;
++        let opening_position = tile.window_mut().take_opening_position();
+ 
+         match target {
+             WorkspaceAddWindowTarget::Auto => {
+@@ -633,6 +634,10 @@ impl<W: LayoutElement> Workspace<W> {
+                 // If the tile is pending maximized or fullscreen, open it in the scrolling layout
+                 // where it can do that.
+                 if is_floating && tile.window().pending_sizing_mode().is_normal() {
++                    if let Some(pos) = opening_position {
++                        let pos = self.floating.opening_pos(pos, tile.tile_size());
++                        tile.floating_pos = Some(pos);
++                    }
+                     self.floating.add_tile(tile, activate);
+ 
+                     if activate || self.scrolling.is_empty() {
+@@ -1061,6 +1066,7 @@ impl<W: LayoutElement> Workspace<W> {
+     pub fn move_left(&mut self, focus: bool) -> bool {
+         if self.floating_is_active.get() {
+             self.floating.move_left();
++            self.note_adjusted(None, Adjusted::empty(), Adjusted::POSITION);
+             true
+         } else {
+             self.scrolling.move_left(focus)
+@@ -1070,6 +1076,7 @@ impl<W: LayoutElement> Workspace<W> {
+     pub fn move_right(&mut self, focus: bool) -> bool {
+         if self.floating_is_active.get() {
+             self.floating.move_right();
++            self.note_adjusted(None, Adjusted::empty(), Adjusted::POSITION);
+             true
+         } else {
+             self.scrolling.move_right(focus)
+@@ -1100,6 +1107,7 @@ impl<W: LayoutElement> Workspace<W> {
+     pub fn move_down(&mut self, focus: bool) -> bool {
+         if self.floating_is_active.get() {
+             self.floating.move_down();
++            self.note_adjusted(None, Adjusted::empty(), Adjusted::POSITION);
+             true
+         } else {
+             self.scrolling.move_down(focus)
+@@ -1109,6 +1117,7 @@ impl<W: LayoutElement> Workspace<W> {
+     pub fn move_up(&mut self, focus: bool) -> bool {
+         if self.floating_is_active.get() {
+             self.floating.move_up();
++            self.note_adjusted(None, Adjusted::empty(), Adjusted::POSITION);
+             true
+         } else {
+             self.scrolling.move_up(focus)
+@@ -1540,15 +1549,17 @@ impl<W: LayoutElement> Workspace<W> {
+         tile.animate_move_from(render_pos - new_render_pos);
+     }
+ 
+-    pub fn set_window_floating(&mut self, id: Option<&W::Id>, floating: bool) {
++    /// Returns whether it wasn't so already.
++    pub fn set_window_floating(&mut self, id: Option<&W::Id>, floating: bool) -> bool {
+         if id.map_or(self.floating_is_active.get(), |id| {
+             self.floating.has_window(id)
+         }) == floating
+         {
+-            return;
++            return false;
+         }
+ 
+         self.toggle_window_floating(id);
++        true
+     }
+ 
+     pub fn focus_floating(&mut self) {
+@@ -2079,6 +2090,67 @@ impl<W: LayoutElement> Workspace<W> {
+         self.floating.logical_to_size_frac(logical_pos)
+     }
+ 
++    /// The most that a new floating window is to take up.
++    pub fn new_floating_window_bounds(&self, rules: &ResolvedWindowRules) -> Size<i32, Logical> {
++        self.floating.new_window_toplevel_bounds(rules)
++    }
++
++    /// The edges by which a window is being resized.
++    pub fn resize_edges(&self, window: &W::Id) -> Option<ResizeEdge> {
++        self.floating
++            .resize_edges(window)
++            .or_else(|| self.scrolling.resize_edges(window))
++    }
++
++    /// The part of a window's geometry that the user can change.
++    pub fn window_geometry(&self, window: &W::Id) -> Option<WindowGeometry> {
++        if let Some((tile, pos)) = self
++            .floating
++            .tiles_with_offsets()
++            .find(|(tile, _)| tile.window().id() == window)
++        {
++            return Some(WindowGeometry::Floating {
++                size: tile.window().size(),
++                position: self.floating.logical_to_size_frac(pos),
++            });
++        }
++
++        let col = self.scrolling.columns().find(|col| col.contains(window))?;
++        let (tile, _) = col.tiles().find(|(tile, _)| tile.window().id() == window)?;
++        Some(WindowGeometry::Tiled {
++            width: match col.width_setting() {
++                ColumnWidth::Proportion(x) => PresetSize::Proportion(x),
++                ColumnWidth::Fixed(x) => {
++                    PresetSize::Fixed(tile.window_width_for_tile_width(x).round() as i32)
++                }
++            },
++            is_full_width: col.is_full_width(),
++            is_floating_otherwise: tile.unfill_to_floating
++                || (tile.restore_to_floating && !tile.window().pending_sizing_mode().is_normal()),
++        })
++    }
++
++    /// Notes what the user changed of a window, or else the active one.
++    pub fn note_adjusted(&mut self, window: Option<&W::Id>, tiled: Adjusted, floating: Adjusted) {
++        let Some(id) = window
++            .or_else(|| self.active_window().map(|win| win.id()))
++            .cloned()
++        else {
++            return;
++        };
++        let what = if self.floating.has_window(&id) {
++            floating
++        } else {
++            tiled
++        };
++        if what.is_empty() {
++            return;
++        }
++        if let Some(win) = self.windows_mut().find(|win| *win.id() == id) {
++            win.set_adjusted(what);
++        }
++    }
++
+     pub fn working_area(&self) -> Rectangle<f64, Logical> {
+         self.working_area
+     }
+diff --git a/src/lib.rs b/src/lib.rs
+index 2a8ab4e..7ed3440 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -26,6 +26,7 @@ pub mod screenshot;
+ pub mod ui;
+ pub mod utils;
+ pub mod window;
++pub mod window_memory;
+ 
+ #[cfg(test)]
+ mod tests;
+diff --git a/src/main.rs b/src/main.rs
+index dc74852..c0be58f 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -276,6 +276,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+ 
+     watcher::setup(&mut state, &config_path, config_includes);
+ 
++    state
++        .niri
++        .window_memory
++        .set_path(niri::window_memory::default_path());
++
+     // Spawn commands from cli and auto-start.
+     state.spawner.spawn(cli.command, None);
+ 
+@@ -299,6 +304,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+         .run(None, &mut state, |state| state.refresh_and_flush_clients())
+         .unwrap();
+ 
++    state.finish_window_memory();
++
+     Ok(())
+ }
+ 
+diff --git a/src/niri.rs b/src/niri.rs
+index 02b03d3..d5d2c08 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -391,6 +391,8 @@ pub struct Niri {
+     pub keyboard_focus: KeyboardFocus,
+     /// Whether `focus-on-type-in-overview` may act.
+     pub overview_search: Option<crate::overview_search::Armed>,
++    /// For `remember-window-sizes`.
++    pub window_memory: crate::window_memory::WindowMemory,
+     /// Set while something the user did is being carried out.
+     pub handling_users_input: bool,
+     pub layer_shell_on_demand_focus: Option<LayerSurface>,
+@@ -952,6 +954,7 @@ impl State {
+         self.ipc_refresh_keyboard_layout_index();
+         self.ipc_refresh_overview_search();
+         self.ipc_refresh_touchpad();
++        self.refresh_window_memory();
+ 
+         // Needs to be called after updating the keyboard focus.
+         #[cfg(feature = "dbus")]
+@@ -3216,6 +3219,7 @@ impl Niri {
+             seat,
+             keyboard_focus: KeyboardFocus::Layout { surface: None },
+             overview_search: None,
++            window_memory: Default::default(),
+             handling_users_input: false,
+             layer_shell_on_demand_focus: None,
+             idle_inhibiting_surfaces: HashSet::new(),
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index b32715c..2c62795 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -20,4 +20,5 @@ mod session_fades;
+ mod swipes;
+ mod transactions;
+ mod virtual_pointer;
++mod window_memory;
+ mod window_opening;
+diff --git a/src/tests/window_memory.rs b/src/tests/window_memory.rs
+new file mode 100644
+index 0000000..85bae71
+--- /dev/null
++++ b/src/tests/window_memory.rs
+@@ -0,0 +1,547 @@
++//! Windows under `remember-window-sizes`.
++
++use std::collections::HashSet;
++use std::time::Duration;
++use std::{env, fs, process, thread};
++
++use niri_config::{Config, PresetSize, WindowRule};
++use niri_ipc::{PositionChange, SizeChange};
++use smithay::backend::input::InputTime;
++use smithay::desktop::Window;
++use smithay::utils::{Point, Size};
++use wayland_client::protocol::wl_surface::WlSurface;
++
++use super::client::ClientId;
++use super::*;
++use crate::layout::WindowGeometry;
++use crate::utils::ResizeEdge;
++
++struct Test {
++    f: Fixture,
++    id: ClientId,
++    acked: HashSet<u32>,
++}
++
++fn config() -> Config {
++    Config::parse_mem("remember-window-sizes\nmaximize-request-fills-column").unwrap()
++}
++
++fn rules(text: &str) -> Vec<WindowRule> {
++    Config::parse_mem(text).unwrap().window_rules
++}
++
++impl Test {
++    fn new(config: Config) -> Self {
++        Self::with_output(config, (1920, 1080))
++    }
++
++    fn with_output(config: Config, size: (u16, u16)) -> Self {
++        let mut f = Fixture::with_config(config);
++        f.add_output(1, size);
++        let id = f.add_client();
++        Self {
++            f,
++            id,
++            acked: HashSet::new(),
++        }
++    }
++
++    /// Answers each new configure.
++    fn settle(&mut self, surface: &WlSurface) {
++        for _ in 0..3 {
++            self.f.double_roundtrip(self.id);
++            let window = self.f.client(self.id).window(surface);
++            let (serial, configure) = window.configures_received.last().unwrap();
++            let (serial, size) = (*serial, configure.size);
++            if !self.acked.insert(serial) {
++                continue;
++            }
++            if size.0 > 0 && size.1 > 0 {
++                window.set_size(size.0 as u16, size.1 as u16);
++            }
++            window.ack_last_and_commit();
++            self.f.double_roundtrip(self.id);
++        }
++        self.f.niri_complete_animations();
++    }
++
++    fn open_with(
++        &mut self,
++        app_id: &str,
++        title: &str,
++        before: impl FnOnce(&super::client::Window),
++    ) -> WlSurface {
++        let window = self.f.client(self.id).create_window();
++        let surface = window.surface.clone();
++        if !app_id.is_empty() {
++            window.set_app_id(app_id);
++        }
++        window.set_title(title);
++        before(window);
++        window.commit();
++        self.f.roundtrip(self.id);
++
++        // At its own size where it may choose.
++        let window = self.f.client(self.id).window(&surface);
++        window.attach_new_buffer();
++        let (serial, configure) = window.configures_received.last().unwrap();
++        let own = |asked: i32, own: u16| if asked > 0 { asked as u16 } else { own };
++        window.set_size(own(configure.size.0, 300), own(configure.size.1, 200));
++        self.acked.insert(*serial);
++        window.ack_last_and_commit();
++        self.settle(&surface);
++        surface
++    }
++
++    fn open(&mut self, app_id: &str) -> WlSurface {
++        self.open_with(app_id, "", |_| ())
++    }
++
++    fn close(&mut self, surface: &WlSurface) {
++        let window = self.f.client(self.id).window(surface);
++        window.xdg_toplevel.destroy();
++        window.xdg_surface.destroy();
++        window.surface.destroy();
++        self.f.double_roundtrip(self.id);
++    }
++
++    /// The window that opened last.
++    fn last(&mut self) -> Window {
++        let windows = self.f.niri().layout.windows();
++        let (_, mapped) = windows.max_by_key(|(_, mapped)| mapped.id().get()).unwrap();
++        mapped.window.clone()
++    }
++
++    fn geometry(&mut self) -> WindowGeometry {
++        let window = self.last();
++        self.f.niri().layout.window_geometry(&window).unwrap()
++    }
++
++    fn width(&mut self) -> (PresetSize, bool) {
++        match self.geometry() {
++            WindowGeometry::Tiled {
++                width,
++                is_full_width,
++                ..
++            } => (width, is_full_width),
++            other => panic!("{other:?}"),
++        }
++    }
++
++    /// The size and the position in logical pixels.
++    fn floating(&mut self) -> (Size<i32, ()>, Point<i32, ()>) {
++        match self.geometry() {
++            WindowGeometry::Floating { size, position } => {
++                let layout = &self.f.niri().layout;
++                let area = layout.active_workspace().unwrap().working_area();
++                let x = position.x * area.size.w + area.loc.x;
++                let y = position.y * area.size.h + area.loc.y;
++                (
++                    Size::from((size.w, size.h)),
++                    Point::from((x.round() as i32, y.round() as i32)),
++                )
++            }
++            other => panic!("{other:?}"),
++        }
++    }
++
++    /// The size in the first configure: a window that got the right one there never jumps.
++    fn first_size(&mut self, surface: &WlSurface) -> (i32, i32) {
++        self.f.client(self.id).window(surface).configures_received[0]
++            .1
++            .size
++    }
++
++    fn resize(&mut self, surface: &WlSurface, edges: ResizeEdge, delta: (f64, f64)) {
++        let window = self.last();
++        let layout = &mut self.f.niri().layout;
++        let begun = layout.interactive_resize_begin(window.clone(), edges);
++        assert!(begun.is_some());
++        self.settle(surface);
++        let layout = &mut self.f.niri().layout;
++        layout.interactive_resize_update(&window, Point::from(delta));
++        self.settle(surface);
++        self.f.niri().layout.interactive_resize_end(&window);
++        self.settle(surface);
++    }
++
++    /// Makes the last window float, 500×400 at 100,50.
++    fn float(&mut self, surface: &WlSurface) {
++        let window = self.last();
++        let layout = &mut self.f.niri().layout;
++        layout.set_window_floating(Some(&window), true);
++        layout.set_window_width(Some(&window), SizeChange::SetFixed(500));
++        layout.set_window_height(Some(&window), SizeChange::SetFixed(400));
++        self.settle(surface);
++        self.f.niri_state().do_action(
++            niri_config::Action::MoveFloatingWindowById {
++                id: None,
++                x: PositionChange::SetFixed(100.),
++                y: PositionChange::SetFixed(50.),
++            },
++            false,
++            InputTime::now(),
++        );
++        self.settle(surface);
++    }
++}
++
++const FLOATED: (i32, i32) = (500, 400);
++
++#[test]
++fn a_column_opens_at_the_width_it_was_dragged_to() {
++    let mut t = Test::new(config());
++    let first = t.open("a");
++    let (PresetSize::Proportion(_), false) = t.width() else {
++        panic!("the default is a proportion");
++    };
++    t.resize(&first, ResizeEdge::RIGHT, (123., 0.));
++    let dragged = t.width();
++    assert!(matches!(dragged.0, PresetSize::Fixed(_)), "{dragged:?}");
++    t.close(&first);
++
++    let second = t.open("a");
++    assert_eq!(t.width(), dragged);
++    let PresetSize::Fixed(width) = dragged.0 else {
++        unreachable!();
++    };
++    assert_eq!(t.first_size(&second).0, width);
++
++    // Another application is as it was.
++    t.open("b");
++    assert!(matches!(t.width(), (PresetSize::Proportion(_), false)));
++}
++
++#[test]
++fn widths_by_key_and_full_widths_come_back() {
++    let mut t = Test::new(config());
++    let window = t.open("a");
++    t.f.niri()
++        .layout
++        .set_column_width(SizeChange::SetProportion(70.));
++    t.settle(&window);
++    t.close(&window);
++    let window = t.open("a");
++    assert_eq!(t.width(), (PresetSize::Proportion(0.7), false));
++
++    t.f.niri().layout.toggle_full_width();
++    t.settle(&window);
++    let filled = t.first_size(&window);
++    t.close(&window);
++    let window = t.open("a");
++    assert_eq!(t.width(), (PresetSize::Proportion(0.7), true));
++    assert!(t.first_size(&window).0 > filled.0);
++
++    // And it goes back to the width from before.
++    t.f.niri().layout.toggle_full_width();
++    t.settle(&window);
++    t.close(&window);
++    t.open("a");
++    assert_eq!(t.width(), (PresetSize::Proportion(0.7), false));
++}
++
++#[test]
++fn a_floating_window_comes_back_where_it_was() {
++    let mut t = Test::new(config());
++    let window = t.open("a");
++    t.float(&window);
++    let before = t.floating();
++    assert_eq!(before, (FLOATED.into(), (100, 50).into()));
++    t.close(&window);
++
++    let window = t.open("a");
++    assert_eq!(t.floating(), before);
++    assert_eq!(t.first_size(&window), FLOATED);
++
++    // The left edge moves it once the window has the new size.
++    t.resize(&window, ResizeEdge::TOP_LEFT, (-40., -30.));
++    let after = t.floating();
++    assert_eq!(after, ((540, 430).into(), (60, 20).into()));
++    t.close(&window);
++    let window = t.open("a");
++    assert_eq!(t.floating(), after);
++
++    // Put into a column, it stays in one, and would float where it was.
++    t.f.niri().layout.toggle_window_floating(None);
++    t.settle(&window);
++    t.close(&window);
++    t.open("a");
++    t.width();
++}
++
++#[test]
++fn only_what_the_user_does_counts() {
++    let mut t = Test::new(config());
++    let window = t.open("a");
++    let before = t.width();
++
++    // Fullscreen, maximized to the edges, and a size of the window's own.
++    let id = t.last();
++    t.f.niri().layout.set_fullscreen(&id, true);
++    t.settle(&window);
++    t.f.niri().layout.set_fullscreen(&id, false);
++    t.settle(&window);
++    t.f.niri().layout.set_maximized(&id, true);
++    t.settle(&window);
++    t.close(&window);
++    let window = t.open("a");
++    assert_eq!(t.width(), before);
++
++    let client = t.f.client(t.id).window(&window);
++    client.set_size(777, 333);
++    client.commit();
++    t.f.double_roundtrip(t.id);
++    t.close(&window);
++    t.open("a");
++    assert_eq!(t.width(), before);
++    assert_eq!(t.f.niri().window_memory.app_count(), 0);
++}
++
++#[test]
++fn a_maximize_button_counts_but_not_while_opening() {
++    let mut t = Test::new(config());
++    let window = t.open("a");
++    t.f.client(t.id).window(&window).set_maximized();
++    t.settle(&window);
++    assert!(t.width().1);
++    t.close(&window);
++    let window = t.open("a");
++    assert!(!t.width().1);
++
++    t.f.niri()
++        .layout
++        .with_windows_mut(|mapped, _| mapped.set_opened_long_ago());
++    t.f.client(t.id).window(&window).set_maximized();
++    t.settle(&window);
++    t.close(&window);
++    let window = t.open("a");
++    assert!(t.width().1);
++
++    // Given a width by hand, it gets that even where it asks for more.
++    t.f.niri()
++        .layout
++        .set_column_width(SizeChange::SetProportion(30.));
++    t.settle(&window);
++    t.close(&window);
++    t.open_with("a", "", |window| window.set_maximized());
++    assert_eq!(t.width(), (PresetSize::Proportion(0.3), false));
++}
++
++#[test]
++fn a_floating_window_that_was_maximized_still_floats() {
++    let mut t = Test::new(config());
++    let window = t.open("a");
++    t.float(&window);
++    t.f.niri()
++        .layout
++        .with_windows_mut(|mapped, _| mapped.set_opened_long_ago());
++    t.f.client(t.id).window(&window).set_maximized();
++    t.settle(&window);
++    assert!(t.width().1);
++    t.close(&window);
++    t.open("a");
++    assert_eq!(t.floating(), (FLOATED.into(), (100, 50).into()));
++}
++
++#[test]
++fn window_rules_go_first() {
++    let mut config = config();
++    config.window_rules = rules(
++        r#"
++        window-rule {
++            match app-id="wide"
++            default-column-width { proportion 0.9; }
++        }
++        window-rule {
++            match app-id="placed"
++            default-floating-position x=7 y=9
++            default-window-height { fixed 222; }
++        }
++        window-rule {
++            match app-id="tiled"
++            open-floating false
++        }
++        "#,
++    );
++    let mut t = Test::new(config);
++
++    for full in [false, true] {
++        let window = t.open("wide");
++        let layout = &mut t.f.niri().layout;
++        layout.set_column_width(SizeChange::SetProportion(20.));
++        if full {
++            layout.toggle_full_width();
++        }
++        t.settle(&window);
++        t.close(&window);
++        let window = t.open("wide");
++        assert_eq!(t.width(), (PresetSize::Proportion(0.9), false));
++        t.close(&window);
++    }
++
++    let window = t.open("placed");
++    t.float(&window);
++    t.close(&window);
++    t.open("placed");
++    assert_eq!(t.floating(), ((500, 222).into(), (7, 9).into()));
++
++    let window = t.open("tiled");
++    t.float(&window);
++    t.close(&window);
++    t.open("tiled");
++    t.width();
++}
++
++#[test]
++fn dialogs_and_nameless_windows_are_left_alone() {
++    let mut t = Test::new(config());
++    let window = t.open("");
++    t.float(&window);
++    t.close(&window);
++    t.open("");
++    t.width();
++
++    let parent = t.open("a");
++    let parent = t.f.client(t.id).window(&parent).xdg_toplevel.clone();
++    let dialog = t.open_with("a", "", |window| window.set_parent(Some(&parent)));
++    let before = t.floating();
++    t.float(&dialog);
++    assert_ne!(t.floating(), before);
++    t.close(&dialog);
++    t.open_with("a", "", |window| window.set_parent(Some(&parent)));
++    assert_eq!(t.floating(), before);
++    assert_eq!(t.f.niri().window_memory.app_count(), 0);
++}
++
++#[test]
++fn windows_of_another_kind_are_remembered_apart() {
++    let mut t = Test::new(config());
++    let main = t.open_with("a", "Browser", |_| ());
++    t.f.niri()
++        .layout
++        .set_column_width(SizeChange::SetProportion(80.));
++    t.settle(&main);
++    t.f.niri_state().finish_window_memory();
++
++    // Starts out as the main one, until it has a size of its own.
++    let video = t.open_with("a", "Video", |_| ());
++    assert_eq!(t.width(), (PresetSize::Proportion(0.8), false));
++    t.float(&video);
++    t.close(&video);
++    t.open_with("a", "Video", |_| ());
++    assert_eq!(t.floating(), (FLOATED.into(), (100, 50).into()));
++
++    // Another main window, with a video open, and with none.
++    t.close(&main);
++    let main = t.open_with("a", "Browser", |_| ());
++    assert_eq!(t.width(), (PresetSize::Proportion(0.8), false));
++    t.close(&main);
++}
++
++#[test]
++fn floating_windows_do_not_open_exactly_on_top_of_each_other() {
++    let mut t = Test::new(config());
++    let window = t.open("a");
++    t.float(&window);
++    thread::sleep(Duration::from_millis(600));
++    t.f.double_roundtrip(t.id);
++    t.open("a");
++    assert_eq!(t.floating(), (FLOATED.into(), (132, 82).into()));
++    t.open("a");
++    assert_eq!(t.floating(), (FLOATED.into(), (164, 114).into()));
++}
++
++#[test]
++fn a_window_fits_a_smaller_output() {
++    let mut big = Test::new(config());
++    let window = big.open("wide");
++    big.f
++        .niri()
++        .layout
++        .set_column_width(SizeChange::SetFixed(1500));
++    big.settle(&window);
++    let window = big.open("a");
++    big.float(&window);
++    big.f
++        .niri()
++        .layout
++        .set_window_width(None, SizeChange::SetFixed(900));
++    big.settle(&window);
++    big.f
++        .niri()
++        .layout
++        .set_window_height(None, SizeChange::SetFixed(1000));
++    big.settle(&window);
++    let last = big.last();
++    big.f.niri().layout.move_floating_window(
++        Some(&last),
++        PositionChange::SetFixed(1000.),
++        PositionChange::SetFixed(60.),
++        false,
++    );
++    big.f.niri_state().finish_window_memory();
++    let memory = std::mem::take(&mut big.f.niri().window_memory);
++
++    let mut small = Test::with_output(config(), (1280, 720));
++    small.f.niri().window_memory = memory;
++    small.open("wide");
++    assert_eq!(small.width(), (PresetSize::Proportion(1.), false));
++    small.open("a");
++    let (size, pos) = small.floating();
++    assert_eq!((size.w, pos.x), (900, 380));
++    assert!(size.h <= 720 && pos.y >= 0, "{size:?} {pos:?}");
++    assert!(pos.y + size.h <= 720, "{size:?} {pos:?}");
++}
++
++#[test]
++fn nothing_happens_unless_asked_for() {
++    let mut t = Test::new(Config::default());
++    let window = t.open("a");
++    t.float(&window);
++    t.close(&window);
++    t.open("a");
++    t.width();
++    assert_eq!(t.f.niri().window_memory.app_count(), 0);
++
++    // What is remembered is neither used nor lost while it is off.
++    let mut t = Test::new(config());
++    let window = t.open("a");
++    t.float(&window);
++    t.close(&window);
++    t.f.niri().config.borrow_mut().remember_window_sizes = false;
++    let window = t.open("a");
++    t.width();
++    t.close(&window);
++    t.f.niri().config.borrow_mut().remember_window_sizes = true;
++    t.open("a");
++    t.floating();
++}
++
++#[test]
++fn sizes_outlive_the_session_and_can_be_forgotten() {
++    let dir = env::temp_dir().join(format!("niri-window-memory-{}", process::id()));
++    let path = dir.join("niri").join("window-sizes.json");
++
++    let mut t = Test::new(config());
++    t.f.niri().window_memory.set_path(Some(path.clone()));
++    let window = t.open_with("a", "A private title", |_| ());
++    t.float(&window);
++    // Still open when the session ends.
++    t.f.niri_state().finish_window_memory();
++    let text = fs::read_to_string(&path).unwrap();
++    assert!(!text.contains("private"), "{text}");
++
++    let mut t = Test::new(config());
++    t.f.niri().window_memory.set_path(Some(path.clone()));
++    let window = t.open("a");
++    assert_eq!(t.floating(), (FLOATED.into(), (100, 50).into()));
++
++    t.f.niri().layout.center_window(None);
++    t.f.niri_state().forget_window_sizes();
++    t.close(&window);
++    t.f.niri_state().finish_window_memory();
++    assert!(!path.exists());
++    t.open("a");
++    t.width();
++    fs::remove_dir_all(&dir).unwrap();
++}
+diff --git a/src/window/mapped.rs b/src/window/mapped.rs
+index e62a447..5ddc18a 100644
+--- a/src/window/mapped.rs
++++ b/src/window/mapped.rs
+@@ -1,5 +1,6 @@
+ use std::cell::{Cell, Ref, RefCell};
+-use std::time::Duration;
++use std::mem;
++use std::time::{Duration, Instant};
+ 
+ use calloop::timer::Timer;
+ use calloop::{LoopHandle, RegistrationToken};
+@@ -27,8 +28,8 @@ use wayland_backend::server::Credentials;
+ use super::{ResolvedWindowRules, WindowRef};
+ use crate::handlers::KdeDecorationsModeState;
+ use crate::layout::{
+-    ConfigureIntent, InteractiveResizeData, LayoutElement, LayoutElementRenderElement,
+-    LayoutElementRenderSnapshot, SizingMode,
++    Adjusted, ConfigureIntent, InteractiveResizeData, LayoutElement, LayoutElementRenderElement,
++    LayoutElementRenderSnapshot, SizeFrac, SizingMode,
+ };
+ use crate::niri::State;
+ use crate::niri_render_elements;
+@@ -50,6 +51,7 @@ use crate::utils::{
+     with_toplevel_last_uncommitted_configure, with_toplevel_role, with_toplevel_role_and_current,
+     ResizeEdge,
+ };
++use crate::window_memory::{Remembered, WindowKey, OPENING};
+ 
+ const SUSPENDED_STATE_SINCE: u32 = 6;
+ 
+@@ -205,6 +207,21 @@ pub struct Mapped {
+ 
+     /// Suspended XDG toplevel state machine.
+     suspend: Suspend,
++
++    /// What this window's size and position are remembered by, if they are.
++    memory_key: Option<WindowKey>,
++
++    /// What the user changed and is yet to be remembered.
++    adjusted: Adjusted,
++
++    /// Whether `adjusted` was added to since the last time somebody asked.
++    is_newly_adjusted: bool,
++
++    /// Where to open if this opens floating.
++    opening_position: Option<Point<f64, SizeFrac>>,
++
++    /// When this was mapped.
++    opened_at: Instant,
+ }
+ 
+ niri_render_elements! {
+@@ -337,6 +354,11 @@ impl Mapped {
+             uncommitted_maximized: Vec::new(),
+             focus_timestamp: None,
+             suspend: Suspend::default(),
++            memory_key: None,
++            adjusted: Adjusted::empty(),
++            is_newly_adjusted: false,
++            opening_position: None,
++            opened_at: Instant::now(),
+         };
+ 
+         rv.is_maximized = rv.sizing_mode().is_maximized();
+@@ -740,6 +762,40 @@ impl Drop for Mapped {
+     }
+ }
+ 
++impl Mapped {
++    pub fn set_remembered(&mut self, key: Option<WindowKey>, remembered: &Remembered) {
++        self.memory_key = key;
++        self.opening_position = remembered.position();
++    }
++
++    pub fn memory_key(&self) -> Option<&WindowKey> {
++        self.memory_key.as_ref()
++    }
++
++    pub fn adjusted(&self) -> Adjusted {
++        self.adjusted
++    }
++
++    pub fn take_adjusted(&mut self) -> Adjusted {
++        self.is_newly_adjusted = false;
++        mem::replace(&mut self.adjusted, Adjusted::empty())
++    }
++
++    pub fn take_newly_adjusted(&mut self) -> bool {
++        mem::take(&mut self.is_newly_adjusted)
++    }
++
++    #[cfg(test)]
++    pub fn set_opened_long_ago(&mut self) {
++        self.opened_at = Instant::now().checked_sub(OPENING).unwrap();
++    }
++
++    /// Whether this opened so recently that its requests are likely not the user's.
++    pub fn is_opening(&self) -> bool {
++        self.opened_at.elapsed() < OPENING
++    }
++}
++
+ impl LayoutElement for Mapped {
+     type Id = Window;
+ 
+@@ -1124,6 +1180,15 @@ impl LayoutElement for Mapped {
+         self.need_to_recompute_rules |= changed;
+     }
+ 
++    fn set_adjusted(&mut self, what: Adjusted) {
++        self.adjusted |= what;
++        self.is_newly_adjusted = true;
++    }
++
++    fn take_opening_position(&mut self) -> Option<Point<f64, SizeFrac>> {
++        self.opening_position.take()
++    }
++
+     fn set_floating(&mut self, floating: bool) {
+         let changed = self.is_floating != floating;
+         self.is_floating = floating;
+diff --git a/src/window/mod.rs b/src/window/mod.rs
+index dfb5850..ee08531 100644
+--- a/src/window/mod.rs
++++ b/src/window/mod.rs
+@@ -387,7 +387,13 @@ impl ResolvedWindowRules {
+         (min_size, max_size)
+     }
+ 
+-    pub fn compute_open_floating(&self, toplevel: &ToplevelSurface) -> bool {
++    ///
++    /// `remembered` is whether the user last had it floating, where that is known.
++    pub fn compute_open_floating(
++        &self,
++        toplevel: &ToplevelSurface,
++        remembered: Option<bool>,
++    ) -> bool {
+         if let Some(res) = self.open_floating {
+             return res;
+         }
+@@ -397,6 +403,10 @@ impl ResolvedWindowRules {
+             return true;
+         }
+ 
++        if let Some(res) = remembered {
++            return res;
++        }
++
+         let (min_size, max_size) = with_states(toplevel.wl_surface(), |state| {
+             let mut guard = state.cached_state.get::<SurfaceCachedState>();
+             let current = guard.current();
+diff --git a/src/window/unmapped.rs b/src/window/unmapped.rs
+index d1918f5..bb73b6f 100644
+--- a/src/window/unmapped.rs
++++ b/src/window/unmapped.rs
+@@ -5,6 +5,7 @@ use smithay::wayland::shell::xdg::ToplevelSurface;
+ use smithay::wayland::xdg_activation::XdgActivationTokenData;
+ 
+ use super::ResolvedWindowRules;
++use crate::window_memory::{Remembered, WindowKey};
+ 
+ #[derive(Debug)]
+ pub struct Unmapped {
+@@ -74,6 +75,12 @@ pub enum InitialConfigureState {
+         /// window is also pending fullscreen, then it has the Fullscreen toplevel state, so we
+         /// need to store pending maximized elsewhere, hence this field.
+         is_pending_maximized: bool,
++
++        /// What the window is remembered by, if it is.
++        memory_key: Option<WindowKey>,
++
++        /// What it was last given by the user, save for what the window rules decide.
++        remembered: Remembered,
+     },
+ }
+ 
+diff --git a/src/window_memory.rs b/src/window_memory.rs
+new file mode 100644
+index 0000000..db9939e
+--- /dev/null
++++ b/src/window_memory.rs
+@@ -0,0 +1,723 @@
++//! The sizes and positions that windows were last given by hand, by application.
++//!
++//! The layout notes on a window what the user changed ([`Adjusted`]). Once that has settled, or the
++//! window closes, its geometry is taken down here under a [`WindowKey`], and written to a file. A
++//! window that opens starts from what its key has, where no window rule says otherwise.
++
++use std::collections::BTreeMap;
++use std::fs::{self, DirBuilder, File, OpenOptions};
++use std::io::{self, Read as _, Write as _};
++use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
++use std::path::{Path, PathBuf};
++use std::sync::mpsc;
++use std::thread::{self, JoinHandle};
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
++use std::{env, mem};
++
++use calloop::timer::{TimeoutAction, Timer};
++use calloop::RegistrationToken;
++use niri_config::PresetSize;
++use serde::{Deserialize, Serialize};
++use smithay::desktop::Window;
++use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
++use smithay::utils::{Logical, Point, Size};
++use smithay::wayland::shell::xdg::ToplevelSurface;
++
++use crate::layout::{Adjusted, SizeFrac, WindowGeometry};
++use crate::niri::State;
++use crate::utils::with_toplevel_role;
++use crate::window::ResolvedWindowRules;
++
++/// How long a change has to rest before it is taken down. A window resized by its left or top edge
++/// only moves once it has drawn itself at the new size.
++const SETTLE: Duration = Duration::from_millis(500);
++
++/// A maximize request this soon after a window opened is the application's and not the user's.
++pub const OPENING: Duration = Duration::from_secs(2);
++
++const VERSION: u32 = 1;
++const MAX_FILE_LEN: u64 = 1024 * 1024;
++const MAX_APPS: usize = 300;
++const MAX_OTHERS: usize = 8;
++const MAX_APP_ID_LEN: usize = 256;
++
++/// What a window is remembered by.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct WindowKey {
++    app_id: String,
++    /// Of the title that it opened with. Titles can be private, so they are not kept themselves.
++    title: u64,
++    /// Whether this is the application's main window, as opposed to one of another kind.
++    is_main: bool,
++}
++
++/// What is remembered of a window. Each part is there once the user has changed it.
++#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Remembered {
++    #[serde(skip_serializing_if = "Option::is_none")]
++    width: Option<Width>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    full_width: Option<bool>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    floating: Option<bool>,
++    /// Of the floating window, in logical pixels.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    size: Option<(i32, i32)>,
++    /// Of the floating window, as a fraction of the working area.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    position: Option<(f64, f64)>,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++enum Width {
++    Proportion(f64),
++    /// Of the window, in logical pixels.
++    Fixed(i32),
++}
++
++#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++struct App {
++    /// When it was last used, in seconds since the Unix epoch.
++    used: u64,
++    /// The title that the main window opened with.
++    title: u64,
++    main: Remembered,
++    /// Windows of other kinds, by the title that they opened with.
++    others: BTreeMap<u64, Other>,
++}
++
++#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++struct Other {
++    used: u64,
++    #[serde(flatten)]
++    window: Remembered,
++}
++
++#[derive(Serialize, Deserialize)]
++struct Stored {
++    version: u32,
++    apps: BTreeMap<String, App>,
++}
++
++#[derive(Debug, Default)]
++pub struct WindowMemory {
++    /// `None` keeps everything in memory.
++    path: Option<PathBuf>,
++    is_loaded: bool,
++    apps: BTreeMap<String, App>,
++    writer: Option<Writer>,
++    timer: Option<RegistrationToken>,
++}
++
++impl WindowMemory {
++    /// Sets the file to keep everything in. It is read once it is needed.
++    pub fn set_path(&mut self, path: Option<PathBuf>) {
++        self.path = path;
++        self.is_loaded = false;
++    }
++
++    fn load(&mut self) {
++        if mem::replace(&mut self.is_loaded, true) {
++            return;
++        }
++        let Some(path) = &self.path else { return };
++        match read(path) {
++            Ok(apps) => self.apps = apps,
++            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
++            Err(err) => warn!("starting over with the window sizes: {err}"),
++        }
++    }
++
++    /// Works out what a window that is about to open is remembered by.
++    ///
++    /// `open` are the windows that are there already.
++    pub fn key_for<'a>(
++        &self,
++        app_id: &str,
++        title: &str,
++        open: impl IntoIterator<Item = &'a WindowKey>,
++    ) -> Option<WindowKey> {
++        if app_id.is_empty() || app_id.len() > MAX_APP_ID_LEN {
++            return None;
++        }
++
++        let title = hash(title);
++        let is_only = !open.into_iter().any(|key| key.app_id == app_id);
++        let is_known_main = || {
++            self.apps
++                .get(app_id)
++                .is_some_and(|app| app.main != Remembered::default() && app.title == title)
++        };
++        Some(WindowKey {
++            app_id: app_id.to_owned(),
++            title,
++            is_main: is_only || is_known_main(),
++        })
++    }
++
++    /// What a window with this key is to open with.
++    pub fn recall(&mut self, key: &WindowKey) -> Remembered {
++        self.load();
++        let Some(app) = self.apps.get_mut(&key.app_id) else {
++            return Remembered::default();
++        };
++
++        // Written along with the next change, which is soon enough.
++        app.used = now();
++        if !key.is_main {
++            if let Some(other) = app.others.get_mut(&key.title) {
++                other.used = now();
++                return other.window.clone();
++            }
++        }
++
++        let mut window = app.main.clone();
++        if !key.is_main && window.floating == Some(false) {
++            // That the main window was put into a column says nothing of a window that may have a
++            // reason to float.
++            window.floating = None;
++        }
++        window
++    }
++
++    /// Takes down the changed parts of a window's geometry.
++    fn record(&mut self, key: &WindowKey, what: Adjusted, geometry: &WindowGeometry) {
++        self.load();
++
++        let app = self.apps.get(&key.app_id);
++        let old = app.and_then(|app| {
++            if key.is_main {
++                Some(&app.main)
++            } else {
++                app.others.get(&key.title).map(|other| &other.window)
++            }
++        });
++        let mut window = old.cloned().unwrap_or_default();
++        window.update(what, geometry);
++        if window == old.cloned().unwrap_or_default() {
++            return;
++        }
++
++        let used = now();
++        let app = self.apps.entry(key.app_id.clone()).or_default();
++        app.used = used;
++        if key.is_main {
++            app.title = key.title;
++            app.main = window;
++        } else {
++            app.others.insert(key.title, Other { used, window });
++            drop_oldest(&mut app.others, MAX_OTHERS, |other| other.used);
++        }
++        drop_oldest(&mut self.apps, MAX_APPS, |app| app.used);
++
++        self.save();
++    }
++
++    fn save(&mut self) {
++        if self.path.is_none() {
++            return;
++        }
++        let stored = Stored {
++            version: VERSION,
++            apps: self.apps.clone(),
++        };
++        match serde_json::to_vec(&stored) {
++            Ok(contents) => self.write(Some(contents)),
++            Err(err) => warn!("error serializing the window sizes: {err}"),
++        }
++    }
++
++    fn write(&mut self, contents: Option<Vec<u8>>) {
++        let Some(path) = &self.path else { return };
++        if self.writer.is_none() {
++            match Writer::new(path.clone()) {
++                Ok(writer) => self.writer = Some(writer),
++                Err(err) => {
++                    warn!("error starting a thread for the window sizes: {err}");
++                    return;
++                }
++            }
++        }
++        if let Some(writer) = &self.writer {
++            let _ = writer.tx.send(contents);
++        }
++    }
++
++    /// Forgets everything, the file included.
++    fn clear(&mut self) {
++        self.apps.clear();
++        self.is_loaded = true;
++        self.write(None);
++    }
++
++    #[cfg(test)]
++    pub fn app_count(&self) -> usize {
++        self.apps.len()
++    }
++
++    /// Waits until everything is written.
++    fn finish(&mut self) {
++        if let Some(Writer { tx, thread }) = self.writer.take() {
++            drop(tx);
++            let _ = thread.join();
++        }
++    }
++}
++
++impl Remembered {
++    fn update(&mut self, what: Adjusted, geometry: &WindowGeometry) {
++        match *geometry {
++            WindowGeometry::Tiled {
++                width,
++                is_full_width,
++                is_floating_otherwise,
++            } => {
++                if what.contains(Adjusted::WIDTH) {
++                    self.width = Some(match width {
++                        PresetSize::Proportion(x) => Width::Proportion(x),
++                        PresetSize::Fixed(x) => Width::Fixed(x),
++                    });
++                }
++                if what.intersects(Adjusted::WIDTH | Adjusted::FULL_WIDTH) && !is_floating_otherwise
++                {
++                    self.full_width = Some(is_full_width);
++                }
++                if what.contains(Adjusted::FLOATING) {
++                    self.floating = Some(is_floating_otherwise);
++                }
++            }
++            WindowGeometry::Floating { size, position } => {
++                if what.contains(Adjusted::SIZE) {
++                    self.size = Some((size.w, size.h));
++                }
++                if what.contains(Adjusted::POSITION) {
++                    self.position = Some((position.x, position.y));
++                }
++                if what.contains(Adjusted::FLOATING) {
++                    self.floating = Some(true);
++                }
++            }
++        }
++        self.drop_invalid();
++    }
++
++    /// Drops what no window can have.
++    fn drop_invalid(&mut self) {
++        let is_size = |x: i32| (1..=i32::from(u16::MAX)).contains(&x);
++        let is_position = |x: f64| (-10. ..=10.).contains(&x);
++        self.width = self.width.filter(|width| match *width {
++            Width::Proportion(x) => (0.001..=100.).contains(&x),
++            Width::Fixed(x) => is_size(x),
++        });
++        self.size = self.size.filter(|&(w, h)| is_size(w) && is_size(h));
++        self.position = self
++            .position
++            .filter(|&(x, y)| is_position(x) && is_position(y));
++    }
++
++    /// Drops what the window rules decide.
++    pub fn without_ruled(mut self, rules: &ResolvedWindowRules) -> Self {
++        if rules.default_width.is_some() {
++            self.width = None;
++            self.full_width = None;
++        }
++        if rules.open_maximized.is_some() {
++            self.full_width = None;
++        }
++        if rules.open_floating.is_some() {
++            self.floating = None;
++        }
++        if rules.default_floating_position.is_some() {
++            self.position = None;
++        }
++        self
++    }
++
++    pub fn floating(&self) -> Option<bool> {
++        self.floating
++    }
++
++    pub fn full_width(&self) -> Option<bool> {
++        self.full_width
++    }
++
++    /// The width for a column, on a working area this wide.
++    pub fn column_width(&self, area: f64) -> Option<PresetSize> {
++        Some(match self.width? {
++            Width::Proportion(x) => PresetSize::Proportion(x),
++            Width::Fixed(x) if f64::from(x) >= area => PresetSize::Proportion(1.),
++            Width::Fixed(x) => PresetSize::Fixed(x),
++        })
++    }
++
++    /// The size for a floating window, which is to be at most `bounds`.
++    pub fn floating_size(&self, bounds: Size<i32, Logical>) -> Option<(PresetSize, PresetSize)> {
++        let (w, h) = self.size?;
++        Some((
++            PresetSize::Fixed(w.min(bounds.w).max(1)),
++            PresetSize::Fixed(h.min(bounds.h).max(1)),
++        ))
++    }
++
++    pub fn position(&self) -> Option<Point<f64, SizeFrac>> {
++        self.position.map(Point::from)
++    }
++}
++
++fn drop_oldest<K: Ord + Clone, V>(map: &mut BTreeMap<K, V>, max: usize, used: impl Fn(&V) -> u64) {
++    while map.len() > max {
++        let Some(key) = map
++            .iter()
++            .min_by_key(|(_, value)| used(value))
++            .map(|(key, _)| key.clone())
++        else {
++            return;
++        };
++        map.remove(&key);
++    }
++}
++
++/// FNV-1a. It has to stay the same between runs, and nothing depends on it being hard to guess.
++fn hash(text: &str) -> u64 {
++    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
++        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
++    })
++}
++
++fn now() -> u64 {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map_or(0, |time| time.as_secs())
++}
++
++/// Where the window sizes are kept.
++pub fn default_path() -> Option<PathBuf> {
++    let absolute = |name| {
++        env::var_os(name)
++            .map(PathBuf::from)
++            .filter(|path| path.is_absolute())
++    };
++    let state = absolute("XDG_STATE_HOME")
++        .or_else(|| Some(absolute("HOME")?.join(".local").join("state")))?;
++    Some(state.join("niri").join("window-sizes.json"))
++}
++
++fn read(path: &Path) -> io::Result<BTreeMap<String, App>> {
++    // Anything but a file could block.
++    if !fs::metadata(path)?.is_file() {
++        return Err(io::Error::other("not a file"));
++    }
++    let mut contents = Vec::new();
++    File::open(path)?
++        .take(MAX_FILE_LEN + 1)
++        .read_to_end(&mut contents)?;
++    if contents.len() as u64 > MAX_FILE_LEN {
++        return Err(io::Error::other("the file is too large"));
++    }
++    parse(&contents).ok_or_else(|| io::Error::other("the file is damaged, or of another version"))
++}
++
++fn parse(contents: &[u8]) -> Option<BTreeMap<String, App>> {
++    // The error would quote the file.
++    let Stored { version, mut apps } = serde_json::from_slice(contents).ok()?;
++    if version != VERSION {
++        return None;
++    }
++
++    apps.retain(|app_id, _| !app_id.is_empty() && app_id.len() <= MAX_APP_ID_LEN);
++    for app in apps.values_mut() {
++        app.main.drop_invalid();
++        for other in app.others.values_mut() {
++            other.window.drop_invalid();
++        }
++        drop_oldest(&mut app.others, MAX_OTHERS, |other| other.used);
++    }
++    drop_oldest(&mut apps, MAX_APPS, |app| app.used);
++    Some(apps)
++}
++
++/// Writes the file on a thread of its own, as syncing it can take a while.
++#[derive(Debug)]
++struct Writer {
++    /// The contents, or `None` to remove the file.
++    tx: mpsc::Sender<Option<Vec<u8>>>,
++    thread: JoinHandle<()>,
++}
++
++impl Writer {
++    fn new(path: PathBuf) -> io::Result<Self> {
++        let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
++        let thread = thread::Builder::new()
++            .name(String::from("window sizes"))
++            .spawn(move || {
++                while let Ok(contents) = rx.recv() {
++                    let contents = rx.try_iter().last().unwrap_or(contents);
++                    let res = match contents {
++                        Some(contents) => write(&path, &contents),
++                        None => remove(&path),
++                    };
++                    if let Err(err) = res {
++                        warn!("error saving the window sizes: {err}");
++                    }
++                }
++            })?;
++        Ok(Self { tx, thread })
++    }
++}
++
++fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
++    let dir = path
++        .parent()
++        .ok_or_else(|| io::Error::other("no directory"))?;
++    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
++
++    // Which applications somebody uses is their own business.
++    let temp = path.with_extension("json.tmp");
++    let mut file = OpenOptions::new()
++        .write(true)
++        .create(true)
++        .truncate(true)
++        .mode(0o600)
++        .open(&temp)?;
++    file.set_permissions(fs::Permissions::from_mode(0o600))?;
++    file.write_all(contents)?;
++    file.sync_all()?;
++    fs::rename(&temp, path)?;
++    File::open(dir)?.sync_all()
++}
++
++fn remove(path: &Path) -> io::Result<()> {
++    match fs::remove_file(path) {
++        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
++        res => res,
++    }
++}
++
++impl State {
++    /// What a window that is about to open is remembered by. Dialogs are not.
++    pub(crate) fn window_memory_key(&mut self, toplevel: &ToplevelSurface) -> Option<WindowKey> {
++        if toplevel.parent().is_some() {
++            return None;
++        }
++        if self.niri.config.borrow().remember_window_sizes {
++            self.niri.window_memory.load();
++        }
++        let (app_id, title) =
++            with_toplevel_role(toplevel, |role| (role.app_id.clone(), role.title.clone()));
++        let open = self
++            .niri
++            .layout
++            .windows()
++            .filter_map(|(_, mapped)| mapped.memory_key());
++        self.niri
++            .window_memory
++            .key_for(&app_id?, title.as_deref().unwrap_or_default(), open)
++    }
++
++    /// Sees to it that what the user changed since the last time is taken down once it settles.
++    pub(crate) fn refresh_window_memory(&mut self) {
++        let mut is_changed = false;
++        self.niri.layout.with_windows_mut(|mapped, _| {
++            is_changed |= mapped.take_newly_adjusted();
++        });
++        if !is_changed || !self.niri.config.borrow().remember_window_sizes {
++            return;
++        }
++
++        if let Some(token) = self.niri.window_memory.timer.take() {
++            self.niri.event_loop.remove(token);
++        }
++        let timer = Timer::from_duration(SETTLE);
++        let token = self
++            .niri
++            .event_loop
++            .insert_source(timer, |_, _, state| {
++                state.niri.window_memory.timer = None;
++                state.remember_adjusted_windows();
++                TimeoutAction::Drop
++            })
++            .unwrap();
++        self.niri.window_memory.timer = Some(token);
++    }
++
++    fn remember_adjusted_windows(&mut self) {
++        let windows: Vec<Window> = self
++            .niri
++            .layout
++            .windows()
++            .filter(|(_, mapped)| !mapped.adjusted().is_empty())
++            .map(|(_, mapped)| mapped.window.clone())
++            .collect();
++        for window in windows {
++            self.remember_window(&window);
++        }
++    }
++
++    /// Takes down what has changed of a window so far. To be called, too, before it changes in ways
++    /// that are not to be remembered.
++    pub(crate) fn remember_window(&mut self, window: &Window) {
++        // Not while it is being moved: dropping it is another change.
++        let Some(geometry) = self.niri.layout.window_geometry(window) else {
++            return;
++        };
++        let Some(surface) = window.toplevel().map(|toplevel| toplevel.wl_surface()) else {
++            return;
++        };
++        let Some((mapped, _)) = self.niri.layout.find_window_and_output_mut(surface) else {
++            return;
++        };
++        let what = mapped.take_adjusted();
++        if what.is_empty() || !self.niri.config.borrow().remember_window_sizes {
++            return;
++        }
++        if let Some(key) = mapped.memory_key() {
++            self.niri.window_memory.record(key, what, &geometry);
++        }
++    }
++
++    /// To be called before a window goes away.
++    pub(crate) fn remember_closing_window(&mut self, surface: &WlSurface) {
++        let window = self.niri.layout.find_window_and_output(surface);
++        if let Some(window) = window.map(|(mapped, _)| mapped.window.clone()) {
++            self.remember_window(&window);
++        }
++    }
++
++    /// Forgets the sizes and positions of all windows.
++    pub fn forget_window_sizes(&mut self) {
++        self.niri.layout.with_windows_mut(|mapped, _| {
++            mapped.take_adjusted();
++        });
++        self.niri.window_memory.clear();
++    }
++
++    /// Takes down what has not settled yet and waits until all is written.
++    pub fn finish_window_memory(&mut self) {
++        self.remember_adjusted_windows();
++        self.niri.window_memory.finish();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn key(memory: &WindowMemory, app_id: &str, title: &str) -> WindowKey {
++        memory.key_for(app_id, title, []).unwrap()
++    }
++
++    fn tiled(width: PresetSize) -> WindowGeometry {
++        WindowGeometry::Tiled {
++            width,
++            is_full_width: false,
++            is_floating_otherwise: false,
++        }
++    }
++
++    fn with_path(name: &str) -> (PathBuf, WindowMemory) {
++        let dir = env::temp_dir().join(format!("niri-sizes-{name}-{}", std::process::id()));
++        let mut memory = WindowMemory::default();
++        memory.set_path(Some(dir.join("state").join("window-sizes.json")));
++        (dir, memory)
++    }
++
++    #[test]
++    fn survives_being_written_and_read() {
++        let (dir, mut memory) = with_path("written");
++        let path = memory.path.clone().unwrap();
++        let a = key(&memory, "a", "one");
++        memory.record(&a, Adjusted::WIDTH, &tiled(PresetSize::Proportion(1. / 3.)));
++        let b = key(&memory, "b", "");
++        let floating = WindowGeometry::Floating {
++            size: Size::from((640, 480)),
++            position: Point::from((0.1, 0.25)),
++        };
++        memory.record(&b, Adjusted::MADE_FLOATING, &floating);
++        let other = memory.key_for("a", "two", [&a]).unwrap();
++        assert!(!other.is_main);
++        memory.record(&other, Adjusted::WIDTH, &tiled(PresetSize::Fixed(300)));
++        memory.finish();
++
++        let apps = memory.apps.clone();
++        memory.set_path(Some(path.clone()));
++        memory.apps.clear();
++        memory.load();
++        assert_eq!(memory.apps, apps);
++
++        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
++        assert_eq!(mode(&path), 0o600);
++        assert_eq!(mode(path.parent().unwrap()), 0o700);
++        let names = fs::read_dir(path.parent().unwrap()).unwrap();
++        assert_eq!(names.count(), 1, "no temporary file is left");
++
++        memory.clear();
++        memory.finish();
++        assert!(!path.exists());
++        fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn a_bad_file_counts_as_empty_and_is_replaced() {
++        for (name, contents) in [
++            ("damaged", "{\"version\":1,\"apps\":{\"a\""),
++            ("newer", "{\"version\":2,\"apps\":{}}"),
++            ("empty", ""),
++        ] {
++            let (dir, mut memory) = with_path(name);
++            let path = memory.path.clone().unwrap();
++            fs::create_dir_all(path.parent().unwrap()).unwrap();
++            fs::write(&path, contents).unwrap();
++            memory.load();
++            assert!(memory.apps.is_empty());
++            let a = key(&memory, "a", "");
++            memory.record(&a, Adjusted::WIDTH, &tiled(PresetSize::Fixed(300)));
++            memory.finish();
++            assert_eq!(read(&path).unwrap(), memory.apps);
++            fs::remove_dir_all(dir).unwrap();
++        }
++    }
++
++    #[test]
++    fn values_no_window_can_have_are_dropped() {
++        let apps = parse(
++            br#"{"version":1,"apps":{"":{"main":{"full_width":true}},"a":{"main":{
++                "width":{"fixed":-5},"size":[0,100],"position":[1e300,0.5],"floating":true},
++                "others":{"7":{"width":{"proportion":0.0},"full_width":false}}}}}"#,
++        )
++        .unwrap();
++        assert_eq!(apps.len(), 1);
++        let main = Remembered {
++            floating: Some(true),
++            ..Default::default()
++        };
++        assert_eq!(apps["a"].main, main);
++        assert_eq!(apps["a"].others[&7].window.width, None);
++        assert_eq!(apps["a"].others[&7].window.full_width, Some(false));
++    }
++
++    #[test]
++    fn the_longest_unused_go_first() {
++        let mut memory = WindowMemory::default();
++        for i in 0..MAX_APPS {
++            let key = key(&memory, &format!("app{i}"), "");
++            memory.record(&key, Adjusted::WIDTH, &tiled(PresetSize::Fixed(300)));
++            memory.apps.get_mut(&key.app_id).unwrap().used = 1000 + i as u64;
++        }
++        memory.recall(&key(&memory, "app0", ""));
++        let new = key(&memory, "new", "");
++        memory.record(&new, Adjusted::WIDTH, &tiled(PresetSize::Fixed(300)));
++        assert_eq!(memory.apps.len(), MAX_APPS);
++        assert!(memory.apps.contains_key("app0") && memory.apps.contains_key("new"));
++        assert!(!memory.apps.contains_key("app1"));
++    }
++
++    #[test]
++    fn hashes_stay_the_same_between_runs() {
++        assert_eq!(hash(""), 0xcbf2_9ce4_8422_2325);
++        assert_eq!(hash("a"), 0xaf63_dc4c_8601_ec8c);
++    }
++}
