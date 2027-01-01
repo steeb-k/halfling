@@ -280,38 +280,81 @@ pub struct RejectedRule {
     pub error: String,
 }
 
+/// One of the errors in niri's complaint.
+#[derive(Debug, Default)]
+struct Complaint<'a> {
+    reason: String,
+    /// The line of the file it is about, if it is about one.
+    source: Option<&'a str>,
+}
+
+impl<'a> Complaint<'a> {
+    fn read(lines: &[&'a str]) -> Self {
+        let drawing = lines
+            .iter()
+            .position(|line| line.contains("╭─["))
+            .unwrap_or(lines.len());
+        // Each cause after a mark of its own, over several lines if it is long.
+        // The last one says the most.
+        let mut reason = String::new();
+        for line in &lines[..drawing] {
+            let marked = ["×", "├─▶", "╰─▶"]
+                .iter()
+                .find_map(|mark| line.split_once(mark));
+            let text = match marked {
+                Some((_, text)) => {
+                    reason.clear();
+                    text
+                }
+                None => line.trim_start().trim_start_matches('│'),
+            };
+            let text = text.trim();
+            if !reason.is_empty() && !text.is_empty() {
+                reason.push(' ');
+            }
+            reason.push_str(text);
+        }
+        // The line above the underline.
+        let source = lines
+            .iter()
+            .position(|line| line.trim_start().starts_with('·'))
+            .and_then(|at| lines[..at].last())
+            .and_then(|line| line.split_once('│'))
+            .map(|(_, source)| source.trim());
+        Self { reason, source }
+    }
+
+    fn is_include(&self) -> bool {
+        self.source.is_some_and(|line| line.starts_with("include "))
+    }
+}
+
 /// niri's complaint, without its drawing of the file: what is wrong, and the
-/// line it is about.
+/// line it is about. The first error, if there are several.
 pub fn plain(error: &str) -> String {
     let lines: Vec<&str> = error.lines().collect();
-    let reason = lines
+    let complaints: Vec<Complaint> = lines
+        .chunk_by(|_, next| !next.starts_with("Error:"))
+        .map(Complaint::read)
+        // A key bound twice is complained of in two, the first only a note.
+        .filter(|c| !c.reason.is_empty() && !c.reason.ends_with("first defined here"))
+        .collect();
+    // An error in an included file comes after one about the `include`.
+    let complaint = complaints
         .iter()
-        .rposition(|line| line.contains("╰─▶"))
-        .map(|at| {
-            let block = lines[at..]
-                .iter()
-                .take_while(|line| !line.contains("╭─["))
-                .map(|line| line.replace("╰─▶", "").trim().to_owned())
-                .filter(|line| !line.is_empty());
-            let last = block.last().unwrap_or_default();
-            match last.trim_start_matches("error: ") {
-                "invalid unknown format" => "not a color it knows".to_owned(),
-                last => last.to_owned(),
-            }
-        });
-    // The source line above the underline.
-    let source = lines
-        .iter()
-        .position(|line| line.trim_start().starts_with('·'))
-        .and_then(|at| lines[..at].last())
-        .and_then(|line| line.split_once('│'))
-        .map(|(_, source)| source.trim());
-    match (reason, source) {
-        (Some(reason), Some(source)) if !reason.is_empty() => {
-            format!("niri does not accept `{}`: {reason}", shorten(source, 80))
-        }
-        (Some(reason), None) if !reason.is_empty() => format!("niri does not accept it: {reason}"),
-        _ => format!("niri does not accept it: {}", shorten(error.trim(), 300)),
+        .find(|complaint| complaint.source.is_some() && !complaint.is_include())
+        .or_else(|| complaints.iter().rfind(|c| c.source.is_some()))
+        .or(complaints.last());
+    let Some(Complaint { reason, source }) = complaint else {
+        return format!("niri does not accept it: {}", shorten(error.trim(), 300));
+    };
+    let reason = match reason.trim_start_matches("error: ") {
+        "invalid unknown format" => "not a color it knows",
+        reason => reason,
+    };
+    match source {
+        Some(source) => format!("niri does not accept `{}`: {reason}", shorten(source, 80)),
+        None => format!("niri does not accept it: {reason}"),
     }
 }
 

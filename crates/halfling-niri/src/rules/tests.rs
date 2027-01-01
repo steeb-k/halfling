@@ -367,3 +367,80 @@ fn broken_empty_and_large_user_files_are_no_trouble() {
     fs::write(&user, "include \"user.kdl\"\ninclude \"user.kdl\"\n").unwrap();
     assert!(user_rules(&user).rules.is_empty());
 }
+
+/// What niri 26.12 says, as [`plain`] is to shorten it.
+#[test]
+fn a_complaint_names_the_line_at_fault_and_its_own_reason() {
+    let heading = "\
+Error:   × error loading config
+  ├─▶ error parsing
+  ╰─▶ error parsing KDL
+
+";
+    let included = "\
+Error:   × failed to parse included config
+   ╭─[config.kdl:6:1]
+ 6 │ include \"halfling/gestures.kdl\"
+ 7 │ include \"halfling/binds.kdl\"
+   · ───┬───
+   ·    ╰── node starts here
+   ╰────
+Error:   × error parsing KDL
+
+";
+    let twice = "\
+Error:   × keybind first defined here
+   ╭─[binds.kdl:1:1]
+ 2 │   Mod+T { quit; }
+   ·   ──┬──
+   ·     ╰── node starts here
+   ╰────
+Error:   × duplicate keybind later defined here
+   ╭─[binds.kdl:2:1]
+ 3 │   Mod+T { close-window; }
+   ·   ──┬──
+   ·     ╰── unexpected keybind
+   ╰────
+";
+    let unknown = "\
+Error:   × invalid keybind
+  ├─▶ invalid keybind
+  ╰─▶ invalid key: Foo
+   ╭─[binds.kdl:3:1]
+ 4 │   Mod+Foo { quit; }
+   ·   ───┬───
+   ·      ╰── invalid value
+   ╰────
+";
+    let missing = "\
+Error:   × failed to read included config from \"/home/me/.config/niri/
+  │ missing.kdl\"
+  ╰─▶ No such file or
+  │ directory (os error 2)
+   ╭─[config.kdl:1:1]
+ 1 │ include \"missing.kdl\"
+   · ───┬───
+   ╰────
+";
+    for (said, plainly) in [
+        (
+            format!("{heading}{included}{unknown}"),
+            "niri does not accept `Mod+Foo { quit; }`: invalid key: Foo",
+        ),
+        (
+            format!("{heading}{twice}{unknown}"),
+            "niri does not accept `Mod+T { close-window; }`: duplicate keybind later defined here",
+        ),
+        (
+            format!("{heading}{missing}"),
+            "niri does not accept `include \"missing.kdl\"`: No such file or directory (os error 2)",
+        ),
+        (
+            heading.to_owned(),
+            "niri does not accept it: error parsing KDL",
+        ),
+        ("odd".to_owned(), "niri does not accept it: odd"),
+    ] {
+        assert_eq!(plain(&said), plainly);
+    }
+}
