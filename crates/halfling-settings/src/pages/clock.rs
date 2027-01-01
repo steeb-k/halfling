@@ -14,8 +14,8 @@ use crate::store::Store;
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["bar", "clock", "timezone"],
-        title: "Time zone",
-        subtitle: "Of the clock on the bar; the panel then has both times",
+        title: "Second time in the panel",
+        subtitle: "Under the system\u{2019}s time, such as UTC",
         kind: Kind::Choice {
             options: Options::TimeZones,
             get: |config| config.bar.clock.timezone.clone(),

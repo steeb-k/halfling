@@ -26,7 +26,7 @@ pub enum Options {
     Fonts,
     /// The installed cursor themes.
     CursorThemes,
-    /// The time zones there are; none is the system's.
+    /// The time zones there are, or none.
     TimeZones,
 }
 
@@ -890,7 +890,7 @@ fn choices(
                 values.push(current);
             }
             let label = |zone: &String| match zone.as_str() {
-                "" => "The system's".to_owned(),
+                "" => "None".to_owned(),
                 zone => zone.replace('_', " "),
             };
             let labels = values.iter().map(label).collect();

@@ -43,7 +43,7 @@ struct Now {
     /// Which half of the day, where hours are counted to twelve.
     half: gtk::Label,
     date: gtk::Label,
-    /// The time in the zone of the bar's clock, if that is another.
+    /// The time in the other zone chosen, if it is not the system's.
     other: gtk::Label,
     weather: WeatherCard,
     calendar: Calendar,
@@ -169,7 +169,10 @@ impl Side {
         self.now
             .half_days
             .set(strftime::has_half_days(&clock.format));
-        self.now.zone.replace(clock.timezone.clone());
+        let old = self.now.zone.replace(clock.timezone.clone());
+        if !clock.timezone.is_empty() && old != clock.timezone && !zone::exists(&clock.timezone) {
+            log::warn!("there is no time zone {}", clock.timezone);
+        }
         self.now.show();
     }
 
