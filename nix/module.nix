@@ -368,6 +368,17 @@ in
       # Under a value the configuration or a hardware profile gives, even as a
       # default.
       boot.consoleLogLevel = lib.mkIf cfg.plymouth.quiet (lib.mkOverride 1100 3);
+
+      # The login screen waits for Plymouth to end, and Plymouth's own unit sets
+      # no limit: a splash that hangs would leave no way to log in. One that does
+      # is killed, which also frees the display. Not at shutdown, where this unit
+      # is stopped too and another Plymouth shows the splash.
+      systemd.services.plymouth-quit-wait.serviceConfig = {
+        TimeoutStartSec = 15;
+        ExecStopPost = "-${pkgs.writeShellScript "halfling-end-splash" ''
+          [ "$SERVICE_RESULT" = success ] || ${pkgs.procps}/bin/pkill -KILL -x plymouthd
+        ''}";
+      };
     })
 
     (lib.mkIf cfg.greeter.enable {
