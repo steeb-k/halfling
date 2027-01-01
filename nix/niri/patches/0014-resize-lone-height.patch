@@ -1,0 +1,491 @@
+Dragging with the pointer, a finger or a tablet tool no longer changes the height of a tiled window
+that is not stacked with others: one alone in its column, or one in a tabbed column. By a corner
+only the width follows, with a horizontal cursor; by the top or bottom edge nothing starts. When the
+others in a stack go away during a resize, its vertical part ends there. A height that was dragged in
+a stack also goes when the window is the last one left, as it could not be dragged back.
+
+Floating windows, stacked ones, the resize actions and the double click that resets the height are
+as before.
+
+Why: a height of its own for a lone window only leaves a hole below it, and is easily given by
+accident with a drag meant for the width.
+
+Used by: nothing in halfling asks. No feature name.
+
+diff --git a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
+index c52a012..29b3882 100644
+--- a/src/handlers/xdg_shell.rs
++++ b/src/handlers/xdg_shell.rs
+@@ -280,10 +280,11 @@ impl XdgShellHandler for State {
+             }
+         }
+ 
+-        if !self
++        if self
+             .niri
+             .layout
+             .interactive_resize_begin(window.clone(), edges)
++            .is_none()
+         {
+             return;
+         }
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 5d03c16..c66af20 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -3776,7 +3776,7 @@ impl State {
+ 
+                         self.niri.layout.activate_window(&window);
+ 
+-                        if self
++                        if let Some(edges) = self
+                             .niri
+                             .layout
+                             .interactive_resize_begin(window.clone(), edges)
+diff --git a/src/layout/floating.rs b/src/layout/floating.rs
+index db2193a..a707115 100644
+--- a/src/layout/floating.rs
++++ b/src/layout/floating.rs
+@@ -1104,9 +1104,14 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         }
+     }
+ 
+-    pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
++    /// Starts resizing by the given edges. Returns those that can be dragged, if any.
++    pub fn interactive_resize_begin(
++        &mut self,
++        window: W::Id,
++        edges: ResizeEdge,
++    ) -> Option<ResizeEdge> {
+         if self.interactive_resize.is_some() {
+-            return false;
++            return None;
+         }
+ 
+         let tile = self
+@@ -1124,7 +1129,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         };
+         self.interactive_resize = Some(resize);
+ 
+-        true
++        Some(edges)
+     }
+ 
+     pub fn interactive_resize_update(
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index d2f39e4..9107773 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -4607,7 +4607,12 @@ impl<W: LayoutElement> Layout<W> {
+         }
+     }
+ 
+-    pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
++    /// Starts resizing by the given edges. Returns those that can be dragged, if any.
++    pub fn interactive_resize_begin(
++        &mut self,
++        window: W::Id,
++        edges: ResizeEdge,
++    ) -> Option<ResizeEdge> {
+         match &mut self.monitor_set {
+             MonitorSet::Normal { monitors, .. } => {
+                 for mon in monitors {
+@@ -4627,7 +4632,7 @@ impl<W: LayoutElement> Layout<W> {
+             }
+         }
+ 
+-        false
++        None
+     }
+ 
+     pub fn interactive_resize_update(
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index 84f640b..36d5b03 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -250,6 +250,11 @@ struct TileData {
+     /// This is window height, not tile height, so it excludes tile decorations.
+     height: WindowHeight,
+ 
++    /// Whether the fixed height comes from an interactive resize.
++    ///
++    /// It then lasts only until the window is the last one in the column.
++    is_height_dragged: bool,
++
+     /// Cached actual size of the tile.
+     size: Size<f64, Logical>,
+ 
+@@ -1119,8 +1124,13 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+             self.view_offset_to_restore = None;
+         }
+ 
+-        // If one window is left, reset its weight to 1.
++        // If one window is left, reset its weight to 1. A height that was dragged goes, as it can't
++        // be dragged back.
+         if column.data.len() == 1 {
++            if column.data[0].is_height_dragged {
++                column.data[0].height = WindowHeight::auto_1();
++                column.data[0].is_height_dragged = false;
++            }
+             if let WindowHeight::Auto { weight } = &mut column.data[0].height {
+                 *weight = 1.;
+             }
+@@ -3630,9 +3640,15 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         self.view_offset_gesture_end(None);
+     }
+ 
+-    pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
++    /// Starts resizing by the given edges. Returns those that can be dragged, if any: a window that
++    /// is not stacked with others keeps its height.
++    pub fn interactive_resize_begin(
++        &mut self,
++        window: W::Id,
++        edges: ResizeEdge,
++    ) -> Option<ResizeEdge> {
+         if self.interactive_resize.is_some() {
+-            return false;
++            return None;
+         }
+ 
+         let col = self
+@@ -3642,9 +3658,19 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+             .unwrap();
+ 
+         if !col.pending_sizing_mode().is_normal() {
+-            return false;
++            return None;
+         }
+ 
++        let edges = if edges.is_empty() || col.is_stacked() {
++            edges
++        } else {
++            let edges = edges - ResizeEdge::TOP_BOTTOM;
++            if edges.is_empty() {
++                return None;
++            }
++            edges
++        };
++
+         let tile = col
+             .tiles
+             .iter_mut()
+@@ -3662,7 +3688,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+ 
+         self.view_offset.stop_anim_and_gesture();
+ 
+-        true
++        Some(edges)
+     }
+ 
+     pub fn interactive_resize_update(
+@@ -3670,7 +3696,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         window: &W::Id,
+         delta: Point<f64, Logical>,
+     ) -> bool {
+-        let Some(resize) = &self.interactive_resize else {
++        let is_centering = self.is_centering_focused_column();
++
++        let Some(resize) = &mut self.interactive_resize else {
+             return false;
+         };
+ 
+@@ -3678,14 +3706,14 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+             return false;
+         }
+ 
+-        let is_centering = self.is_centering_focused_column();
+-
+         let col = self
+             .columns
+             .iter_mut()
+             .find(|col| col.contains(window))
+             .unwrap();
+ 
++        drop_unstacked_edges(resize, col);
++
+         let tile_idx = col
+             .tiles
+             .iter()
+@@ -3720,6 +3748,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+ 
+                 let window_height = (resize.original_window_size.h + dy).round() as i32;
+                 col.set_window_height(SizeChange::SetFixed(window_height), Some(tile_idx), false);
++                col.data[tile_idx].is_height_dragged = true;
+             }
+         }
+ 
+@@ -3748,8 +3777,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+     pub fn refresh(&mut self, is_active: bool, is_focused: bool) {
+         for (col_idx, col) in self.columns.iter_mut().enumerate() {
+             let mut col_resize_data = None;
+-            if let Some(resize) = &self.interactive_resize {
++            if let Some(resize) = &mut self.interactive_resize {
+                 if col.contains(&resize.window) {
++                    drop_unstacked_edges(resize, col);
+                     col_resize_data = Some(resize.data);
+                 }
+             }
+@@ -4009,6 +4039,7 @@ impl TileData {
+     pub fn new<W: LayoutElement>(tile: &Tile<W>, height: WindowHeight) -> Self {
+         let mut rv = Self {
+             height,
++            is_height_dragged: false,
+             size: Size::default(),
+             interactively_resizing_by_left_edge: false,
+         };
+@@ -4467,6 +4498,11 @@ impl<W: LayoutElement> Column<W> {
+         }
+     }
+ 
++    /// Whether there are windows above or below each other in this column.
++    fn is_stacked(&self) -> bool {
++        self.tiles.len() > 1 && self.display_mode != ColumnDisplay::Tabbed
++    }
++
+     pub fn contains(&self, window: &W::Id) -> bool {
+         self.tiles
+             .iter()
+@@ -5208,6 +5244,7 @@ impl<W: LayoutElement> Column<W> {
+         }
+ 
+         self.data[tile_idx].height = WindowHeight::Fixed(window_height.clamp(1., MAX_PX));
++        self.data[tile_idx].is_height_dragged = false;
+         self.is_pending_maximized = false;
+         self.update_tile_sizes(animate);
+     }
+@@ -5218,10 +5255,12 @@ impl<W: LayoutElement> Column<W> {
+             // one.
+             for data in &mut self.data {
+                 data.height = WindowHeight::auto_1();
++                data.is_height_dragged = false;
+             }
+         } else {
+             let tile_idx = tile_idx.unwrap_or(self.active_tile_idx);
+             self.data[tile_idx].height = WindowHeight::auto_1();
++            self.data[tile_idx].is_height_dragged = false;
+         }
+ 
+         self.update_tile_sizes(true);
+@@ -5278,6 +5317,7 @@ impl<W: LayoutElement> Column<W> {
+             }
+         };
+         self.data[tile_idx].height = WindowHeight::Preset(preset_idx);
++        self.data[tile_idx].is_height_dragged = false;
+         self.is_pending_maximized = false;
+         self.update_tile_sizes(true);
+     }
+@@ -5301,6 +5341,7 @@ impl<W: LayoutElement> Column<W> {
+         for (data, height) in zip(&mut self.data, heights) {
+             let weight = height / median;
+             data.height = WindowHeight::Auto { weight };
++            data.is_height_dragged = false;
+         }
+     }
+ 
+@@ -5438,6 +5479,7 @@ impl<W: LayoutElement> Column<W> {
+         // Chain with a dummy value to be able to get one past all tiles' Y.
+         let dummy = TileData {
+             height: WindowHeight::auto_1(),
++            is_height_dragged: false,
+             size: Size::default(),
+             interactively_resizing_by_left_edge: false,
+         };
+@@ -5676,6 +5718,13 @@ impl<W: LayoutElement> Column<W> {
+     }
+ }
+ 
++/// Ends the vertical part of a resize, for good, once the window is no longer stacked with others.
++fn drop_unstacked_edges<W: LayoutElement>(resize: &mut InteractiveResize<W>, col: &Column<W>) {
++    if !col.is_stacked() {
++        resize.data.edges -= ResizeEdge::TOP_BOTTOM;
++    }
++}
++
+ fn compute_new_view_offset(
+     cur_x: f64,
+     view_width: f64,
+diff --git a/src/layout/tests.rs b/src/layout/tests.rs
+index cad7f37..ec0e894 100644
+--- a/src/layout/tests.rs
++++ b/src/layout/tests.rs
+@@ -3608,6 +3608,162 @@ fn interactive_resize_to_negative() {
+     check_ops(ops);
+ }
+ 
++/// The requested size of a window after the given resize of it by 100, 100.
++fn sizes_after_resize(setup: &[Op], edges: ResizeEdge, after: &[Op]) -> Vec<(usize, i32, i32)> {
++    let mut ops = setup.to_vec();
++    ops.extend([
++        Op::InteractiveResizeBegin { window: 1, edges },
++        Op::InteractiveResizeUpdate {
++            window: 1,
++            dx: -100.,
++            dy: -100.,
++        },
++        Op::Refresh { is_active: true },
++    ]);
++    ops.extend_from_slice(after);
++    for id in 1..=3 {
++        ops.push(Op::Communicate(id));
++    }
++    let layout = check_ops(ops);
++    let mut sizes: Vec<_> = layout
++        .windows()
++        .map(|(_, win)| {
++            let size = win.size();
++            (*win.id(), size.w, size.h)
++        })
++        .collect();
++    sizes.sort();
++    sizes
++}
++
++fn resize_setup(extra: &[Op]) -> Vec<Op> {
++    let mut ops = vec![Op::AddOutput(1)];
++    for id in 1..=2 {
++        ops.push(Op::AddWindow {
++            params: TestWindowParams::new(id),
++        });
++    }
++    ops.extend_from_slice(extra);
++    ops.extend([Op::Communicate(1), Op::Communicate(2)]);
++    ops
++}
++
++const STACK: Op = Op::ConsumeOrExpelWindowLeft { id: None };
++
++#[test]
++fn interactive_resize_keeps_height_of_lone_window() {
++    let setup = resize_setup(&[]);
++    let before = sizes_after_resize(&setup, ResizeEdge::empty(), &[]);
++    for edges in [ResizeEdge::TOP, ResizeEdge::BOTTOM] {
++        assert_eq!(sizes_after_resize(&setup, edges, &[]), before);
++    }
++    for edges in [
++        ResizeEdge::RIGHT,
++        ResizeEdge::TOP_RIGHT,
++        ResizeEdge::BOTTOM_RIGHT,
++    ] {
++        let after = sizes_after_resize(&setup, edges, &[]);
++        assert_eq!(after[0], (1, before[0].1 - 100, before[0].2));
++    }
++
++    let mut layout = check_ops(setup);
++    let mut begin = |edges| {
++        let dragged = layout.interactive_resize_begin(1, edges);
++        layout.interactive_resize_end(&1);
++        dragged
++    };
++    assert_eq!(begin(ResizeEdge::BOTTOM), None);
++    assert_eq!(begin(ResizeEdge::BOTTOM_LEFT), Some(ResizeEdge::LEFT));
++}
++
++#[test]
++fn interactive_resize_changes_height_in_stack() {
++    let setup = resize_setup(&[STACK]);
++    let before = sizes_after_resize(&setup, ResizeEdge::empty(), &[]);
++    let after = sizes_after_resize(&setup, ResizeEdge::BOTTOM, &[]);
++    assert_eq!(after[0], (1, before[0].1, before[0].2 - 100));
++    assert_eq!(after[1], (2, before[1].1, before[1].2 + 100));
++}
++
++#[test]
++fn interactive_resize_keeps_height_of_tabs() {
++    let setup = resize_setup(&[STACK, Op::ToggleColumnTabbedDisplay, Op::FocusWindowUp]);
++    let before = sizes_after_resize(&setup, ResizeEdge::empty(), &[]);
++    assert_eq!(sizes_after_resize(&setup, ResizeEdge::BOTTOM, &[]), before);
++    let after = sizes_after_resize(&setup, ResizeEdge::BOTTOM_RIGHT, &[]);
++    assert_eq!(after[0], (1, before[0].1 - 100, before[0].2));
++}
++
++#[test]
++fn interactive_resize_of_floating_window_is_unchanged() {
++    let setup = resize_setup(&[Op::ToggleWindowFloating { id: Some(1) }, Op::Communicate(1)]);
++    let before = sizes_after_resize(&setup, ResizeEdge::empty(), &[]);
++    let after = sizes_after_resize(&setup, ResizeEdge::BOTTOM_RIGHT, &[]);
++    assert_eq!(after[0], (1, before[0].1 - 100, before[0].2 - 100));
++}
++
++#[test]
++fn only_a_dragged_height_ends_with_the_stack() {
++    let setup = resize_setup(&[STACK]);
++    let before = sizes_after_resize(&setup, ResizeEdge::empty(), &[]);
++    let end = Op::InteractiveResizeEnd { window: 1 };
++    let close = Op::CloseWindow(2);
++
++    let lone = sizes_after_resize(&setup, ResizeEdge::empty(), &[end.clone(), close.clone()]);
++    let dragged = sizes_after_resize(&setup, ResizeEdge::BOTTOM, &[end.clone(), close.clone()]);
++    assert_eq!(dragged, lone);
++
++    let set = Op::SetWindowHeight {
++        id: Some(1),
++        change: SizeChange::SetFixed(before[0].2 - 50),
++    };
++    let set = sizes_after_resize(&setup, ResizeEdge::BOTTOM, &[end, set, close]);
++    assert_eq!(set[0].2, before[0].2 - 50);
++}
++
++#[test]
++fn interactive_resize_while_stacking_changes() {
++    let more = Op::InteractiveResizeUpdate {
++        window: 1,
++        dx: -120.,
++        dy: -120.,
++    };
++
++    // The other window goes away: the height is the full one again and stays so, also when
++    // another window comes.
++    let setup = resize_setup(&[STACK]);
++    let lone = sizes_after_resize(
++        &resize_setup(&[Op::CloseWindow(2)]),
++        ResizeEdge::empty(),
++        &[],
++    );
++    let after = sizes_after_resize(
++        &setup,
++        ResizeEdge::BOTTOM_RIGHT,
++        &[Op::CloseWindow(2), more.clone()],
++    );
++    assert_eq!(after[0].2, lone[0].2);
++    let stacked = [
++        Op::CloseWindow(2),
++        Op::Refresh { is_active: true },
++        Op::AddWindow {
++            params: TestWindowParams::new(3),
++        },
++        STACK,
++    ];
++    let still = sizes_after_resize(&setup, ResizeEdge::BOTTOM_RIGHT, &stacked);
++    let mut dragged = stacked.to_vec();
++    dragged.push(more.clone());
++    let after = sizes_after_resize(&setup, ResizeEdge::BOTTOM_RIGHT, &dragged);
++    assert_eq!(after[0].2, still[0].2);
++
++    // A window joins a lone one: the resize stays horizontal.
++    let setup = resize_setup(&[]);
++    let still = sizes_after_resize(&setup, ResizeEdge::BOTTOM_RIGHT, &[STACK]);
++    let after = sizes_after_resize(&setup, ResizeEdge::BOTTOM_RIGHT, &[STACK, more]);
++    assert_eq!(after[0].2, still[0].2);
++}
++
+ #[test]
+ fn windows_on_other_workspaces_remain_activated() {
+     let ops = [
+diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
+index 54e25b6..576bc4a 100644
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -2030,7 +2030,12 @@ impl<W: LayoutElement> Workspace<W> {
+         self.scrolling.dnd_scroll_gesture_end();
+     }
+ 
+-    pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
++    /// Starts resizing by the given edges. Returns those that can be dragged, if any.
++    pub fn interactive_resize_begin(
++        &mut self,
++        window: W::Id,
++        edges: ResizeEdge,
++    ) -> Option<ResizeEdge> {
+         if self.floating.has_window(&window) {
+             self.floating.interactive_resize_begin(window, edges)
+         } else {
