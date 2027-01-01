@@ -201,14 +201,20 @@ pub fn another_seed(current: u32, random: u32) -> u32 {
     }
 }
 
-/// The logical pixels a bar takes from the right and the bottom edge, which
-/// the generated wallpaper's logo keeps out of.
-pub fn reserved(bar: &Bar, visible: bool) -> (u32, u32) {
-    match bar.position {
-        Position::Right if visible => (bar.size, 0),
-        Position::Bottom if visible => (0, bar.size),
-        _ => (0, 0),
+/// The logical pixels a bar takes from the left, top, right and bottom edges,
+/// which the generated wallpaper keeps out of.
+pub fn reserved(bar: &Bar, visible: bool) -> [u32; 4] {
+    let mut edges = [0; 4];
+    if visible {
+        let at = match bar.position {
+            Position::Left => 0,
+            Position::Top => 1,
+            Position::Right => 2,
+            Position::Bottom => 3,
+        };
+        edges[at] = bar.size;
     }
+    edges
 }
 
 /// A list as [`crate::edit::set`] takes one.
@@ -618,14 +624,18 @@ mod tests {
     }
 
     #[test]
-    fn a_bar_at_the_right_or_bottom_is_reserved_for() {
+    fn a_bar_is_reserved_for_on_its_edge() {
         let mut bar = Bar::default();
-        assert_eq!(reserved(&bar, true), (0, 0));
-        bar.position = Position::Right;
-        assert_eq!(reserved(&bar, true), (32, 0));
-        assert_eq!(reserved(&bar, false), (0, 0));
-        bar.position = Position::Bottom;
-        assert_eq!(reserved(&bar, true), (0, 32));
+        for (position, edges) in [
+            (Position::Left, [32, 0, 0, 0]),
+            (Position::Top, [0, 32, 0, 0]),
+            (Position::Right, [0, 0, 32, 0]),
+            (Position::Bottom, [0, 0, 0, 32]),
+        ] {
+            bar.position = position;
+            assert_eq!(reserved(&bar, true), edges);
+            assert_eq!(reserved(&bar, false), [0; 4]);
+        }
     }
 
     #[test]

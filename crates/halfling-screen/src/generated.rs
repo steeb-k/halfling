@@ -32,9 +32,12 @@ pub mod constants {
     pub const BAR_GAP: f64 = 12.0;
     pub const BAR_WIDTHS: [f64; 5] = [40.0, 70.0, 110.0, 160.0, 220.0];
     pub const BAR_RADIUS: f64 = 4.0;
-    pub const TOP_PADDING: f64 = 40.0;
-    pub const BOTTOM_PADDING: f64 = 20.0;
-    pub const SIDE_PADDING: f64 = 60.0;
+    /// From the bars to the screen's edges, or to a shell bar at one. The
+    /// script has 40, 20 and 60: all 16 since 2026-12-31, as the gaps looked
+    /// too big. Smaller on small screens, by the factor of the logo's margins.
+    pub const TOP_PADDING: f64 = 16.0;
+    pub const BOTTOM_PADDING: f64 = 16.0;
+    pub const SIDE_PADDING: f64 = 16.0;
     pub const ROW_INDENTS: [f64; 4] = [0.0, 0.0, 40.0, 80.0];
     /// Chance that a slot in a row actually gets a bar.
     pub const FILL_PROBABILITY: f64 = 0.8;
@@ -83,6 +86,9 @@ pub struct Spec {
     /// logo's margins are measured inside of them.
     pub right: u16,
     pub bottom: u16,
+    /// What a bar takes of the left, top, right and bottom edges, which the
+    /// field of bars keeps inside of.
+    pub inside: [u16; 4],
     /// The widest the logo gets, in logical pixels; zero for no limit.
     pub logo_limit: u16,
 }
@@ -97,6 +103,7 @@ impl Spec {
             accent: accent.rgb(),
             right: 0,
             bottom: 0,
+            inside: [0; 4],
             logo_limit: 0,
         }
     }
@@ -106,6 +113,13 @@ impl Spec {
         self.right = u16::try_from(right).unwrap_or(u16::MAX);
         self.bottom = u16::try_from(bottom).unwrap_or(u16::MAX);
         self
+    }
+
+    /// For the desktop, under a shell bar: logo and field both keep out of
+    /// the left, top, right and bottom logical pixels it takes.
+    pub fn beside_bar(mut self, edges: [u32; 4]) -> Self {
+        self.inside = edges.map(|edge| u16::try_from(edge).unwrap_or(u16::MAX));
+        self.reserving((edges[2], edges[3]))
     }
 
     /// For the lock and login screens: where the output is too narrow for the
@@ -244,9 +258,31 @@ fn logo_width(usable: f64) -> f64 {
     wide.min(usable / 2.0).max(1.0)
 }
 
+/// The distances that set the field and the logo in from the edges.
+#[derive(Debug, Clone, Copy)]
+struct Insets {
+    side: f64,
+    top: f64,
+    bottom: f64,
+    /// The logo's, from the right and from the bottom.
+    logo: (f64, f64),
+    /// Rows a little further apart, so that the first and the last are at the
+    /// padding exactly. The script has them at their pitch from the top, the
+    /// last wherever that gets to.
+    fitted: bool,
+}
+
+const INSETS: Insets = Insets {
+    side: SIDE_PADDING,
+    top: TOP_PADDING,
+    bottom: BOTTOM_PADDING,
+    logo: (LOGO_MARGIN_RIGHT, LOGO_MARGIN_BOTTOM),
+    fitted: true,
+};
+
 /// Where the logo goes on a screen of this logical size, and how far bars stay
 /// from it.
-fn logo_place(spec: &Spec, width: f64, height: f64) -> (Rect, (f64, f64)) {
+fn logo_place(spec: &Spec, insets: Insets, width: f64, height: f64) -> (Rect, (f64, f64)) {
     let desktop = logo_width(width - f64::from(spec.right));
     let wide = match spec.logo_limit {
         0 => desktop,
@@ -259,8 +295,8 @@ fn logo_place(spec: &Spec, width: f64, height: f64) -> (Rect, (f64, f64)) {
     let (across, down) = logo::size(svg).unwrap_or((4.0, 1.0));
     let high = wide * down / across;
     let at = Rect {
-        x: width - f64::from(spec.right) - LOGO_MARGIN_RIGHT * from - wide,
-        y: height - f64::from(spec.bottom) - LOGO_MARGIN_BOTTOM * from - high,
+        x: width - f64::from(spec.right) - insets.logo.0 * from - wide,
+        y: height - f64::from(spec.bottom) - insets.logo.1 * from - high,
         width: wide,
         height: high,
     };
@@ -268,17 +304,49 @@ fn logo_place(spec: &Spec, width: f64, height: f64) -> (Rect, (f64, f64)) {
     (at, clear)
 }
 
+/// The top of each row, from `top` to where a bar still ends by `bottom`.
+fn row_tops(top: f64, bottom: f64, fitted: bool) -> Vec<f64> {
+    let room = bottom - BAR_HEIGHT - top;
+    if room < 0.0 {
+        return Vec::new();
+    }
+    let gaps = (room / ROW_PITCH).floor();
+    let pitch = if fitted && gaps > 0.0 {
+        room / gaps
+    } else {
+        ROW_PITCH
+    };
+    (0..=gaps as u32)
+        .map(|row| top + f64::from(row) * pitch)
+        .collect()
+}
+
 pub fn layout(spec: &Spec) -> Layout {
+    arrange(spec, INSETS)
+}
+
+fn arrange(spec: &Spec, insets: Insets) -> Layout {
     let (width, height) = (
         f64::from(spec.width) / spec.factor(),
         f64::from(spec.height) / spec.factor(),
     );
-    let (logo, clear) = logo_place(spec, width, height);
+    let (logo, clear) = logo_place(spec, insets, width, height);
     let mut random = Random::new(spec.seed);
-    let (left, right) = (SIDE_PADDING, width - SIDE_PADDING);
+    let [inside_left, inside_top, inside_right, inside_bottom] = spec.inside.map(f64::from);
+    // Smaller on a small screen, as the logo's margins are.
+    let small = logo_width(width - f64::from(spec.right)) / LOGO_WIDTH;
+    let left = inside_left + insets.side * small;
+    let right = width - inside_right - insets.side * small;
+    let top = inside_top + insets.top * small;
+    let bottom = height - inside_bottom - insets.bottom * small;
+    // The script goes by where a row starts: it may end past its padding.
+    let bottom = if insets.fitted {
+        bottom
+    } else {
+        bottom + BAR_HEIGHT - 1e-6
+    };
     let mut bars = Vec::new();
-    let mut y = TOP_PADDING;
-    while y < height - BOTTOM_PADDING {
+    for y in row_tops(top, bottom, insets.fitted) {
         let mut x = left + random.pick(&ROW_INDENTS);
         while x < right - 30.0 {
             let wide = random.pick(&BAR_WIDTHS).min(right - x).round();
@@ -313,7 +381,6 @@ pub fn layout(spec: &Spec) -> Layout {
                 break;
             }
         }
-        y += ROW_PITCH;
     }
     Layout { bars, logo, clear }
 }
@@ -695,17 +762,19 @@ mod tests {
     }
 
     /// The owner's script at 1920x1080 (`data/wallpaper/reference/`), as x, y,
-    /// width, color and opacity of each bar. It keeps the logo further from
-    /// the corner, and its random sequence skips the slots near the logo, so
-    /// the rows from the first one either logo clears are arranged otherwise.
+    /// width, color and opacity of each bar. With its paddings and margins the
+    /// port gives its 220 bars; halfling's own differ in those numbers, and in
+    /// the rows being fitted between the paddings.
     #[test]
-    fn above_the_logo_the_bars_are_the_owners_scripts() {
-        let owners: Vec<String> = include_str!("../tests/owners-bars-1920x1080.txt")
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        let layout = layout(&spec(1920, 1080, 1.0));
-        let ours: Vec<String> = layout
+    fn with_the_scripts_insets_the_bars_are_the_owners_scripts() {
+        let script = Insets {
+            side: 60.0,
+            top: 40.0,
+            bottom: 20.0,
+            logo: (90.0, 80.0),
+            fitted: false,
+        };
+        let ours: Vec<String> = arrange(&spec(1920, 1080, 1.0), script)
             .bars
             .iter()
             .map(|bar| {
@@ -719,21 +788,54 @@ mod tests {
                 format!("{} {} {} {color} {:.2}", at.x, at.y, at.width, bar.opacity)
             })
             .collect();
-        // The script's clear zone starts here.
-        let theirs = 1080.0 - 80.0 - layout.logo.height - LOGO_CLEAR_Y;
-        let above = |bar: &&String| {
-            let y: f64 = bar.split(' ').nth(1).unwrap().parse().unwrap();
-            y + BAR_HEIGHT <= theirs
-        };
-        assert_eq!(
-            ours.iter().filter(above).collect::<Vec<_>>(),
-            owners.iter().filter(above).collect::<Vec<_>>()
-        );
-        assert!(owners.iter().filter(above).count() > 180);
-        let gone = owners.iter().filter(|bar| !ours.contains(bar)).count();
-        let new = ours.iter().filter(|bar| !owners.contains(bar)).count();
-        // One bar more, and every one of the script's still there.
-        assert_eq!((owners.len(), ours.len(), gone, new), (220, 221, 0, 1));
+        let owners: Vec<&str> = include_str!("../tests/owners-bars-1920x1080.txt")
+            .lines()
+            .collect();
+        assert_eq!(owners.len(), 220);
+        assert_eq!(ours, owners);
+    }
+
+    /// 16 from every edge, or from a shell bar there: the first and last row
+    /// exactly, no bar outside, and up to 1920 wide some bar at the right side.
+    #[test]
+    fn the_field_is_16_from_the_edges_and_a_bar() {
+        let mut bars = vec![[0; 4]];
+        for edge in 0..4 {
+            let mut one = [0; 4];
+            one[edge] = 32;
+            bars.push(one);
+        }
+        for plain in sizes() {
+            for &edges in &bars {
+                let spec = plain.beside_bar(edges);
+                let width = f64::from(spec.width) / spec.factor();
+                let height = f64::from(spec.height) / spec.factor();
+                let small = logo_width(width - f64::from(edges[2])) / LOGO_WIDTH;
+                let pad = SIDE_PADDING * small;
+                let [left, top, right, bottom] = edges.map(f64::from);
+                let layout = layout(&spec);
+                for bar in &layout.bars {
+                    let at = bar.at;
+                    assert!(at.x >= left + pad - 1e-9, "{spec:?} {at:?}");
+                    assert!(at.x + at.width <= width - right - pad + 0.5);
+                    assert!(at.y >= top + pad - 1e-9);
+                    assert!(at.y + at.height <= height - bottom - pad + 1e-9);
+                }
+                let rows = row_tops(top + pad, height - bottom - pad, true);
+                assert!((rows[0] - top - pad).abs() < 1e-9);
+                let last = rows[rows.len() - 1] + BAR_HEIGHT;
+                assert!((height - bottom - pad - last).abs() < 1e-9);
+                let pitch = rows[1] - rows[0];
+                assert!((ROW_PITCH..ROW_PITCH + 2.5).contains(&pitch), "{pitch}");
+                // Rows end where they like, and on the widest screens all of
+                // them may before the edge.
+                let reaches = layout
+                    .bars
+                    .iter()
+                    .any(|b| width - right - pad - b.at.x - b.at.width < 30.0);
+                assert!(reaches || width > 1920.0, "{spec:?}");
+            }
+        }
     }
 
     #[test]

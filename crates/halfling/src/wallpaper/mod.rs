@@ -40,10 +40,10 @@ pub struct Wanted<'a> {
     pub config: &'a Wallpaper,
     pub dark: bool,
     pub dirs: &'a Dirs,
-    /// The generated wallpaper takes the accent, and keeps its logo out of
-    /// what a bar takes of the right and bottom edges.
+    /// The generated wallpaper takes the accent, and keeps its bars and logo
+    /// out of what a bar takes of an edge.
     pub accent: Accent,
-    pub reserved: (u32, u32),
+    pub reserved: [u32; 4],
     /// Whether a change may fade.
     pub animate: bool,
     /// Whether the lock and login screens are to get this; not a preview.
@@ -213,7 +213,7 @@ fn key(choice: Choice, size: (u32, u32), scale: f64, wanted: &Wanted) -> Key {
             fit: Default::default(),
             color: BACKGROUND,
             size,
-            generated: Some(spec.reserving(wanted.reserved)),
+            generated: Some(spec.beside_bar(wanted.reserved)),
         };
     }
     let plain = choice.picture.is_none();

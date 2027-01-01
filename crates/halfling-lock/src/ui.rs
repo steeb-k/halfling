@@ -223,11 +223,10 @@ impl Wallpapers {
         let size = (geometry.width(), geometry.height());
         let size = generated::physical(size, monitor.scale());
         let spec = generated::Spec::new(size, monitor.scale(), choice.generated?, self.accent);
-        // As on the desktop, the bar's room and all.
-        Some(
-            spec.reserving(reserved(&self.bar, self.bar.enabled))
-                .clear_of_the_prompt(),
-        )
+        // The logo where the desktop has it, beside its bar. The bars go to
+        // the edges: there is no shell bar here.
+        let [_, _, right, bottom] = reserved(&self.bar, self.bar.enabled);
+        Some(spec.reserving((right, bottom)).clear_of_the_prompt())
     }
 }
 
