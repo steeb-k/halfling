@@ -74,7 +74,13 @@ pub fn write_niri_config(to: &Path) -> ExitCode {
         .unwrap_or_else(|| "halfling-greeter".into());
     let ignore_swipes =
         halfling_niri::gestures::lock_understood(&halfling_niri::validate_with_niri);
-    let text = halfling_greeter::niri::config(&config, &origins, &program, ignore_swipes);
+    let text = halfling_greeter::niri::config(
+        &config,
+        &origins,
+        &program,
+        ignore_swipes,
+        &halfling_niri::computer_keyboard,
+    );
     match std::fs::write(to, text) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

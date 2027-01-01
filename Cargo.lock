@@ -926,6 +926,8 @@ name = "halfling-niri"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "gio",
+ "glib",
  "halfling-config",
  "halfling-ipc",
  "knuffel",

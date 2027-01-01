@@ -2,6 +2,7 @@
 //! config files halfling writes for it. Nothing from `niri_ipc` is exposed.
 //! No GTK.
 
+mod computer;
 mod displays;
 pub mod gestures;
 mod install;
@@ -25,6 +26,7 @@ use halfling_ipc::display::Display;
 
 pub mod blur;
 
+pub use computer::{Computer, fill as fill_computer_keyboard, read as computer_keyboard};
 pub use displays::{Verdict, check_change, config_key, differences, named, user_output_names};
 pub use install::{
     Entry, Outcome, Report, Request, VALIDATE_PATIENCE, Validation, entry_owner, generate,
@@ -63,6 +65,7 @@ pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> 
             &|| halfling_config::load(paths),
             dir,
             request,
+            &computer::read,
             &validate_with_niri,
         ),
         None => Report {
@@ -87,9 +90,10 @@ fn generate_latest(
     reload: &dyn Fn() -> Loaded,
     dir: &Path,
     request: Request,
+    computer: &dyn Fn() -> Option<Computer>,
     validate: &dyn Fn(&Path) -> Validation,
 ) -> Report {
-    let mut report = generate(loaded, dir, request, validate);
+    let mut report = generate(loaded, dir, request, computer, validate);
     if request.dry_run {
         return report;
     }
@@ -100,7 +104,7 @@ fn generate_latest(
         if now.config == used.config || !now.errors.is_empty() {
             break;
         }
-        let again = generate(&now, dir, request, validate);
+        let again = generate(&now, dir, request, computer, validate);
         report = Report {
             outcome: again.outcome,
             backup: report.backup.or(again.backup),

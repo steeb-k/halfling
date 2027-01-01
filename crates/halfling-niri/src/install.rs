@@ -19,6 +19,7 @@ use halfling_config::niri::Niri;
 use halfling_config::{Gestures, Loaded};
 use serde::{Deserialize, Serialize};
 
+use crate::computer::Computer;
 use crate::render::{self, ENTRY, Files, MARKER, USER, USER_TEMPLATE};
 use crate::rules::{self, RejectedRule};
 
@@ -224,21 +225,26 @@ pub struct Report {
     pub backup: Option<PathBuf>,
 }
 
-/// Brings `dir` (niri's config directory) in line with `loaded`.
+/// Brings `dir` (niri's config directory) in line with `loaded`. `computer`
+/// answers for the computer's keyboard ([`crate::computer_keyboard`]).
 pub fn generate(
     loaded: &Loaded,
     dir: &Path,
     request: Request,
+    computer: &dyn Fn() -> Option<Computer>,
     validate: &dyn Fn(&Path) -> Validation,
 ) -> Report {
     let report = |outcome| Report {
         outcome,
         backup: None,
     };
-    let niri = &loaded.config.effective_niri();
+    let mut niri = loaded.config.effective_niri();
     if !niri.manage && !request.ignore_manage {
         return report(Outcome::Disabled);
     }
+    // Before the lock: the answer may take a moment.
+    crate::computer::fill(&mut niri.input.keyboard, computer);
+    let niri = &niri;
     // Held until the end: the shell and halflingctl may generate at once.
     let _lock = if request.dry_run {
         None

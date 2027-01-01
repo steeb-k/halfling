@@ -49,7 +49,13 @@ pub fn run(command: NiriCommand) -> ExitCode {
                         maximize_request: halfling_niri::maximize::supported(),
                         ..request
                     };
-                    generate(&loaded, dir, request, &validate_with_niri)
+                    generate(
+                        &loaded,
+                        dir,
+                        request,
+                        &halfling_niri::computer_keyboard,
+                        &validate_with_niri,
+                    )
                 }
                 None => apply(&loaded, &paths, "halflingctl", request),
             };

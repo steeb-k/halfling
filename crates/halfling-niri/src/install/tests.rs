@@ -79,7 +79,7 @@ impl Dir {
         request: Request,
         validate: &dyn Fn(&Path) -> Validation,
     ) -> Report {
-        generate(&load(config), &self.niri(), request, validate)
+        generate(&load(config), &self.niri(), request, &no_computer, validate)
     }
 
     fn assert_no_stage_left(&self) {
@@ -103,6 +103,11 @@ fn load(text: &str) -> Loaded {
     load_layers([(PathBuf::from("/c.toml"), Ok(text.to_owned()))])
 }
 
+/// No test talks to the system bus.
+fn no_computer() -> Option<Computer> {
+    None
+}
+
 fn accept(_: &Path) -> Validation {
     Validation::Valid
 }
@@ -124,6 +129,28 @@ fn tick() {
 }
 
 const GAPS: &str = "[niri.layout]\ngaps = 16";
+
+#[test]
+fn the_computers_layout_is_written_with_our_options() {
+    let dir = Dir::new("computer");
+    let computer = || {
+        Some(Computer {
+            layout: "de".into(),
+            ..Computer::default()
+        })
+    };
+    let config = "[niri.input.keyboard]\nlayout = \"\"\noptions = \"compose:ralt\"";
+    let report = generate(
+        &load(config),
+        &dir.niri(),
+        Request::default(),
+        &computer,
+        &accept,
+    );
+    assert!(!changed(&report).is_empty());
+    let text = fs::read_to_string(dir.niri().join("halfling/input.kdl")).unwrap();
+    assert!(text.contains("layout \"de\""), "{text}");
+}
 
 #[test]
 fn first_run_creates_the_tree() {
@@ -598,7 +625,13 @@ mod niri {
     }
 
     fn real(dir: &Dir, loaded: &Loaded) -> Report {
-        generate(loaded, &dir.niri(), Request::default(), &validate_with_niri)
+        generate(
+            loaded,
+            &dir.niri(),
+            Request::default(),
+            &no_computer,
+            &validate_with_niri,
+        )
     }
 
     #[test]
@@ -782,6 +815,7 @@ fn an_edit_made_while_generating_is_not_lost() {
         &|| new.clone(),
         &dir.niri(),
         Request::default(),
+        &no_computer,
         &accept,
     );
     assert!(report.outcome.is_success(), "{report:?}");

@@ -3,6 +3,7 @@
 //! password types as it does in the session and the scale matches.
 
 use halfling_config::{Config, Origin, Origins};
+use halfling_niri::Computer;
 
 /// niri's side of the login screen, without the program it runs.
 pub const BASE: &str = include_str!("greeter.kdl");
@@ -13,14 +14,22 @@ const SWIPES: &str = "    swipes {\n        ignore-all\n    }\n";
 
 /// The whole config. `program` is the login screen itself; niri quits when it
 /// ends, so that greetd can go on. `ignore_swipes` for a niri that can be told
-/// to: nothing is to be had by swiping at the login screen.
-pub fn config(system: &Config, origins: &Origins, program: &str, ignore_swipes: bool) -> String {
+/// to: nothing is to be had by swiping at the login screen. `computer` answers
+/// for the computer's keyboard ([`halfling_niri::computer_keyboard`]).
+pub fn config(
+    system: &Config,
+    origins: &Origins,
+    program: &str,
+    ignore_swipes: bool,
+    computer: &dyn Fn() -> Option<Computer>,
+) -> String {
     let mut niri = system.niri.clone();
     // Without a layout of the system file's own, niri takes the system's
     // (localectl), which halfling's compiled "us" would hide.
     if origins.of(&["niri", "input", "keyboard", "layout"]) == Origin::Default {
         niri.input.keyboard.layout = String::new();
     }
+    halfling_niri::fill_computer_keyboard(&mut niri.input.keyboard, computer);
     let mut text = if ignore_swipes {
         // Inside the section that is there: one file may not have two.
         BASE.replacen("\ngestures {\n", &format!("\ngestures {{\n{SWIPES}"), 1)
@@ -89,6 +98,7 @@ mod tests {
             &Origins::default(),
             "/x/bin/it's",
             false,
+            &|| None,
         );
         assert!(!text.contains("swipes"), "{text}");
         assert!(!text.contains("layout \"us\""), "{text}");
@@ -100,7 +110,9 @@ mod tests {
 
     #[test]
     fn swipes_are_ignored_where_niri_can() {
-        let text = config(&Config::default(), &Origins::default(), "/x", true);
+        let text = config(&Config::default(), &Origins::default(), "/x", true, &|| {
+            None
+        });
         assert!(text.contains("ignore-all"), "{text}");
         // niri refuses a second section in one file.
         assert_eq!(text.matches("\ngestures {").count(), 1, "{text}");
@@ -116,8 +128,30 @@ mod tests {
             "system".into(),
             Ok("[niri.outputs.\"Virtual-1\"]\nscale = 2.0\n".to_owned()),
         )]);
-        let text = config(&loaded.config, &Origins::default(), "/x", false);
+        let text = config(&loaded.config, &Origins::default(), "/x", false, &|| None);
         assert!(text.contains("output \"Virtual-1\""), "{text}");
+        validate(&text);
+    }
+
+    #[test]
+    fn options_without_a_layout_carry_the_computers() {
+        let loaded = halfling_config::load_layers([(
+            "system".into(),
+            Ok("[niri.input.keyboard]\noptions = \"compose:ralt\"\n".to_owned()),
+        )]);
+        let computer = || {
+            Some(Computer {
+                layout: "de".into(),
+                options: "grp:alt_shift_toggle".into(),
+                ..Computer::default()
+            })
+        };
+        let text = config(&loaded.config, &Origins::default(), "/x", false, &computer);
+        assert!(text.contains("layout \"de\""), "{text}");
+        assert!(
+            text.contains("options \"grp:alt_shift_toggle,compose:ralt\""),
+            "{text}"
+        );
         validate(&text);
     }
 }
