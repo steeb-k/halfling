@@ -117,8 +117,6 @@ impl WeatherCard {
         });
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         line.set_halign(gtk::Align::Center);
-        line.set_vexpand(true);
-        line.set_valign(gtk::Align::End);
         let icon = gtk::Image::new();
         icon.set_pixel_size(32);
         let temperature = gtk::Label::new(None);
@@ -135,10 +133,8 @@ impl WeatherCard {
         let about = small(&["caption", "dim-label"]);
         let credit = small(&["caption", "dim-label"]);
         credit.set_text("Open-Meteo.com");
-        about.set_valign(gtk::Align::Start);
-        credit.set_vexpand(true);
-        credit.set_valign(gtk::Align::Start);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.set_valign(gtk::Align::Center);
         content.append(&line);
         for label in [&place, &about, &credit] {
             content.append(label);
@@ -180,8 +176,7 @@ impl WeatherCard {
         self.temperature.set_visible(!face.temperature.is_empty());
         self.place.set_text(&face.place);
         self.about.set_text(&face.about);
-        // Keeps its place, so that the card does not change its height.
-        self.credit.set_opacity(if face.credit { 1.0 } else { 0.0 });
+        self.credit.set_visible(face.credit);
         let words = [&face.place, &face.temperature, &face.about]
             .into_iter()
             .filter(|part| !part.is_empty())

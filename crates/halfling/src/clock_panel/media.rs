@@ -80,6 +80,8 @@ impl MediaCard {
         let cover = gtk::Box::new(gtk::Orientation::Vertical, 0);
         cover.set_size_request(COVER, COVER);
         cover.set_valign(gtk::Align::Center);
+        // Not what the picture in it asks for.
+        cover.set_hexpand(false);
         cover.set_overflow(gtk::Overflow::Hidden);
         cover.add_css_class("cp-cover");
         about.append(&cover);

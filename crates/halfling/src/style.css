@@ -214,8 +214,23 @@ window.halfling-notification-center {
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
+/* A tint instead of a shadow: in light the cards and the panel are both white,
+   and what scrolls cuts shadows off. */
+.halfling-notification-center .card {
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+    box-shadow: none;
+}
+
+.halfling-notification-center button.card:hover {
+    background-color: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.halfling-notification-center button.card:active {
+    background-color: color-mix(in srgb, currentColor 17%, transparent);
+}
+
 .halfling-notification-center .cp-clock {
-    padding: 8px 12px 12px;
+    padding: 8px 6px 12px;
 }
 
 .halfling-notification-center .cp-time {

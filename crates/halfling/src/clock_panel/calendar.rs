@@ -188,6 +188,8 @@ impl Calendar {
                 day.add_css_class("circular");
                 day.add_css_class("cp-day");
                 day.set_size_request(TARGET, TARGET);
+                // Round where the columns are wider.
+                day.set_halign(gtk::Align::Center);
                 grid.attach(&day, at % 7, 1 + at / 7, 1, 1);
                 day
             })

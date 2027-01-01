@@ -381,6 +381,8 @@ impl Media {
         let Some(player) = state.current() else {
             return;
         };
+        // Paused here, it is not to make way for another that plays.
+        self.0.picked.replace(Some(player.name.clone()));
         let players = self.0.players.borrow();
         let Some(proxy) = players.get(&player.name).and_then(|e| e.player.as_ref()) else {
             return;
