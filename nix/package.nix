@@ -142,6 +142,11 @@ rustPlatform.buildRustPackage {
     cp -r data/icons/hicolor $out/share/icons/
     install -Dm644 -t $out/share/halfling/logo data/logo/*.svg
 
+    # Draws the boot splash theme at build time (`plymouth/theme.nix`); not a
+    # program for anybody's PATH.
+    mkdir -p $out/libexec
+    mv $out/bin/halfling-plymouth-theme $out/libexec/
+
     # What launchers list as "Settings".
     install -Dm644 data/dev.halfling.Settings.desktop \
       $out/share/applications/dev.halfling.Settings.desktop

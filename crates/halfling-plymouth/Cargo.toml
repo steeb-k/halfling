@@ -1,0 +1,20 @@
+[package]
+name = "halfling-plymouth"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Draws the boot splash theme's images at package build time; see `nix/plymouth`
+# and the Arch PKGBUILD. Not part of the running shell.
+[[bin]]
+name = "halfling-plymouth-theme"
+path = "src/main.rs"
+
+[dependencies]
+halfling-config.workspace = true
+cairo = { package = "cairo-rs", version = "0.22", features = ["png"] }
+
+[dev-dependencies]
+# To compare the mark with what an SVG renderer makes of its file.
+halfling-screen.workspace = true

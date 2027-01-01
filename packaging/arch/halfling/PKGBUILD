@@ -27,6 +27,7 @@ makedepends=(git pkgconf rust)
 optdepends=(
   'bluez: Bluetooth status, settings and pairing'
   'fprintd: fingerprint unlock and login'
+  'plymouth: the halfling boot splash (see packaging/README.md to turn it on)'
   'gaze-bin: face unlock and login (AUR)'
   'intel-media-driver: hardware video encoding on Intel graphics'
   'mesa: hardware video encoding on AMD graphics'
@@ -144,6 +145,18 @@ package() {
     install -Dm644 "$icon" "$pkgdir/usr/share/icons/${icon#data/icons/}"
   done
   install -Dm644 -t "$pkgdir/usr/share/halfling/logo" data/logo/*.svg
+
+  # The boot splash, dark and light, in amber: installed, not switched on. Older
+  # commits have no generator.
+  if [[ -x target/release/halfling-plymouth-theme ]]; then
+    local variant name themes=/usr/share/plymouth/themes
+    for variant in dark light; do
+      name=halfling
+      [[ $variant == light ]] && name=halfling-light
+      target/release/halfling-plymouth-theme theme --accent amber --variant "$variant" \
+        --name "$name" --out "$pkgdir$themes/$name" --install-dir "$themes/$name"
+    done
+  fi
 
   install -Dm644 -t "$pkgdir/usr/share/doc/halfling" data/pam/greetd.example packaging/README.md
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE

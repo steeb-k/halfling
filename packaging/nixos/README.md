@@ -47,6 +47,7 @@ Remove the `#` in front of the line, and rebuild.
 |---|---|
 | `programs.halfling.biometrics.fingerprint.enable` | the fingerprint reader; NixOS offers it for `sudo` and login too |
 | `programs.halfling.greeter.enable` | halfling's login screen, in place of yours; do this last |
+| `programs.halfling.plymouth.enable` | the boot splash; see below |
 
 niri has halfling's patches by default, which the touchpad gestures and some
 screen capture options need. `programs.halfling.niri.patched = false;` gives niri
@@ -55,6 +56,63 @@ without them, of the same release.
 What logind does with the power button and lid when the shell is not running is set
 with `programs.halfling.logindFallback`; the screen is locked before a suspend in
 either case.
+
+## Boot splash
+
+halfling's logo, with the slide of the H moving, while the computer starts and shuts
+down, and the passphrase prompt for an encrypted disk in the same look. It is off
+until you ask for it. One line, next to `programs.halfling.enable`:
+
+```nix
+programs.halfling.plymouth.enable = true;
+```
+
+The commit named in the starter flake's `halfling.url` line is older than the boot
+splash: remove the commit from that line (or name a newer one) and run the `flake
+update` command under "Update" first.
+
+Then `sudo nixos-rebuild boot --flake /etc/nixos#laptop` and restart.
+`programs.halfling.plymouth.variant = "light";` gives a near white background. The
+color is amber, or `appearance.accent` in `programs.halfling.settings` if you set
+one there; the color you choose in Settings is your own, and the splash comes
+before anybody has logged in.
+
+What the line changes:
+
+- Plymouth is turned on, with the theme `halfling`, IBM Plex Sans as its font and
+  `DeviceScale=1` (the theme picks image sizes itself).
+- The kernel line gets `splash`, `plymouth.use-legacy-input` (the passphrase is
+  read with `console.keyMap`, as without a splash), and, unless
+  `programs.halfling.plymouth.quiet = false;`, `quiet udev.log_level=3
+  systemd.show_status=auto` with `boot.consoleLogLevel = 3`.
+
+Not set for you, as it depends on your hardware: your graphics driver in the initrd.
+Without it the splash, and with it an encrypted disk's prompt, can take about 8
+seconds to appear and then use the firmware's picture. In your configuration,
+whichever is yours:
+
+```nix
+boot.initrd.kernelModules = [ "i915" ];   # Intel; or "xe", "amdgpu", "nouveau"
+```
+
+**With an encrypted disk**, have the passphrase at hand the first time, and know the
+way back:
+
+- Escape at the splash shows the boot messages, and the prompt with them.
+- In the boot menu press `e` and add `plymouth.enable=0` to the line, and remove
+  `quiet`: the disk asks in plain text, as before. Or choose the previous generation.
+- After a few wrong passphrases systemd may give up and the boot stops; restart and
+  try again.
+- Check symbols against your console layout (`console.keyMap`).
+
+To look at it without restarting, from a text console (Ctrl+Alt+F3), which takes
+the screen for ten seconds:
+
+```sh
+sudo sh -c 'plymouthd --kernel-command-line=splash; plymouth show-splash; sleep 10; plymouth quit'
+```
+
+The way back is to remove the line, rebuild and restart.
 
 ## If something goes wrong
 

@@ -11,6 +11,7 @@ members = [
     "crates/halfling-lockd",
     "crates/halfling-lockinfo",
     "crates/halfling-niri",
+    "crates/halfling-plymouth",
     "crates/halfling-screen",
     "crates/halfling-services",
     "crates/halfling-settings",

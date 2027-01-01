@@ -28,6 +28,10 @@
 
             # Replaces your login screen.
             # programs.halfling.greeter.enable = true;
+
+            # halfling's boot splash, which also asks for an encrypted disk's
+            # passphrase. See "Boot splash" in the README first.
+            # programs.halfling.plymouth.enable = true;
           }
         ];
       };

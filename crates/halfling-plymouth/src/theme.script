@@ -1,0 +1,455 @@
+# halfling's boot splash. Written by halfling-plymouth-theme; do not edit.
+#
+# A passphrase is only ever counted here: bullets come from the display
+# password callback, which is handed a number. The display prompt callback, which
+# is handed the characters themselves, is deliberately left unset.
+
+Window.SetBackgroundTopColor(@BACKGROUND@);
+Window.SetBackgroundBottomColor(@BACKGROUND@);
+Plymouth.SetRefreshRate(@TICKS_PER_SECOND@);
+
+#----------------------------------------- State --------------------------------
+
+@WORDS@
+
+mode = "normal";
+quitting = 0;
+tick = 0;
+shown = -1;
+scale = 0;
+screen_width = 0;
+screen_height = 0;
+center_x = 0;
+center_y = 0;
+smallest_width = 0;
+smallest_height = 0;
+displays = 0;
+capslock_safe = 1;
+capslock_on = 0;
+
+current_prompt = "";
+answer = "";
+bullet_count = 0;
+retry = 0;
+message_count = 0;
+update_text = "";
+
+# Room for this many bullets; longer passphrases fill the box and stay there.
+bullets_most = 21;
+
+# Anything a function is to keep is named here first: a name assigned in a
+# function that is not known outside it is the function's own.
+frame = [];
+bullet = [];
+messages = [];
+submitted = [];
+bullet_image = 0;
+
+mark.sprite = Sprite();
+word.sprite = Sprite();
+prompt.sprite = Sprite();
+entry.sprite = Sprite();
+typed.sprite = Sprite();
+note.sprite = Sprite();
+caps.sprite = Sprite();
+message.sprite = Sprite();
+for (i = 0; i < bullets_most; i++)
+  bullet[i] = Sprite();
+
+#----------------------------------------- Text ---------------------------------
+
+fun ink_text(text, size)
+  {
+    return Image.Text(text, @INK@, 1, "IBM Plex Sans " + (size * scale), "center");
+  }
+
+fun accent_text(text, size)
+  {
+    return Image.Text(text, @ACCENT@, 1, "IBM Plex Sans " + (size * scale), "center");
+  }
+
+fun widest()
+  {
+    return Math.Int(Math.Min(smallest_width - 32, 640 * scale));
+  }
+
+# The text on as many lines as it takes to stay on the screen.
+fun wrap(text, size)
+  {
+    local.characters = String(text);
+    local.out = "";
+    local.line = "";
+    local.word = "";
+    for (local.at = 0; at < 2000; at++)
+      {
+        local.c = characters.CharAt(at);
+        if (c != "" && c != " ")
+          {
+            word += c;
+          }
+        else
+          {
+            if (line == "")
+              local.longer = word;
+            else
+              local.longer = line + " " + word;
+            if (line != "" && ink_text(longer, size).GetWidth() > widest())
+              {
+                out += line + "\n";
+                line = word;
+              }
+            else
+              line = longer;
+            word = "";
+            if (c == "")
+              break;
+          }
+      }
+    return out + line;
+  }
+
+# An image no wider than the screen has room for.
+fun fitted(image)
+  {
+    if (!image)
+      return image;
+    local.width = image.GetWidth();
+    if (width <= widest())
+      return image;
+    return image.Scale(widest(), Math.Int(image.GetHeight() * widest() / width));
+  }
+
+fun place(sprite, image, y)
+  {
+    if (!image)
+      {
+        sprite.SetOpacity(0);
+        return;
+      }
+    sprite.SetImage(image);
+    sprite.SetPosition(Math.Int(center_x - image.GetWidth() / 2), Math.Int(y), 10);
+    sprite.SetOpacity(1);
+  }
+
+#----------------------------------------- Screens ------------------------------
+
+fun scale_for(width, height)
+  {
+    local.short = Math.Min(width, height);
+    if (short >= 3000)
+      return 3;
+    if (short >= 1600)
+      return 2;
+    return 1;
+  }
+
+# Every display is centered on the others, so what is centered in all of them is
+# centered on each. The smallest decides what fits.
+fun measure()
+  {
+    screen_width = Window.GetWidth();
+    screen_height = Window.GetHeight();
+    smallest_width = screen_width;
+    smallest_height = screen_height;
+    local.wanted = 1;
+    displays = 0;
+    for (local.i = 0; i < 16; i++)
+      {
+        local.width = Window.GetWidth(i);
+        if (!width)
+          break;
+        local.height = Window.GetHeight(i);
+        displays++;
+        smallest_width = Math.Min(smallest_width, width);
+        smallest_height = Math.Min(smallest_height, height);
+        wanted = Math.Max(wanted, scale_for(width, height));
+      }
+    while (wanted > 1 && (330 * wanted > smallest_height || @ENTRY_WIDTH@ * wanted > smallest_width))
+      wanted--;
+    if (wanted != scale)
+      {
+        scale = wanted;
+        for (local.f = 0; f < @FRAMES@; f++)
+          frame[f] = Image("mark-" + scale + "-" + f + ".png");
+        word.image = Image("word-" + scale + ".png");
+        entry.image = Image("entry-" + scale + ".png");
+        bullet_image = Image("bullet-" + scale + ".png");
+      }
+    center_x = Math.Int(screen_width / 2);
+    # The middle, unless the passphrase's box and messages would not fit below.
+    local.half = smallest_height / 2;
+    local.lift = Math.Max(48 * scale + 8 - half, half - 228 * scale);
+    center_y = Math.Int(screen_height / 2 + Math.Min(0, lift));
+  }
+
+fun layout()
+  {
+    measure();
+    local.mark_width = @MARK_WIDTH@ * scale;
+    local.whole = word_at[scale] + word_width[scale];
+    local.top = Math.Int(center_y - @MARK_HEIGHT@ * scale / 2);
+    # On a small or upright screen the mark stands alone.
+    if (whole <= smallest_width * 0.6)
+      {
+        local.left = Math.Int(center_x - whole / 2);
+        word.sprite.SetImage(word.image);
+        word.sprite.SetPosition(left + word_at[scale], top, 1);
+        word.sprite.SetOpacity(1);
+      }
+    else
+      {
+        local.left = Math.Int(center_x - mark_width / 2);
+        word.sprite.SetOpacity(0);
+      }
+    mark.sprite.SetPosition(left, top, 1);
+    shown = -1;
+    animate();
+    draw();
+  }
+
+#----------------------------------------- Animation ----------------------------
+
+fun frame_at(t)
+  {
+    local.turn = Math.Int(t / @MOVE_TICKS@);
+    local.within = t % @MOVE_TICKS@;
+    if (turn < @REACH@)
+      local.from = @STEPS@ * turn;
+    else
+      local.from = @STEPS@ * (2 * @REACH@ - turn);
+    local.step = 0;
+    if (within >= @REST_TICKS@)
+      step = Math.Int((within - @REST_TICKS@) / @STEP_TICKS@) + 1;
+    if (turn < @REACH@)
+      return from + step;
+    return from - step;
+  }
+
+fun animate()
+  {
+    local.now = 0;
+    if (!quitting)
+      now = frame_at(tick);
+    if (now != shown)
+      {
+        mark.sprite.SetImage(frame[now]);
+        shown = now;
+      }
+  }
+
+#----------------------------------------- Dialog -------------------------------
+
+fun hide_dialog()
+  {
+    prompt.sprite.SetOpacity(0);
+    entry.sprite.SetOpacity(0);
+    typed.sprite.SetOpacity(0);
+    note.sprite.SetOpacity(0);
+    caps.sprite.SetOpacity(0);
+    for (local.i = 0; i < bullets_most; i++)
+      bullet[i].SetOpacity(0);
+  }
+
+# Everything below the logo, from the state above.
+fun draw()
+  {
+    local.y = center_y + (@MARK_HEIGHT@ / 2 + 24) * scale;
+    hide_dialog();
+    if (mode != "normal" && !quitting)
+      {
+        local.image = fitted(ink_text(wrap(current_prompt, 13), 13));
+        place(prompt.sprite, image, y);
+        if (image)
+          y += image.GetHeight();
+        y += 12 * scale;
+
+        local.box_y = Math.Int(y);
+        local.box_x = Math.Int(center_x - @ENTRY_WIDTH@ * scale / 2);
+        place(entry.sprite, entry.image, box_y);
+        if (mode == "password")
+          {
+            local.count = Math.Min(bullet_count, bullets_most);
+            for (local.i = 0; i < count; i++)
+              {
+                bullet[i].SetImage(bullet_image);
+                bullet[i].SetPosition(box_x + (14 + 14 * i) * scale, box_y + (@ENTRY_HEIGHT@ - @BULLET@) / 2 * scale, 11);
+                bullet[i].SetOpacity(1);
+              }
+          }
+        else if (answer != "")
+          {
+            local.text = ink_text(answer, 13);
+            local.room = (@ENTRY_WIDTH@ - 24) * scale;
+            if (text)
+              {
+                # The end of an answer too long for the box.
+                if (text.GetWidth() > room)
+                  text = text.Crop(text.GetWidth() - room, 0, room, text.GetHeight());
+                typed.sprite.SetImage(text);
+                typed.sprite.SetPosition(box_x + 12 * scale, Math.Int(box_y + (@ENTRY_HEIGHT@ * scale - text.GetHeight()) / 2), 11);
+                typed.sprite.SetOpacity(1);
+              }
+          }
+        y += (@ENTRY_HEIGHT@ + 12) * scale;
+
+        if (retry)
+          {
+            image = fitted(accent_text(wrap("That passphrase did not work. Try again.", 11), 11));
+            place(note.sprite, image, y);
+            if (image)
+              y += image.GetHeight() + 4 * scale;
+          }
+        if (capslock_on)
+          {
+            image = accent_text("Caps Lock is on", 11);
+            place(caps.sprite, image, y);
+            if (image)
+              y += image.GetHeight() + 4 * scale;
+          }
+      }
+
+    # Messages and progress, the newest three, below whatever is there.
+    local.said = update_text;
+    local.first = Math.Max(0, message_count - 3);
+    for (local.m = first; m < message_count; m++)
+      {
+        if (said != "")
+          said += "\n";
+        said += wrap(messages[m], 11);
+      }
+    if (said != "" && !quitting)
+      place(message.sprite, fitted(ink_text(said, 11)), y + 8 * scale);
+    else
+      message.sprite.SetOpacity(0);
+  }
+
+#----------------------------------------- Callbacks ----------------------------
+
+fun on_refresh()
+  {
+    if (Window.GetWidth() != screen_width || Window.GetHeight() != screen_height)
+      layout();
+    if (quitting)
+      return;
+    animate();
+    tick = (tick + 1) % @LOOP_TICKS@;
+    # Caps Lock can only be asked for while the keyboard that was there when
+    # the splash started is sure to be there still.
+    if (capslock_safe && mode != "normal")
+      {
+        local.on = Plymouth.GetCapslockState();
+        if (on != capslock_on)
+          {
+            capslock_on = on;
+            draw();
+          }
+      }
+  }
+
+fun on_hotplug()
+  {
+    local.before = displays;
+    measure();
+    if (displays < before)
+      {
+        capslock_safe = 0;
+        capslock_on = 0;
+      }
+    layout();
+  }
+
+# A passphrase asked for again after it was given was not the right one.
+fun on_password(text, bullets)
+  {
+    if (mode != "password" || text != current_prompt)
+      {
+        if (mode == "password")
+          submitted[current_prompt] = 1;
+        retry = 0;
+        if (submitted[text])
+          retry = 1;
+        current_prompt = text;
+      }
+    mode = "password";
+    bullet_count = bullets;
+    if (bullets > 0)
+      retry = 0;
+    draw();
+  }
+
+fun on_question(text, entry_text)
+  {
+    mode = "question";
+    current_prompt = text;
+    answer = entry_text;
+    retry = 0;
+    draw();
+  }
+
+fun on_normal()
+  {
+    if (mode == "password")
+      submitted[current_prompt] = 1;
+    mode = "normal";
+    answer = "";
+    bullet_count = 0;
+    retry = 0;
+    draw();
+  }
+
+fun on_message(text)
+  {
+    messages[message_count] = text;
+    message_count++;
+    draw();
+  }
+
+fun on_hide_message(text)
+  {
+    local.kept = 0;
+    for (local.m = 0; m < message_count; m++)
+      {
+        if (messages[m] != text)
+          {
+            messages[kept] = messages[m];
+            kept++;
+          }
+      }
+    message_count = kept;
+    draw();
+  }
+
+fun on_system_update(percent)
+  {
+    local.kind = Plymouth.GetMode();
+    local.what = "Installing updates";
+    if (kind == "system-upgrade")
+      what = "Upgrading the system";
+    if (kind == "firmware-upgrade")
+      what = "Updating firmware";
+    if (kind == "system-reset")
+      what = "Resetting the system";
+    update_text = what + ", do not turn off the computer: " + percent + "%";
+    draw();
+  }
+
+# What stays on screen when the splash is kept: the logo as it is at rest.
+fun on_quit()
+  {
+    quitting = 1;
+    shown = -1;
+    animate();
+    draw();
+  }
+
+Plymouth.SetRefreshFunction(on_refresh);
+Plymouth.SetDisplayHotplugFunction(on_hotplug);
+Plymouth.SetDisplayPasswordFunction(on_password);
+Plymouth.SetDisplayQuestionFunction(on_question);
+Plymouth.SetDisplayNormalFunction(on_normal);
+Plymouth.SetDisplayMessageFunction(on_message);
+Plymouth.SetHideMessageFunction(on_hide_message);
+Plymouth.SetSystemUpdateFunction(on_system_update);
+Plymouth.SetQuitFunction(on_quit);
+
+layout();

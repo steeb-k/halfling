@@ -52,6 +52,12 @@
       packages.${system} = {
         inherit halfling niri-halfling niri-stock;
         default = halfling;
+        # The boot splash with the default accent, as the module builds it.
+        plymouth-theme = pkgs.callPackage ./nix/plymouth/theme.nix { inherit halfling; };
+        plymouth-theme-light = pkgs.callPackage ./nix/plymouth/theme.nix {
+          inherit halfling;
+          variant = "light";
+        };
       };
 
       # The login screen's PAM stack, for every combination of modules.
@@ -66,6 +72,20 @@
           inherit pkgs halflingModule;
           inherit (nixpkgs) lib;
           inherit (nixpkgs.lib) nixosSystem;
+        };
+        # The boot splash option, on and off.
+        module-plymouth = import ./nix/module-plymouth-test.nix {
+          inherit pkgs halflingModule;
+          inherit (nixpkgs) lib;
+          inherit (nixpkgs.lib) nixosSystem;
+        };
+        # The boot splash's script, run by Plymouth's interpreter.
+        plymouth-script = import ./nix/plymouth/check.nix {
+          inherit pkgs;
+          themes = [
+            self.packages.${system}.plymouth-theme
+            self.packages.${system}.plymouth-theme-light
+          ];
         };
         # What the script that restarts a hung greetd does and leaves alone.
         greeter-recover = import ./nix/greeter-recover-test.nix { inherit pkgs; };
@@ -93,6 +113,8 @@
           libadwaita
           linux-pam
           vte-gtk4
+          # Headers only, for `nix/plymouth/harness.c`.
+          libxkbcommon
         ];
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         # The tests draw SVGs, the logo among them.

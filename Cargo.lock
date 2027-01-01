@@ -939,6 +939,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "halfling-plymouth"
+version = "0.1.0"
+dependencies = [
+ "cairo-rs",
+ "halfling-config",
+ "halfling-screen",
+]
+
+[[package]]
 name = "halfling-screen"
 version = "0.1.0"
 dependencies = [

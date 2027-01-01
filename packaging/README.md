@@ -44,6 +44,7 @@ halfling is written for niri 26.12.
 | `data/icons/hicolor/` | `/usr/share/icons/hicolor/` | the application icon: scalable, 16 px and symbolic |
 | `data/logo/*.svg` | `/usr/share/halfling/logo/` | the logo files |
 | `data/dev.halfling.Settings.desktop` | `/usr/share/applications/` | |
+| made by `target/release/halfling-plymouth-theme` | `/usr/share/plymouth/themes/halfling/`, `halfling-light/` | the boot splash; the program itself is not installed |
 | `packaging/README.md` | `/usr/share/doc/halfling/` | this file |
 | `LICENSE` | `/usr/share/licenses/halfling/` | |
 
@@ -58,6 +59,40 @@ in every niri session can leave the drop-ins out.
 The Arch package uses the stock `wf-recorder`. halfling then records
 the pointer always and uses more CPU on a still screen; `nix/wf-recorder.patch`
 removes both limits.
+
+## Boot splash
+
+The package installs a Plymouth theme, `halfling` (dark) and `halfling-light`, in
+amber. It does not depend on Plymouth and does not switch it on: that changes how
+the computer starts, and where an encrypted disk's passphrase is typed. To make the
+theme for another accent:
+
+```sh
+halfling-plymouth-theme theme --accent blue --variant dark --name halfling \
+  --out /usr/share/plymouth/themes/halfling
+```
+
+(the program is built with `cargo build --release -p halfling-plymouth`).
+
+To turn it on, with `plymouth` installed:
+
+1. Add `plymouth` to `HOOKS` in `/etc/mkinitcpio.conf`, after `udev` or `systemd` and
+   before `encrypt` or `sd-encrypt`. Add your GPU's module (`i915`, `xe`, `amdgpu`,
+   `nouveau`) to `MODULES`, so that the splash is up before the passphrase is asked.
+2. In `/etc/plymouth/plymouthd.conf`, under `[Daemon]`, add `DeviceScale=1`.
+   Without it the theme is the right size on a dense screen, but soft.
+3. Add `quiet splash` to the kernel command line in your boot loader.
+4. `sudo plymouth-set-default-theme -R halfling` (rebuilds the initramfs).
+
+With an encrypted disk: keep a way to start without the splash. Adding
+`plymouth.enable=0` to the kernel command line at the boot menu does that; Escape
+shows the boot messages. Try it once with the passphrase at hand. For the keyboard
+layout, Plymouth takes `XKBLAYOUT` from `/etc/vconsole.conf` and falls back to US:
+check that it is set, or add `plymouth.use-legacy-input` to the kernel command line,
+which reads the passphrase from the console with its `KEYMAP`.
+
+To turn it off, take `plymouth` out of `HOOKS`, `splash` off the kernel command
+line, and rebuild the initramfs (`mkinitcpio -P`).
 
 ## What has to be running
 

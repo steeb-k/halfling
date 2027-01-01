@@ -11,6 +11,22 @@ let
   cfg = config.programs.halfling;
   toml = pkgs.formats.toml { };
 
+  # The boot splash is drawn before anybody logs in: the system's accent.
+  splashAccent = cfg.settings.appearance.accent or "amber";
+  # As `halfling-config` names them.
+  accentNames = [
+    "amber"
+    "blue"
+    "teal"
+    "green"
+    "yellow"
+    "orange"
+    "red"
+    "pink"
+    "purple"
+    "slate"
+  ];
+
   pamModule = package: name: "${package}/lib/security/${name}.so";
 
   # Success ends the stack; anything else ends it too, with that module's own
@@ -201,6 +217,41 @@ in
       '';
     };
 
+    plymouth = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Whether to show halfling's boot splash, with Plymouth, at boot and
+          shutdown. It is also where an encrypted disk's passphrase is then
+          typed. Off by default, as it changes how the computer starts. It uses
+          the accent of {option}`programs.halfling.settings` if one is set
+          there, else amber; a user's own accent cannot apply, as no user is
+          known yet.
+        '';
+      };
+
+      variant = lib.mkOption {
+        type = lib.types.enum [
+          "dark"
+          "light"
+        ];
+        default = "dark";
+        description = "The boot splash's background: near black or near white.";
+      };
+
+      quiet = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Whether to keep the kernel's and systemd's messages off the screen
+          (`quiet`, `udev.log_level=3`, `systemd.show_status=auto` and
+          {option}`boot.consoleLogLevel` 3), so that the splash is not written
+          over. Escape at the splash shows the messages either way.
+        '';
+      };
+    };
+
     logindFallback =
       let
         action =
@@ -265,6 +316,60 @@ in
   };
 
   config = lib.mkMerge [
+    (lib.mkIf cfg.plymouth.enable {
+      assertions = [
+        {
+          assertion =
+            lib.isString splashAccent
+            && (
+              lib.elem splashAccent accentNames
+              || builtins.match "#[0-9a-fA-F]{6}" splashAccent != null
+            );
+          message = ''
+            programs.halfling.plymouth.enable: appearance.accent in
+            programs.halfling.settings has to be ${lib.concatStringsSep ", " accentNames}
+            or "#rrggbb".
+          '';
+        }
+      ];
+
+      # systemd's initrd, which the passphrase prompt needs, is the only one
+      # this NixOS has.
+      boot.plymouth = {
+        enable = lib.mkDefault true;
+        theme = lib.mkDefault "halfling";
+        themePackages = [
+          (pkgs.callPackage ./plymouth/theme.nix {
+            halfling = cfg.package;
+            accent = splashAccent;
+            inherit (cfg.plymouth) variant;
+          })
+        ];
+        # The only font in the initrd, and smaller than NixOS's DejaVu.
+        font = lib.mkDefault "${pkgs.ibm-plex}/share/fonts/opentype/IBMPlexSans-Regular.otf";
+        # Plymouth would draw a theme's images doubled, and soft, on a dense
+        # screen; the theme picks images of the right size itself. The first of
+        # two such lines counts, so one of the configuration's own wins.
+        extraConfig = lib.mkAfter "DeviceScale=1";
+      };
+
+      boot.kernelParams = [
+        # Plymouth reads the passphrase from the console, with `console.keyMap`,
+        # as the prompt without a splash does. Its own reading of the keyboard
+        # takes the layout from `XKBLAYOUT`, which NixOS does not write: it
+        # would be US whatever the console's is, if the layouts' data were there.
+        "plymouth.use-legacy-input"
+      ]
+      ++ lib.optionals cfg.plymouth.quiet [
+        "quiet"
+        "udev.log_level=3"
+        "systemd.show_status=auto"
+      ];
+      # Under a value the configuration or a hardware profile gives, even as a
+      # default.
+      boot.consoleLogLevel = lib.mkIf cfg.plymouth.quiet (lib.mkOverride 1100 3);
+    })
+
     (lib.mkIf cfg.greeter.enable {
       assertions = [
         {
