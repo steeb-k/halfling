@@ -18,8 +18,12 @@
     animation: halfling-shake 400ms ease-in-out;
 }
 
+/* Closed: on a small screen it lies over the clock. */
 .halfling-confirm {
     padding: 12px;
+    border-radius: 12px;
+    background-color: var(--popover-bg-color);
+    color: var(--popover-fg-color);
 }
 
 /* Over the wallpaper behind the lock and login screens: enough for the red of
