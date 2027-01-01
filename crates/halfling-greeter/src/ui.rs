@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -21,7 +21,10 @@ use halfling_screen::backdrop::{self, Backdrop};
 use halfling_screen::generated;
 use halfling_screen::logo::Logo;
 use halfling_screen::power::{Confirmable, PowerMenu};
-use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, take_secret};
+use halfling_screen::{Clock, Confirmation, IndicatorRow, Stage, seal, speaks_up, take_secret};
+
+/// The clock is alone again after this long without input.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)] // "Power Off" is what it is called.
@@ -127,6 +130,8 @@ pub struct Ui {
     drawn: RefCell<Vec<(generated::Spec, gdk::Texture)>>,
     logo: Option<Logo>,
     clock: Clock,
+    stage: Stage,
+    last_input: Cell<Instant>,
     pages: gtk::Stack,
     avatar: adw::Avatar,
     name: gtk::Label,
@@ -329,18 +334,13 @@ impl Ui {
         other.add_css_class("flat");
         other.set_visible(!accounts.is_empty());
 
-        let middle = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        middle.set_valign(gtk::Align::Center);
-        middle.set_halign(gtk::Align::Center);
-        middle.set_margin_top(24);
-        middle.set_margin_bottom(72);
-        middle.append(&clock.date);
-        middle.append(&clock.time);
+        let below = gtk::Box::new(gtk::Orientation::Vertical, 6);
         pages.set_margin_top(24);
-        middle.append(&pages);
+        below.append(&pages);
         scrolled.set_margin_top(18);
-        middle.append(&scrolled);
-        middle.append(&other);
+        below.append(&scrolled);
+        below.append(&other);
+        let stage = Stage::new(&clock, &below);
 
         let names: Vec<&str> = sessions
             .iter()
@@ -375,7 +375,7 @@ impl Ui {
         // A low screen scrolls rather than losing the entry.
         let page = gtk::ScrolledWindow::new();
         page.set_hscrollbar_policy(gtk::PolicyType::Never);
-        page.set_child(Some(&middle));
+        page.set_child(Some(&stage));
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
         overlay.add_overlay(&other_corner);
@@ -421,6 +421,8 @@ impl Ui {
             drawn: RefCell::default(),
             logo,
             clock,
+            stage,
+            last_input: Cell::new(Instant::now()),
             pages,
             avatar,
             name,
@@ -543,6 +545,11 @@ impl Ui {
                 return glib::Propagation::Proceed;
             };
             ui.activity();
+            let resting = !ui.stage.is_open();
+            ui.open();
+            if resting && halfling_screen::only_wakes(key) {
+                return glib::Propagation::Stop;
+            }
             if key != gdk::Key::Escape {
                 return glib::Propagation::Proceed;
             }
@@ -553,6 +560,9 @@ impl Ui {
                     .is_some_and(|focus| focus == widget || focus.is_ancestor(widget))
             };
             if in_widget(ui.entry.upcast_ref()) {
+                if ui.entry.text().is_empty() && ui.unused() {
+                    ui.stage.set_open(false);
+                }
                 (ui.send)(Input::Escape {
                     empty: ui.entry.text().is_empty(),
                 });
@@ -574,6 +584,7 @@ impl Ui {
         click.connect_pressed(move |_, _, _, _| {
             if let Some(ui) = ui.upgrade() {
                 ui.activity();
+                ui.open();
             }
         });
         self.window.add_controller(click);
@@ -586,6 +597,7 @@ impl Ui {
                 .replace(Some((x, y)))
                 .is_some_and(|(a, b)| (a - x).abs() + (b - y).abs() > 1.0);
             if moved && let Some(ui) = ui.upgrade() {
+                ui.last_input.set(Instant::now());
                 ui.activity();
             }
         });
@@ -636,6 +648,23 @@ impl Ui {
                 }
             });
         }
+    }
+
+    /// The clock makes way for logging in.
+    fn open(&self) {
+        self.last_input.set(Instant::now());
+        self.stage.set_open(true);
+    }
+
+    /// Whether nothing is going on that somebody would want to see.
+    fn unused(&self) -> bool {
+        let view = self.view.borrow();
+        !view.checking
+            && !view.starting
+            && !view.confirm
+            && self.entry.text().is_empty()
+            && self.typed_name.text().is_empty()
+            && !self.power.button.is_active()
     }
 
     fn activity(&self) {
@@ -865,6 +894,7 @@ impl Ui {
     pub fn failed(&self, what: &str) {
         self.note.replace(Some(what.into()));
         self.draw();
+        self.open();
         self.window
             .announce(what, gtk::AccessibleAnnouncementPriority::Medium);
     }
@@ -883,6 +913,15 @@ impl Ui {
         }
         let old = self.view.replace(view.clone());
         self.draw();
+        // Somebody at the reader or the camera has touched no key yet.
+        if speaks_up(&old.fingerprint, &view.fingerprint)
+            || speaks_up(&old.face, &view.face)
+            || (view.confirm && !old.confirm)
+            || (view.starting && !old.starting)
+            || (view.error.is_some() && view.error != old.error)
+        {
+            self.open();
+        }
         self.announce(&old, &view);
         // Typing is what comes next, whenever it may.
         let ready = !view.checking && !view.starting;
@@ -948,9 +987,12 @@ impl Ui {
         }
     }
 
-    /// Once a second.
+    /// Once a second: the clock, and back to it alone when nobody is there.
     pub fn tick(&self) {
         self.clock.tick(self.time_format);
+        if self.last_input.get().elapsed() > PATIENCE && self.unused() {
+            self.stage.set_open(false);
+        }
     }
 
     fn draw(&self) {

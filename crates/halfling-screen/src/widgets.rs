@@ -107,6 +107,16 @@ pub fn avatar(name: &str, picture: Option<&gdk::Texture>) -> adw::Avatar {
     avatar
 }
 
+/// Whether a key pressed while only the clock shows does no more than bring up
+/// the rest: one that people tap to wake a screen. Any other is typed.
+pub fn only_wakes(key: gdk::Key) -> bool {
+    use gdk::Key;
+    matches!(
+        key,
+        Key::space | Key::Return | Key::KP_Enter | Key::ISO_Enter | Key::Tab | Key::Escape
+    )
+}
+
 pub fn status_label() -> gtk::Label {
     gtk::Label::builder()
         .halign(gtk::Align::Center)

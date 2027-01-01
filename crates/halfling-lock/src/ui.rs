@@ -23,7 +23,7 @@ use halfling_screen::backdrop::{self, Backdrop};
 use halfling_screen::generated;
 use halfling_screen::picture::Canvas;
 use halfling_screen::power::{Confirmable, PowerMenu};
-use halfling_screen::{Clock, Confirmation, IndicatorRow, seal, speaks_up, take_secret};
+use halfling_screen::{Clock, Confirmation, IndicatorRow, Stage, seal, speaks_up, take_secret};
 
 use crate::machine::{Factor, View};
 
@@ -93,7 +93,8 @@ pub struct Surroundings {
 struct Screen {
     window: gtk::Window,
     clock: Clock,
-    prompt: gtk::Box,
+    /// Open where the prompt shows.
+    stage: Stage,
     entry: gtk::PasswordEntry,
     confirm: gtk::Button,
     status: gtk::Label,
@@ -315,16 +316,8 @@ impl Ui {
         prompt.append(&confirm);
         prompt.append(&finger.row);
         prompt.append(&face.row);
-        prompt.set_opacity(0.0);
 
-        let middle = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        middle.set_valign(gtk::Align::Center);
-        middle.set_halign(gtk::Align::Center);
-        middle.set_margin_top(24);
-        middle.set_margin_bottom(72);
-        middle.append(&clock.date);
-        middle.append(&clock.time);
-        middle.append(&prompt);
+        let stage = Stage::new(&clock, &prompt);
 
         let layout = gtk::Label::new(None);
         layout.set_visible(false);
@@ -365,7 +358,7 @@ impl Ui {
         // A lock surface larger than its display is a protocol error: the lock
         // screen would end, each time, and leave the session locked for good.
         let page = gtk::ScrolledWindow::new();
-        page.set_child(Some(&middle));
+        page.set_child(Some(&stage));
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&page));
         overlay.add_overlay(&corner);
@@ -427,7 +420,7 @@ impl Ui {
         let screen = Rc::new(Screen {
             window: window.clone(),
             clock,
-            prompt,
+            stage,
             entry,
             confirm,
             status,
@@ -550,7 +543,12 @@ impl Ui {
                 screen.entry.grab_focus();
                 return glib::Propagation::Stop;
             }
+            let resting = !screen.stage.is_open();
             ui.show_prompt(&screen);
+            if resting && halfling_screen::only_wakes(key) {
+                screen.entry.grab_focus();
+                return glib::Propagation::Stop;
+            }
             // Typed while something else has the focus: into the entry.
             let typed = typed(key, state);
             let in_entry = gtk::prelude::GtkWindowExt::focus(&screen.window)
@@ -614,10 +612,10 @@ impl Ui {
     fn show_prompt(&self, shown: &Rc<Screen>) {
         for screen in self.screens.borrow().iter() {
             let here = Rc::ptr_eq(screen, shown);
-            if !here && screen.prompt.opacity() > 0.0 {
+            if !here && screen.stage.is_open() {
                 screen.entry.set_text("");
             }
-            screen.prompt.set_opacity(if here { 1.0 } else { 0.0 });
+            screen.stage.set_open(here);
         }
     }
 
@@ -625,7 +623,7 @@ impl Ui {
     fn reveal(&self) {
         self.last_input.set(Instant::now());
         let screens = self.screens.borrow();
-        if screens.iter().any(|screen| screen.prompt.opacity() > 0.0) {
+        if screens.iter().any(|screen| screen.stage.is_open()) {
             return;
         }
         let screen = screens
@@ -649,7 +647,7 @@ impl Ui {
     fn hide_prompt(&self) {
         self.stop_asking();
         for screen in self.screens.borrow().iter() {
-            screen.prompt.set_opacity(0.0);
+            screen.stage.set_open(false);
         }
     }
 
@@ -749,7 +747,7 @@ impl Ui {
         let screens = self.screens.borrow();
         if let Some(screen) = screens
             .iter()
-            .find(|screen| screen.prompt.opacity() > 0.0)
+            .find(|screen| screen.stage.is_open())
             .or(screens.first())
         {
             screen.window.announce(

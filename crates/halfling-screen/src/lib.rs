@@ -14,13 +14,15 @@ pub mod logo;
 pub mod picture;
 pub mod power;
 pub mod prompt;
+mod stage;
 pub mod streams;
 mod widgets;
 
 pub use confirm::Confirmation;
 pub use entry::{password_entry, seal, take_secret};
 pub use indicator::{IndicatorRow, speaks_up};
+pub use stage::Stage;
 pub use widgets::{
-    Clock, avatar, caps_lock_warning, picture, shake, show_status, status_label, style,
+    Clock, avatar, caps_lock_warning, only_wakes, picture, shake, show_status, status_label, style,
     user_pictures, watch_keyboard,
 };
