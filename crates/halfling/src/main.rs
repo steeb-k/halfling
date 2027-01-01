@@ -18,6 +18,7 @@ mod server;
 mod session;
 mod session_lock;
 mod style;
+mod swipe;
 mod tray;
 mod wallpaper;
 

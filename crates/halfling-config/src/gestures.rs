@@ -27,6 +27,8 @@ pub struct Gestures {
     /// Travel before the first trigger, for entries without their own.
     #[serde(deserialize_with = "distance")]
     pub distance: u32,
+    /// Marks at the bottom of the screen show how far an app's swipe has come.
+    pub indicator: bool,
     /// Three fingers up or down change the volume on the lock screen. Every
     /// other swipe does nothing there, with or without this.
     pub lock_volume: bool,
@@ -44,6 +46,7 @@ impl Default for Gestures {
             layout: GestureLayout::ThreeWindow,
             swap_directions: false,
             distance: DISTANCE,
+            indicator: true,
             lock_volume: true,
             lock_repeat_distance: DISTANCE,
             apps: presets(),

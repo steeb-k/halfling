@@ -74,7 +74,8 @@
 }
 
 /* The popup: only the pill shows, not the surface around it. */
-window.halfling-osd {
+window.halfling-osd,
+window.halfling-swipe {
     background: none;
 }
 

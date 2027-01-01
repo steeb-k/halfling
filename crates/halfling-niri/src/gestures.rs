@@ -241,6 +241,18 @@ pub fn user_touchpad(dir: &Path) -> Option<Vec<String>> {
     touchpad_in(&dir.join(crate::USER), INCLUDE_DEPTH)
 }
 
+/// Whether the touchpad scrolls the natural way, as `user.kdl` in niri's
+/// directory or else the config has it. niri's swipes go by it.
+pub fn natural_scroll(config: &halfling_config::Config, dir: Option<&Path>) -> bool {
+    match dir.and_then(user_touchpad) {
+        Some(lines) => lines
+            .iter()
+            .any(|line| line == "natural-scroll" || line == "natural-scroll true"),
+        // niri's own default is not to.
+        None => config.niri.input.touchpad.natural_scroll == halfling_config::niri::Toggle::On,
+    }
+}
+
 fn touchpad_in(file: &Path, depth: u32) -> Option<Vec<String>> {
     let text = fs::read_to_string(file).ok()?;
     let document = knuffel::parse_ast::<knuffel::span::Span>("user.kdl", &text).ok()?;

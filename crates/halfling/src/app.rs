@@ -133,6 +133,8 @@ pub enum Msg {
     NiriFeatures(halfling_niri::Features),
     /// Whether niri would hand on a key typed in the overview now.
     OverviewSearch(bool),
+    /// How far a swipe for the focused application has come.
+    Swipe(halfling_niri::gestures::SwipeEvent),
     /// niri has taken a screenshot.
     Captured(Option<String>),
     /// The clipboard history changed.
@@ -208,6 +210,9 @@ pub struct Shell {
     system_subscriptions: Option<(Subscription, Subscription, Subscription)>,
     radio_subscriptions: Option<(Subscription, Subscription, Subscription)>,
     osd: Osd,
+    swipe: crate::swipe::Marks,
+    /// Whether the touchpad scrolls the natural way.
+    natural_scroll: bool,
     panel: QuickSettings,
     status_click: StatusClick,
     popups: Popups,
@@ -329,6 +334,8 @@ impl SimpleComponent for Shell {
             system_subscriptions: None,
             radio_subscriptions: None,
             osd: Osd::default(),
+            swipe: Default::default(),
+            natural_scroll: true,
             panel: QuickSettings::new(&input, &sound),
             status_click: StatusClick::default(),
             popups: Popups::new(&input),
@@ -364,6 +371,7 @@ impl SimpleComponent for Shell {
         model.apply_appearance();
         model.start_system();
         wallpaper::watch_style(&input);
+        model.configure_swipes();
         model.sync_wallpaper();
         model.panel.configure(&model.config);
         model.configure_notifications();
@@ -390,6 +398,8 @@ impl SimpleComponent for Shell {
         niri.watch_overview_search(move |ready| {
             search_input.send(Msg::OverviewSearch(ready)).is_ok()
         });
+        let swipe_input = input.clone();
+        niri.watch_swipes(move |event| swipe_input.send(Msg::Swipe(event)).is_ok());
 
         let mut watched: Vec<_> = model.paths.files().cloned().collect();
         watched.extend(model.paths.style.clone());
@@ -426,6 +436,7 @@ impl SimpleComponent for Shell {
     fn update(&mut self, message: Msg, _sender: ComponentSender<Self>) {
         match message {
             Msg::OverviewSearch(ready) => self.search_ready = ready,
+            Msg::Swipe(event) => self.swiped(&event),
             Msg::Niri(snapshot) => {
                 self.snapshot = snapshot;
                 self.wallpaper.desktop.set_overview(self.snapshot.overview);
@@ -1267,6 +1278,18 @@ impl Shell {
         Ok(Response::PowerProfile { active })
     }
 
+    fn swiped(&mut self, event: &halfling_niri::gestures::SwipeEvent) {
+        if self.session_lock.is_locked() {
+            return self.swipe.hide();
+        }
+        self.swipe.hear(
+            event,
+            &self.config.gestures,
+            self.natural_scroll,
+            self.config.appearance.accent.rgb(),
+        );
+    }
+
     fn popup(&mut self, content: &osd::Content) {
         if self.config.osd.enabled {
             let timeout = Duration::from_millis(self.config.osd.timeout_ms.into());
@@ -1464,7 +1487,17 @@ impl Shell {
                 self.sync_bars();
             }
         }
+        // user.kdl has a say in it too.
+        self.configure_swipes();
         Ok(())
+    }
+
+    fn configure_swipes(&mut self) {
+        self.natural_scroll =
+            halfling_niri::gestures::natural_scroll(&self.config, self.paths.niri.as_deref());
+        if !self.config.gestures.indicator {
+            self.swipe.hide();
+        }
     }
 
     fn apply_appearance(&mut self) {

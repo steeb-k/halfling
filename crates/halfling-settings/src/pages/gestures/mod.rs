@@ -136,6 +136,7 @@ pub fn keys() -> Vec<Vec<&'static str>> {
         "layout",
         "distance",
         "swap_directions",
+        "indicator",
         "lock_volume",
         "lock_repeat_distance",
         "apps",
@@ -164,6 +165,7 @@ pub struct Page {
     enabled: adw::SwitchRow,
     swap: adw::SwitchRow,
     distance: adw::SpinRow,
+    indicator: adw::SwitchRow,
     lock: adw::PreferencesGroup,
     lock_volume: adw::SwitchRow,
     lock_distance: adw::SpinRow,
@@ -242,6 +244,10 @@ impl Page {
         options.add(&enabled);
         options.add(&swap);
         options.add(&distance);
+        let indicator = adw::SwitchRow::new();
+        indicator.set_title("Show marks during app swipes");
+        indicator.set_subtitle("At the bottom of the screen, for the apps below that send keys");
+        options.add(&indicator);
 
         let lock = group(
             "Lock screen",
@@ -313,6 +319,7 @@ impl Page {
             enabled,
             swap,
             distance,
+            indicator,
             lock,
             lock_volume,
             lock_distance,
@@ -346,6 +353,7 @@ impl Page {
         for (row, key) in [
             (&self.enabled, "enabled"),
             (&self.swap, "swap_directions"),
+            (&self.indicator, "indicator"),
             (&self.lock_volume, "lock_volume"),
         ] {
             let weak = Rc::downgrade(self);
@@ -483,6 +491,7 @@ impl Page {
         self.enabled.set_active(gestures.enabled);
         self.swap.set_active(gestures.swap_directions);
         self.distance.set_value(gestures.distance.into());
+        self.indicator.set_active(gestures.indicator);
         self.lock_volume.set_active(gestures.lock_volume);
         self.lock_distance
             .set_value(gestures.lock_repeat_distance.into());
