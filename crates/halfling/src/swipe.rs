@@ -1,6 +1,7 @@
 //! The marks at the bottom of the screen during a sideways swipe that an
-//! application's entry turns into keys: the logo's ticks in a row, a white one
-//! that goes with the fingers, and an accented one where the keys are sent.
+//! application's entry turns into keys: the logo's ticks in a row that goes with
+//! the fingers, past a white one that stays in the middle. The keys are sent
+//! where an accented one meets it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,9 +32,6 @@ const TARGET_HEIGHT: f64 = 32.0;
 const FINGER_HEIGHT: f64 = 44.0;
 /// The logo's light ink.
 const INK: [u8; 3] = [0xf2, 0xef, 0xe6];
-/// Steps the white tick goes from the middle before the row moves instead.
-/// The next place has to stay in sight.
-const ROOM: f64 = 1.0;
 /// Where the row fades out toward its ends, from the middle.
 const FADE_FROM: f64 = 170.0;
 const FADE_TO: f64 = 226.0;
@@ -176,16 +174,9 @@ impl Track {
     }
 }
 
-/// Keeps the white tick within [`ROOM`] of the middle.
-fn follow(middle: f64, position: f64) -> f64 {
-    middle.clamp(position - ROOM, position + ROOM)
-}
-
 /// What is drawn.
 struct Scene {
     track: Track,
-    /// The step in the middle of the row.
-    middle: f64,
     accent: [u8; 3],
     /// Where keys were last sent, and when by the frame clock, in seconds.
     hit: Option<(i32, Option<f64>)>,
@@ -243,16 +234,19 @@ impl Scene {
         cr.set_source_rgba(r, g, b, 0.88);
         rounded(cr, (0.0, 0.0), (WIDTH, HEIGHT), HEIGHT / 2.0);
 
-        let way = if self.track.plan.mirrored { -1.0 } else { 1.0 };
-        let place = |step: f64| WIDTH / 2.0 + way * (step - self.middle) * STEP;
+        // The row is what the fingers hold: what comes next is on the side they
+        // come from.
+        let way = if self.track.plan.mirrored { 1.0 } else { -1.0 };
+        let middle = self.track.position();
+        let place = |step: f64| WIDTH / 2.0 + way * (step - middle) * STEP;
         let targets = self.track.targets();
         let pulse = self.pulse(self.last_frame.unwrap_or_default());
         // The last one of a swipe that sends keys once stays lit.
         let done = self.track.step().is_none();
         let reach = (WIDTH / 2.0 / STEP).ceil() + 1.0;
         let ticks = f64::from(TICKS);
-        let from = ((self.middle - reach) * ticks).floor() as i32;
-        let to = ((self.middle + reach) * ticks).ceil() as i32;
+        let from = ((middle - reach) * ticks).floor() as i32;
+        let to = ((middle + reach) * ticks).ceil() as i32;
         for at in from..=to {
             let x = place(f64::from(at) / ticks);
             let out = ((x - WIDTH / 2.0).abs() - FADE_FROM) / (FADE_TO - FADE_FROM);
@@ -278,8 +272,7 @@ impl Scene {
             tick(cr, x, height, INK, 0.24 * shown * (1.0 - lit));
             tick(cr, x, height, self.accent, shown * lit);
         }
-        let x = place(self.track.position());
-        tick(cr, x, FINGER_HEIGHT, INK, 1.0);
+        tick(cr, WIDTH / 2.0, FINGER_HEIGHT, INK, 1.0);
     }
 
     /// Moves what moves by itself on to `now`. False once all is at rest.
@@ -435,7 +428,6 @@ impl Marks {
                 surface.area.set_opacity(0.0);
                 surface.scene.replace(Some(Scene {
                     track: Track::new(plan),
-                    middle: 0.0,
                     accent,
                     hit: None,
                     opacity: 0.0,
@@ -460,7 +452,6 @@ impl Marks {
                         return;
                     };
                     let hit = scene.track.advance(*travel, *next, *triggers);
-                    scene.middle = follow(scene.middle, scene.track.position());
                     if hit {
                         scene.hit = Some((scene.track.index, None));
                     }
@@ -577,19 +568,6 @@ mod tests {
         assert_eq!(track.targets(), [None, Some(1)]);
         assert!(!track.advance(-100.0, Some(-50.0), 1));
         assert!(track.advance(-50.0, Some(0.0), 2));
-    }
-
-    #[test]
-    fn the_next_place_stays_in_sight() {
-        let mut middle = 0.0;
-        for position in [0.5, 1.0, 1.8, 3.0] {
-            middle = follow(middle, position);
-            assert!((position - middle).abs() <= ROOM);
-            assert!((position + 1.0 - middle) * STEP <= FADE_FROM);
-        }
-        assert_eq!(middle, 2.0);
-        // Turning back moves the tick first.
-        assert_eq!(follow(middle, 1.5), 2.0);
     }
 
     #[test]
