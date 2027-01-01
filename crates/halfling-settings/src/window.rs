@@ -70,6 +70,8 @@ pub struct Window {
     page: SettingsPage,
     font: gtk::CssProvider,
     accent: AccentStyle,
+    /// Whether this window has been given its look.
+    dressed: bool,
     /// The window has been up: showing it again must ask niri to focus it.
     shown: Cell<bool>,
     ticks: u32,
@@ -320,6 +322,7 @@ impl SimpleComponent for Window {
             page: SettingsPage::default(),
             font,
             accent: AccentStyle::new(accent),
+            dressed: false,
             shown: Cell::default(),
             ticks: 0,
         };
@@ -474,10 +477,20 @@ impl Window {
         let index = SettingsPage::ALL.iter().position(|known| *known == page)?;
         let row = self.sidebar.row_at_index(index as i32)?;
         self.sidebar.select_row(Some(&row));
-        // It may be further down, when the page was opened from elsewhere.
+        // It may be further down, when the page was opened from elsewhere. A
+        // window that is only just opening has no sizes to go by yet.
         let list = self.sidebar.ancestor(gtk::Viewport::static_type());
         if let Some(list) = list.and_downcast::<gtk::Viewport>() {
-            list.scroll_to(&row, None);
+            if row.height() > 0 {
+                list.scroll_to(&row, None);
+            } else {
+                let row = row.downgrade();
+                glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                    if let Some(row) = row.upgrade().filter(|row| row.is_selected()) {
+                        list.scroll_to(&row, None);
+                    }
+                });
+            }
         }
         Some(row)
     }
@@ -501,8 +514,11 @@ impl Window {
             None => self.config_banner.set_title(""),
         }
         reveal(&self.config_banner, !loaded.errors.is_empty());
-        // As the shell, so that the window matches.
-        if loaded.errors.is_empty() {
+        // As the shell, so that the window matches. What a broken file says
+        // does not count, but a window that is just opening has to look like
+        // something.
+        if loaded.errors.is_empty() || !self.dressed {
+            self.dressed = true;
             let appearance = &loaded.config.appearance;
             adw::StyleManager::default().set_color_scheme(match appearance.color_scheme {
                 ColorScheme::System => adw::ColorScheme::Default,

@@ -796,8 +796,17 @@ pub fn spin_row(min: f64, max: f64) -> adw::SpinRow {
         .climb_rate(1.0)
         .numeric(true)
         .build();
+    row.connect_input(|row| unless_written(&row.text(), row.value()));
     let_scroll_past(&row);
     row
+}
+
+/// What a field for a number that says `value` is read as, when not as what is
+/// written there. Typing a letter over the number leaves nothing, which GTK
+/// reads as 0: "never", for some.
+pub fn unless_written(text: &str, value: f64) -> Option<Result<f64, ()>> {
+    let written = text.chars().any(|c| c.is_ascii_digit());
+    (!written).then_some(Ok(value))
 }
 
 /// Has scrolling over a slider or a spin button scroll the page, not change the
@@ -882,6 +891,16 @@ mod tests {
 
     use super::*;
     use crate::pages;
+
+    #[test]
+    fn a_number_field_with_no_number_in_it_keeps_its_value() {
+        for text in ["", " ", "-", "."] {
+            assert_eq!(unless_written(text, 4.0), Some(Ok(4.0)), "{text:?}");
+        }
+        for text in ["0", "12", "-3", "1.5"] {
+            assert_eq!(unless_written(text, 4.0), None, "{text:?}");
+        }
+    }
 
     #[test]
     fn a_key_is_looked_for_where_it_is_rendered() {

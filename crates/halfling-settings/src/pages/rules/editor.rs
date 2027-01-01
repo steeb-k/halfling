@@ -12,7 +12,7 @@ use halfling_config::rules::{
 use halfling_niri::OpenWindow;
 use toml::Value;
 
-use crate::bind::named;
+use crate::bind::{named, unless_written};
 
 use super::fields::{Field, Kind, SECTIONS, Suggest};
 
@@ -90,6 +90,7 @@ impl NumberRow {
         add.set_valign(gtk::Align::Center);
         named(&add, &format!("Set {title}"));
         let spin = gtk::SpinButton::with_range(min, max, step);
+        spin.connect_input(|spin| unless_written(&spin.text(), spin.value()));
         crate::bind::let_scroll_past(&spin);
         spin.set_digits(digits);
         spin.set_valign(gtk::Align::Center);

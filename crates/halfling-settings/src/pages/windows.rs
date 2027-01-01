@@ -11,7 +11,7 @@ use halfling_config::edit::{Edit, Scalar};
 use halfling_config::niri::{CenterFocusedColumn, ColumnDisplay, DefaultWidth, PresetWidth};
 
 use super::View;
-use crate::bind::{Group, Kind, Options, Setting, overridden};
+use crate::bind::{Group, Kind, Options, Setting, overridden, unless_written};
 use crate::settle::{self, Settle};
 use crate::store::Store;
 
@@ -528,6 +528,7 @@ fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
     let label = format!("{title}: measured in");
     crate::bind::named(&kind, &label);
     let spin = gtk::SpinButton::with_range(1.0, 100.0, 1.0);
+    spin.connect_input(|spin| unless_written(&spin.text(), spin.value()));
     crate::bind::let_scroll_past(&spin);
     spin.set_valign(gtk::Align::Center);
     spin.set_width_chars(4);
