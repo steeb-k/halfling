@@ -18,12 +18,23 @@
       niri-stock = pkgs.callPackage ./nix/niri/stock.nix { };
       halfling = pkgs.callPackage ./nix/package.nix { niri = niri-stock; };
       niri-halfling = pkgs.callPackage ./nix/niri/package.nix { };
-      # The NixOS module, with this flake's build as the default package.
+      # The NixOS module, with this flake's builds as the default packages.
       halflingModule =
-        { lib, pkgs, ... }:
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        let
+          built = self.packages.${pkgs.stdenv.hostPlatform.system};
+        in
         {
           imports = [ ./nix/module.nix ];
-          programs.halfling.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.halfling;
+          programs.halfling.package = lib.mkDefault built.halfling;
+          programs.halfling.niri.package = lib.mkDefault (
+            if config.programs.halfling.niri.patched then built.niri-halfling else built.niri-stock
+          );
         };
       # The host's fontconfig setup plus IBM Plex, which the host may not have.
       devFonts = pkgs.writeText "halfling-fonts.conf" ''
@@ -69,7 +80,12 @@
         };
         # The module with nothing but `enable = true`.
         module-bare = import ./nix/module-bare-test.nix {
-          inherit pkgs halflingModule;
+          inherit
+            pkgs
+            halflingModule
+            niri-halfling
+            niri-stock
+            ;
           inherit (nixpkgs) lib;
           inherit (nixpkgs.lib) nixosSystem;
         };

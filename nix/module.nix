@@ -164,6 +164,19 @@ in
       '';
     };
 
+    niri.package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.callPackage (
+        if cfg.niri.patched then ./niri/package.nix else ./niri/stock.nix
+      ) { };
+      defaultText = lib.literalExpression "niri, as halfling's flake builds it";
+      description = ''
+        The niri that {option}`programs.niri.package` defaults to. From
+        halfling's flake it is built with the nixpkgs pinned there, whatever
+        the system's own is, so that a binary cache of halfling's builds has it.
+      '';
+    };
+
     bluetooth.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -733,9 +746,7 @@ in
       programs.dconf.enable = lib.mkDefault true;
 
       # Over nixpkgs' own niri, but under one the configuration names.
-      programs.niri.package = lib.mkDefault (
-        pkgs.callPackage (if cfg.niri.patched then ./niri/package.nix else ./niri/stock.nix) { }
-      );
+      programs.niri.package = lib.mkDefault cfg.niri.package;
 
       # So that the backgrounds other packages install are found, with their
       # light and dark pairs.

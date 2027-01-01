@@ -1,0 +1,79 @@
+# Checks and builds every commit on main, on a NixOS runner that serves its Nix
+# store as a binary cache. A commit that passes becomes the branch `stable`.
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One at a time, so that `stable` moves in the order of the commits.
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  NIX_CONFIG: experimental-features = nix-command flakes
+
+jobs:
+  build:
+    runs-on: native
+    timeout-minutes: 240
+    steps:
+      - name: Get the source
+        env:
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          git init -q .
+          git fetch -q "$REPO" "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%h %s'
+
+      - name: Check
+        run: nix flake check --print-build-logs
+
+      # What a computer downloads, and the whole system of the test VM. The links
+      # keep the last few builds from the runner's garbage collection.
+      - name: Build
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          keep="${XDG_STATE_HOME:-$HOME/.local/state}/halfling-builds"
+          mkdir -p "$keep/$COMMIT"
+          nix build --print-build-logs --out-link "$keep/$COMMIT/result" \
+            .#halfling .#niri-halfling .#niri-stock \
+            .#plymouth-theme .#plymouth-theme-light \
+            .#nixosConfigurations.vm.config.system.build.toplevel
+          touch "$keep/$COMMIT"
+          ls -1t "$keep" | tail -n +6 | while read -r old; do
+            rm -r -- "${keep:?}/$old"
+          done
+          echo "kept in $keep:"
+          ls -1t "$keep"
+
+      # STABLE_KEY is the private half of a deploy key that may write to the
+      # repository on GitHub. Without it the build still counts.
+      - name: Move stable here
+        env:
+          STABLE_KEY: ${{ secrets.STABLE_KEY }}
+        run: |
+          set -eu
+          if [ -z "$STABLE_KEY" ]; then
+            echo "No STABLE_KEY secret: stable stays where it is."
+            exit 0
+          fi
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          (umask 077; printf '%s\n' "$STABLE_KEY" | tr -d '\r' > "$scratch/key")
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$scratch/hosts"
+          ssh=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#openssh.out)/bin/ssh
+          export GIT_SSH_COMMAND="$ssh -i $scratch/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$scratch/hosts -o StrictHostKeyChecking=yes"
+          repo=git@github.com:steeb-k/halfling.git
+          if git fetch -q "$repo" stable 2>/dev/null && git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo "stable is already here, or further."
+            exit 0
+          fi
+          git push "$repo" HEAD:refs/heads/stable

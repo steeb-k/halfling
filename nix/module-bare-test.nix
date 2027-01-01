@@ -6,6 +6,8 @@
   pkgs,
   nixosSystem,
   halflingModule,
+  niri-halfling,
+  niri-stock,
 }:
 let
   evaluate =
@@ -78,6 +80,20 @@ let
       "no fingerprint unasked" = !config.services.fprintd.enable;
     }
   );
+  # niri on a system whose nixpkgs is not the one pinned here.
+  niriWith =
+    patched:
+    (evaluate [
+      {
+        programs.halfling.niri.patched = patched;
+        nixpkgs.overlays = [
+          (_: prev: {
+            niri = prev.niri.overrideAttrs { other = "nixpkgs"; };
+          })
+        ];
+      }
+    ]).programs.niri.package.drvPath;
+
   # Evaluated, not built: the whole system's derivation.
   system = builtins.unsafeDiscardStringContext config.system.build.toplevel.drvPath;
 in
@@ -86,6 +102,9 @@ assert lib.assertMsg (toldAboutFace [ ]) "no warning for Gaze without face.enabl
 assert lib.assertMsg (
   !toldAboutFace [ { programs.halfling.biometrics.face.enable = true; } ]
 ) "a warning with face.enable";
+assert lib.assertMsg (
+  niriWith true == niri-halfling.drvPath && niriWith false == niri-stock.drvPath
+) "niri is not the flake's own build, which a binary cache would have";
 assert lib.assertMsg (missing == [ ]) "missing: ${toString missing}";
 pkgs.runCommand "halfling-module-bare" { inherit system; } ''
   echo "$system" > $out
