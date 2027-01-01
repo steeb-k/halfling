@@ -123,6 +123,8 @@ pub enum Msg {
     RuleList(ListMsg),
     /// What the niri there now offers beyond an unpatched one.
     NiriFeatures(halfling_niri::Features),
+    /// Whether niri would hand on a key typed in the overview now.
+    OverviewSearch(bool),
     /// niri has taken a screenshot.
     Captured(Option<String>),
     /// The clipboard history changed.
@@ -206,6 +208,8 @@ pub struct Shell {
     launcher: Launcher,
     /// The output the launcher waits on for typing in the overview.
     standby_output: Option<String>,
+    /// What niri last said about typing in the overview.
+    search_ready: bool,
     /// Whether it may, since the overview was opened.
     overview_arm: crate::launcher::arm::Arm,
     /// The launcher has been on screen once, so that waiting starts quickly.
@@ -324,6 +328,7 @@ impl SimpleComponent for Shell {
             center_click: StatusClick::default(),
             launcher: Launcher::new(&input, usage.clone()),
             standby_output: None,
+            search_ready: false,
             overview_arm: Default::default(),
             launcher_warmed: false,
             picker: Picker::new(&input),
@@ -373,6 +378,10 @@ impl SimpleComponent for Shell {
                 })
                 .is_ok()
         });
+        let search_input = input.clone();
+        niri.watch_overview_search(move |ready| {
+            search_input.send(Msg::OverviewSearch(ready)).is_ok()
+        });
 
         let mut watched: Vec<_> = model.paths.files().cloned().collect();
         watched.extend(model.paths.style.clone());
@@ -408,6 +417,7 @@ impl SimpleComponent for Shell {
 
     fn update(&mut self, message: Msg, _sender: ComponentSender<Self>) {
         match message {
+            Msg::OverviewSearch(ready) => self.search_ready = ready,
             Msg::Niri(snapshot) => {
                 self.snapshot = snapshot;
                 self.update_bars();

@@ -2,7 +2,7 @@
 //! them and answering `halflingctl apps`.
 
 use std::rc::Rc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use halfling_ipc::Response;
 use halfling_ipc::apps::{ActionEntry, AppEntry, LauncherAction};
@@ -63,26 +63,18 @@ impl Shell {
         self.popups.raise();
     }
 
-    /// Has the launcher wait for typing while the overview is open and nothing
-    /// has asked for the keyboard since it was opened.
+    /// Has the launcher wait for typing while niri would hand a typed key on.
     pub(super) fn sync_standby(&mut self) {
-        // Without the patch the key may be gone before halfling hears of the
-        // window it was meant for.
+        // Only the patched niri keeps a password out of the search.
         let set = self.config.launcher.overview_search && self.niri_features.overview_guard;
         let open = self.open_panel();
         let locked = self.session_lock.locked;
-        let armed = self.overview_arm.see(
-            Facts {
-                overview: self.snapshot.overview,
-                focused: self.snapshot.focused(),
-                windows: &self.snapshot.windows,
-                urgent: &self.snapshot.urgent,
-                barred: locked
-                    || self.snapshot.password_prompt
-                    || open.is_some_and(|panel| panel != Panel::Launcher),
-            },
-            Instant::now(),
-        );
+        let armed = self.overview_arm.see(Facts {
+            overview: self.snapshot.overview,
+            ready: self.search_ready,
+            password_prompt: self.snapshot.password_prompt,
+            barred: locked || open.is_some_and(|panel| panel != Panel::Launcher),
+        });
         // What was opened by typing goes when something else asks for the
         // keyboard, and what was typed with it.
         if self.snapshot.overview && !armed && self.launcher.opened_by_typing() {

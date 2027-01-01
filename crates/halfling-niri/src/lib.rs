@@ -6,6 +6,7 @@ mod displays;
 pub mod gestures;
 mod install;
 pub mod maximize;
+mod overview_search;
 mod render;
 pub mod rules;
 mod screenshot;

@@ -37,7 +37,8 @@ pub struct Features {
     /// A window's maximize request can fill its column (patch `0012`).
     pub maximize_request: bool,
     /// Typing in the overview reaches a surface only while nothing has asked
-    /// for the keyboard since the user opened it (patch `0013`).
+    /// for the keyboard since the user opened it, and niri says when that is
+    /// so (patch `0013`).
     pub overview_guard: bool,
 }
 
@@ -52,7 +53,7 @@ impl Features {
             swipe_lock_only: has("swipe-lock-only"),
             swipe_progress: has("swipe-progress"),
             maximize_request: has("maximize-request-column"),
-            overview_guard: has("overview-search-guard"),
+            overview_guard: has("overview-search-state"),
         }
     }
 }

@@ -1,21 +1,62 @@
 `focus-on-type-in-overview` acts only in an overview that the user opened (a
 bind, the swipe, a hot corner; not IPC), and only while nothing has asked for
 the keyboard since: no window mapped, asked for activation or set urgent, no
-change of the window in front, no other surface taking the keyboard. It stays
-off until the user opens the overview again. It does not act either while the
-window in front was mapped or activated in the last 5 seconds, has a parent or
-is of a fixed height.
+change of the window in front that was not the user's doing, no other surface
+taking the keyboard. It stays off until the user opens the overview again.
+
+The user navigating the overview (keys, binds, wheel, touchpad, pointer, touch,
+pen) keeps it armed: what their own input changes about the window in front is
+followed. While the window in front was mapped or activated in the last 5
+seconds when they came to it, or has a parent or a fixed height, it does not
+act, and it acts again once they have moved off.
+
+An IPC request, "OverviewSearchStream", is answered like "EventStream" and then
+sends {"ready":bool}, one per line: how it is now, and again on each change.
 
 Why: what is typed at a password prompt must not go into a search field. Only
-niri can tell this without a race, as it handles the window and the key.
+niri can tell this without a race, as it handles the window and the key, and
+only niri knows who moved the focus.
 
-Used by: crates/halfling-niri/src/render.rs writes the rule, and
-crates/halfling/src/app/launcher.rs waits for typing, only with this patch.
+Used by: crates/halfling-niri/src/render.rs writes the rule,
+crates/halfling-niri/src/overview_search.rs reads the stream, and
+crates/halfling/src/app/launcher.rs waits for typing while it says ready.
 
-Present at run time: the `Features` IPC request lists "overview-search-guard".
+Present at run time: the `Features` IPC request lists "overview-search-guard"
+and "overview-search-state".
 
+diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+index 0fa54b3c..195c851c 100644
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -127,6 +127,10 @@ pub enum Request {
+     /// window. A stream of its own, so that [`Request::EventStream`] clients see nothing new. It
+     /// ends when the client closes its side, for writing too.
+     GestureEventStream,
++    /// Start receiving [`OverviewSearch`]es, one per line: how it is now, and again each time it
++    /// changes. A stream of its own, so that [`Request::EventStream`] clients see nothing new. It
++    /// ends when the client closes its side, for writing too.
++    OverviewSearchStream,
+     /// Perform one of the screenshot actions and reply once it is over.
+     ///
+     /// The reply is `Response::Screenshot`. For the screenshot UI it comes when the UI has been
+@@ -2023,6 +2027,15 @@ pub enum GestureEvent {
+     },
+ }
+ 
++/// Whether the `focus-on-type-in-overview` layer rule would act on a typed key.
++#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
++#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
++pub struct OverviewSearch {
++    /// True while the overview is open, was opened by the user, nothing has asked for the
++    /// keyboard since, and the window in front is not one that may be a prompt.
++    pub ready: bool,
++}
++
+ /// A compositor event.
+ #[derive(Serialize, Deserialize, Debug, Clone)]
+ #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 diff --git a/src/handlers/compositor.rs b/src/handlers/compositor.rs
-index 1a9672d..893d3a5 100644
+index 1a9672dc..893d3a54 100644
 --- a/src/handlers/compositor.rs
 +++ b/src/handlers/compositor.rs
 @@ -231,6 +231,7 @@ impl CompositorHandler for State {
@@ -27,7 +68,7 @@ index 1a9672d..893d3a5 100644
                      // The window state cannot contain Fullscreen and Maximized at once. Therefore,
                      // if the window ended up fullscreen, then we only know that it is also
 diff --git a/src/handlers/layer_shell.rs b/src/handlers/layer_shell.rs
-index d9edfe3..4d65bca 100644
+index d9edfe31..4d65bcac 100644
 --- a/src/handlers/layer_shell.rs
 +++ b/src/handlers/layer_shell.rs
 @@ -164,6 +164,16 @@ impl State {
@@ -48,7 +89,7 @@ index d9edfe3..4d65bca 100644
              // on this behavior. While this behavior doesn't make much sense for other clients like
              // panels, the consensus seems to be that it's not a big deal since panels generally
 diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
-index bdcd35a..e0b21e5 100644
+index bdcd35a8..e0b21e50 100644
 --- a/src/handlers/mod.rs
 +++ b/src/handlers/mod.rs
 @@ -981,6 +981,8 @@ impl XdgActivationHandler for State {
@@ -61,10 +102,78 @@ index bdcd35a..e0b21e5 100644
                      Some(niri_config::OnXdgActivate::Ignore) => {}
                      Some(niri_config::OnXdgActivate::SetUrgent) => {
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 201652b..0258453 100644
+index 201652b1..5d03c168 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -943,7 +943,7 @@ impl State {
+@@ -216,9 +216,40 @@ impl State {
+         let mut consumed_by_a11y = false;
+         use InputEvent::*;
+         match event {
++            // Not the user choosing anything.
+             DeviceAdded { device } => self.on_device_added(device),
+             DeviceRemoved { device } => self.on_device_removed(device),
+-            Keyboard { event } => self.on_keyboard::<I>(event, &mut consumed_by_a11y),
++            SwitchToggle { event } => self.on_switch_toggle::<I>(event),
++            event => self
++                .users_input(|state| state.process_users_input::<I>(event, &mut consumed_by_a11y)),
++        }
++
++        // Don't hide overlays if consumed by a11y, so that you can use the screen reader
++        // navigation keys.
++        if consumed_by_a11y {
++            return;
++        }
++
++        // Do this last so that screenshot still gets it.
++        if hide_hotkey_overlay && self.niri.hotkey_overlay.hide() {
++            self.niri.queue_redraw_all();
++        }
++
++        if hide_exit_confirm_dialog && self.niri.exit_confirm_dialog.hide() {
++            self.niri.queue_redraw_all();
++        }
++    }
++
++    fn process_users_input<I: InputBackend + 'static>(
++        &mut self,
++        event: InputEvent<I>,
++        consumed_by_a11y: &mut bool,
++    ) where
++        I::Device: 'static,
++    {
++        use InputEvent::*;
++        match event {
++            Keyboard { event } => self.on_keyboard::<I>(event, consumed_by_a11y),
+             PointerMotion { event } => self.on_pointer_motion::<I>(event),
+             PointerMotionAbsolute { event } => self.on_pointer_motion_absolute::<I>(event),
+             PointerButton { event } => self.on_pointer_button::<I>(event),
+@@ -244,24 +275,9 @@ impl State {
+             TouchUp { event } => self.on_touch_up::<I>(event),
+             TouchCancel { event } => self.on_touch_cancel::<I>(event),
+             TouchFrame { event } => self.on_touch_frame::<I>(event),
+-            SwitchToggle { event } => self.on_switch_toggle::<I>(event),
++            DeviceAdded { .. } | DeviceRemoved { .. } | SwitchToggle { .. } => unreachable!(),
+             Special(_) => (),
+         }
+-
+-        // Don't hide overlays if consumed by a11y, so that you can use the screen reader
+-        // navigation keys.
+-        if consumed_by_a11y {
+-            return;
+-        }
+-
+-        // Do this last so that screenshot still gets it.
+-        if hide_hotkey_overlay && self.niri.hotkey_overlay.hide() {
+-            self.niri.queue_redraw_all();
+-        }
+-
+-        if hide_exit_confirm_dialog && self.niri.exit_confirm_dialog.hide() {
+-            self.niri.queue_redraw_all();
+-        }
+     }
+ 
+     pub fn process_libinput_event(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
+@@ -943,7 +959,7 @@ impl State {
              return;
          };
  
@@ -73,7 +182,7 @@ index 201652b..0258453 100644
      }
  
      /// Forgets all held inputs, running the release actions of anything that was still held.
-@@ -2820,21 +2820,27 @@ impl State {
+@@ -2820,21 +2836,27 @@ impl State {
              Action::StopCast(session_id) => {
                  self.niri.stop_cast(CastSessionId::from(session_id));
              }
@@ -101,7 +210,7 @@ index 201652b..0258453 100644
                  let window = self
                      .niri
                      .layout
-@@ -2847,6 +2853,7 @@ impl State {
+@@ -2847,6 +2869,7 @@ impl State {
                  self.niri.queue_redraw_all();
              }
              Action::SetWindowUrgent(id) => {
@@ -109,7 +218,7 @@ index 201652b..0258453 100644
                  let window = self
                      .niri
                      .layout
-@@ -3351,7 +3358,7 @@ impl State {
+@@ -3351,7 +3374,7 @@ impl State {
                      .with_grab(|_, grab| grab_allows_hot_corner(grab))
                      .unwrap_or(true)
              {
@@ -118,7 +227,7 @@ index 201652b..0258453 100644
              }
              self.niri.pointer_inside_hot_corner = true;
          }
-@@ -3445,7 +3452,7 @@ impl State {
+@@ -3445,7 +3468,7 @@ impl State {
                      .with_grab(|_, grab| grab_allows_hot_corner(grab))
                      .unwrap_or(true)
              {
@@ -127,13 +236,14 @@ index 201652b..0258453 100644
              }
              self.niri.pointer_inside_hot_corner = true;
          }
-@@ -5327,6 +5334,12 @@ impl State {
+@@ -5327,6 +5350,13 @@ impl State {
              return false;
          }
  
 +        // Nothing has asked for the keyboard since the user opened the overview.
 +        let focus = self.niri.keyboard_focus.clone();
-+        if !self.niri.check_overview_search(&focus) {
++        self.niri.check_overview_search(&focus);
++        if !self.niri.overview_search_ready() {
 +            return false;
 +        }
 +
@@ -141,7 +251,7 @@ index 201652b..0258453 100644
              return false;
          }
 diff --git a/src/input/swipe_split.rs b/src/input/swipe_split.rs
-index 546912f..fb9ecd8 100644
+index 546912f6..fb9ecd8a 100644
 --- a/src/input/swipe_split.rs
 +++ b/src/input/swipe_split.rs
 @@ -275,7 +275,7 @@ impl State {
@@ -163,19 +273,183 @@ index 546912f..fb9ecd8 100644
              // This delta is the overview gesture's first.
              false
 diff --git a/src/ipc/server.rs b/src/ipc/server.rs
-index 6299cde..b1aa4ac 100644
+index 6299cdee..cce7adfc 100644
 --- a/src/ipc/server.rs
 +++ b/src/ipc/server.rs
-@@ -52,6 +52,7 @@ const FEATURES: &[&str] = &[
+@@ -1,4 +1,4 @@
+-use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
+ use std::collections::HashSet;
+ use std::ffi::OsStr;
+ use std::os::unix::net::{UnixListener, UnixStream};
+@@ -16,8 +16,8 @@ use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, Fu
+ use niri_config::OutputName;
+ use niri_ipc::state::{EventStreamState, EventStreamStatePart as _};
+ use niri_ipc::{
+-    Action, Event, GestureEvent, KeyboardLayouts, OutputConfigChanged, Overview, Reply, Request,
+-    Response, Timestamp, WindowLayout, Workspace,
++    Action, Event, GestureEvent, KeyboardLayouts, OutputConfigChanged, Overview, OverviewSearch,
++    Reply, Request, Response, Timestamp, WindowLayout, Workspace,
+ };
+ use smithay::backend::input::InputTime;
+ use smithay::desktop::layer_map_for_output;
+@@ -52,6 +52,8 @@ const FEATURES: &[&str] = &[
      "swipe-lock",
      "swipe-lock-only",
      "maximize-request-column",
 +    "overview-search-guard",
++    "overview-search-state",
  ];
  
  pub struct IpcServer {
+@@ -62,6 +64,9 @@ pub struct IpcServer {
+     event_streams: Rc<RefCell<Vec<EventStreamSender<Event>>>>,
+     event_stream_state: Rc<RefCell<EventStreamState>>,
+     gesture_streams: Rc<RefCell<Vec<EventStreamSender<GestureEvent>>>>,
++    overview_search_streams: Rc<RefCell<Vec<EventStreamSender<OverviewSearch>>>>,
++    /// As last told to them.
++    overview_search: Rc<Cell<bool>>,
+ }
+ 
+ struct ClientCtx {
+@@ -71,6 +76,8 @@ struct ClientCtx {
+     event_streams: Rc<RefCell<Vec<EventStreamSender<Event>>>>,
+     event_stream_state: Rc<RefCell<EventStreamState>>,
+     gesture_streams: Rc<RefCell<Vec<EventStreamSender<GestureEvent>>>>,
++    overview_search_streams: Rc<RefCell<Vec<EventStreamSender<OverviewSearch>>>>,
++    overview_search: Rc<Cell<bool>>,
+ }
+ 
+ struct EventStreamClient<T> {
+@@ -125,6 +132,8 @@ impl IpcServer {
+             event_streams: Rc::new(RefCell::new(Vec::new())),
+             event_stream_state: Rc::new(RefCell::new(EventStreamState::default())),
+             gesture_streams: Rc::new(RefCell::new(Vec::new())),
++            overview_search_streams: Rc::new(RefCell::new(Vec::new())),
++            overview_search: Rc::new(Cell::new(false)),
+         })
+     }
+ 
+@@ -143,6 +152,21 @@ impl IpcServer {
+         });
+     }
+ 
++    /// Tells the listeners, if it is news. One that has fallen behind is
++    /// disconnected, as it must not go on with an old answer.
++    pub fn set_overview_search(&self, ready: bool) {
++        if self.overview_search.replace(ready) != ready {
++            self.overview_search_streams
++                .borrow_mut()
++                .retain(|stream| stream.events.try_send(OverviewSearch { ready }).is_ok());
++        }
++    }
++
++    #[cfg(test)]
++    pub fn watch_overview_search(&self) -> (Receiver<OverviewSearch>, Receiver<()>) {
++        watch_overview_search(&self.overview_search_streams, &self.overview_search)
++    }
++
+     #[cfg(test)]
+     pub fn watch_gestures(&self) -> (Receiver<GestureEvent>, Receiver<()>) {
+         watch(&self.gesture_streams)
+@@ -211,6 +235,8 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
+         event_streams: ipc_server.event_streams.clone(),
+         event_stream_state: ipc_server.event_stream_state.clone(),
+         gesture_streams: ipc_server.gesture_streams.clone(),
++        overview_search_streams: ipc_server.overview_search_streams.clone(),
++        overview_search: ipc_server.overview_search.clone(),
+     };
+ 
+     let future = async move {
+@@ -247,6 +273,7 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+         let requested_error = matches!(request, Ok(Request::ReturnError));
+         let requested_event_stream = matches!(request, Ok(Request::EventStream));
+         let requested_gesture_stream = matches!(request, Ok(Request::GestureEventStream));
++        let requested_search_stream = matches!(request, Ok(Request::OverviewSearchStream));
+ 
+         let reply = match request {
+             Ok(request) => process(&ctx, request).await,
+@@ -288,6 +315,31 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+             return Ok(());
+         }
+ 
++        if requested_search_stream {
++            let (events, disconnect) =
++                watch_overview_search(&ctx.overview_search_streams, &ctx.overview_search);
++            let client = EventStreamClient {
++                events,
++                disconnect,
++                write: Box::new(write) as _,
++            };
++            let future = async move {
++                // Between changes nothing is written, so a client that has gone is found by reading.
++                let mut events = std::pin::pin!(handle_event_stream_client(client).fuse());
++                let res = select_biased! {
++                    _ = read.fill_buf().fuse() => Ok(()),
++                    res = events => res,
++                };
++                if let Err(err) = res {
++                    warn!("error handling IPC overview search stream client: {err:?}");
++                }
++            };
++            if let Err(err) = ctx.scheduler.schedule(future) {
++                warn!("error scheduling IPC overview search stream future: {err:?}");
++            }
++            return Ok(());
++        }
++
+         if requested_event_stream {
+             let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
+             let (disconnect_tx, disconnect_rx) = async_channel::bounded(1);
+@@ -345,6 +397,20 @@ fn watch(
+     (events_rx, disconnect_rx)
+ }
+ 
++/// Adds an overview search stream, which starts with how it is now.
++fn watch_overview_search(
++    streams: &RefCell<Vec<EventStreamSender<OverviewSearch>>>,
++    now: &Cell<bool>,
++) -> (Receiver<OverviewSearch>, Receiver<()>) {
++    let (events, events_rx) = async_channel::bounded(64);
++    let (disconnect, disconnect_rx) = async_channel::bounded(1);
++    let _ = events.try_send(OverviewSearch { ready: now.get() });
++    streams
++        .borrow_mut()
++        .push(EventStreamSender { events, disconnect });
++    (events_rx, disconnect_rx)
++}
++
+ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+     let response = match request {
+         Request::ReturnError => return Err(String::from("example compositor error")),
+@@ -541,7 +607,9 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+             let output = result.map_err(|_| String::from("error getting active output info"))?;
+             Response::FocusedOutput(output)
+         }
+-        Request::EventStream | Request::GestureEventStream => Response::Handled,
++        Request::EventStream | Request::GestureEventStream | Request::OverviewSearchStream => {
++            Response::Handled
++        }
+         Request::OverviewState => {
+             let state = ctx.event_stream_state.borrow();
+             let is_open = state.overview.is_open;
+@@ -917,6 +985,14 @@ impl State {
+         server.send_event(event);
+     }
+ 
++    pub fn ipc_refresh_overview_search(&mut self) {
++        let Some(server) = &self.niri.ipc_server else {
++            return;
++        };
++
++        server.set_overview_search(self.niri.overview_search_ready());
++    }
++
+     pub fn ipc_refresh_casts(&mut self) {
+         let Some(server) = &self.niri.ipc_server else {
+             return;
 diff --git a/src/lib.rs b/src/lib.rs
-index c0b1c13..2a8ab4e 100644
+index c0b1c139..2a8ab4ee 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -16,6 +16,7 @@ pub mod ipc;
@@ -187,19 +461,29 @@ index c0b1c13..2a8ab4e 100644
  pub mod render_helpers;
  pub mod rubber_band;
 diff --git a/src/niri.rs b/src/niri.rs
-index 0e56191..8de8f38 100644
+index 0e56191b..2a9a2257 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -388,6 +388,8 @@ pub struct Niri {
+@@ -388,6 +388,10 @@ pub struct Niri {
      pub bind_repeat_timer: Option<RegistrationToken>,
      pub key_repeat: KeyRepeat<State>,
      pub keyboard_focus: KeyboardFocus,
 +    /// Whether `focus-on-type-in-overview` may act.
 +    pub overview_search: Option<crate::overview_search::Armed>,
++    /// Set while something the user did is being carried out.
++    pub handling_users_input: bool,
      pub layer_shell_on_demand_focus: Option<LayerSurface>,
      pub idle_inhibiting_surfaces: HashSet<WlSurface>,
      pub is_fdo_idle_inhibited: Arc<AtomicBool>,
-@@ -1546,6 +1548,8 @@ impl State {
+@@ -936,6 +940,7 @@ impl State {
+         self.refresh_ipc_outputs();
+         self.ipc_refresh_layout();
+         self.ipc_refresh_keyboard_layout_index();
++        self.ipc_refresh_overview_search();
+         self.ipc_refresh_touchpad();
+ 
+         // Needs to be called after updating the keyboard focus.
+@@ -1546,6 +1551,8 @@ impl State {
              KeyboardFocus::Layout { surface: None }
          };
  
@@ -208,20 +492,21 @@ index 0e56191..8de8f38 100644
          let keyboard = self.niri.seat.get_keyboard().unwrap();
          if self.niri.keyboard_focus != focus {
              trace!(
-@@ -3198,6 +3202,7 @@ impl Niri {
+@@ -3198,6 +3205,8 @@ impl Niri {
  
              seat,
              keyboard_focus: KeyboardFocus::Layout { surface: None },
 +            overview_search: None,
++            handling_users_input: false,
              layer_shell_on_demand_focus: None,
              idle_inhibiting_surfaces: HashSet::new(),
              is_fdo_idle_inhibited: Arc::new(AtomicBool::new(false)),
 diff --git a/src/overview_search.rs b/src/overview_search.rs
 new file mode 100644
-index 0000000..d64d631
+index 00000000..dadf297d
 --- /dev/null
 +++ b/src/overview_search.rs
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,158 @@
 +//! When a key typed in the overview may be handed to a
 +//! `focus-on-type-in-overview` layer surface.
 +//!
@@ -229,6 +514,10 @@ index 0000000..d64d631
 +//! an overview that the user opened, and only while nothing has asked for the
 +//! keyboard since. Once that no longer holds, it does not act until the user
 +//! opens the overview again.
++//!
++//! The user moving around in the overview is not something asking for the
++//! keyboard: what the user's own input changes about the window in front is
++//! followed. Nor does the rule act while that window may be a prompt.
 +
 +use std::time::Duration;
 +
@@ -245,11 +534,13 @@ index 0000000..d64d631
 +/// prompt that the user is about to answer.
 +const RECENT: Duration = Duration::from_secs(5);
 +
-+/// Present while the rule may act.
++/// Present while nothing has asked for the keyboard.
 +#[derive(Debug)]
 +pub struct Armed {
-+    /// The window in front when the user opened the overview.
++    /// The window in front, as the user left it.
 +    window: Option<MappedId>,
++    /// Whether it might have been a prompt when it came to the front.
++    prompt: bool,
 +}
 +
 +/// Windows with a parent, or of a fixed height, which niri floats by default.
@@ -270,10 +561,29 @@ index 0000000..d64d631
 +}
 +
 +impl State {
-+    /// Runs something the user did. If that opened the overview, arms the rule.
++    /// Runs something the user did with a keyboard, a pointer, a finger or a
++    /// pen, through a bind or not. What it changes about the window in front is
++    /// the user's own navigation.
++    pub fn users_input(&mut self, action: impl FnOnce(&mut Self)) {
++        if self.niri.handling_users_input {
++            return action(self);
++        }
++
++        // What changed before this input is not the user's doing.
++        self.niri.check_overview_search_window();
++
++        self.niri.handling_users_input = true;
++        action(self);
++        self.niri.handling_users_input = false;
++
++        self.niri.follow_overview_search();
++    }
++
++    /// As [`Self::users_input`], for what may open the overview: a bind, a swipe
++    /// or a hot corner. Opening it arms the rule.
 +    pub fn by_the_user(&mut self, action: impl FnOnce(&mut Self)) {
 +        let was_open = self.niri.layout.is_overview_open();
-+        action(self);
++        self.users_input(action);
 +        if !was_open && self.niri.layout.is_overview_open() {
 +            self.niri.arm_overview_search();
 +        }
@@ -283,14 +593,40 @@ index 0000000..d64d631
 +impl Niri {
 +    fn arm_overview_search(&mut self) {
 +        let front = self.layout.focus();
-+        self.overview_search = (!front.is_some_and(may_be_a_prompt)).then(|| Armed {
++        self.overview_search = Some(Armed {
 +            window: front.map(Mapped::id),
++            prompt: front.is_some_and(may_be_a_prompt),
 +        });
 +    }
 +
 +    /// Until the user next opens the overview.
 +    pub fn disarm_overview_search(&mut self) {
 +        self.overview_search = None;
++    }
++
++    /// Takes the window the user has navigated to as the one in front.
++    fn follow_overview_search(&mut self) {
++        let Some(armed) = &mut self.overview_search else {
++            return;
++        };
++
++        let front = self.layout.focus();
++        let window = front.map(Mapped::id);
++        if armed.window != window {
++            armed.window = window;
++            armed.prompt = front.is_some_and(may_be_a_prompt);
++        }
++    }
++
++    fn check_overview_search_window(&mut self) {
++        let window = self.layout.focus().map(Mapped::id);
++        if self
++            .overview_search
++            .as_ref()
++            .is_some_and(|armed| armed.window != window)
++        {
++            self.disarm_overview_search();
++        }
 +    }
 +
 +    fn is_search_surface(&self, surface: &WlSurface) -> bool {
@@ -300,29 +636,37 @@ index 0000000..d64d631
 +    }
 +
 +    /// Disarms the rule if the window in front or the keyboard focus is no
-+    /// longer as it was, and returns whether it may still act.
-+    pub fn check_overview_search(&mut self, focus: &KeyboardFocus) -> bool {
-+        let Some(armed) = &self.overview_search else {
-+            return false;
-+        };
++    /// longer as the user left it.
++    pub fn check_overview_search(&mut self, focus: &KeyboardFocus) {
++        self.check_overview_search_window();
 +
-+        let same_window = self.layout.focus().map(Mapped::id) == armed.window;
 +        let undisturbed = match focus {
 +            KeyboardFocus::Overview => true,
 +            // What the rule itself focused.
 +            KeyboardFocus::LayerShell { surface } => self.is_search_surface(surface),
 +            _ => false,
 +        };
-+
-+        let holds = self.layout.is_overview_open() && same_window && undisturbed;
-+        if !holds {
++        if !(self.layout.is_overview_open() && undisturbed) {
 +            self.disarm_overview_search();
 +        }
-+        holds
++    }
++
++    /// Whether a typed key would be handed on now.
++    pub fn overview_search_ready(&self) -> bool {
++        let Some(armed) = &self.overview_search else {
++            return false;
++        };
++
++        // A window may turn out to be a dialog after it came to the front.
++        let dialog = || {
++            let front = self.layout.focus();
++            front.is_some_and(|mapped| is_dialog(mapped.toplevel()))
++        };
++        self.layout.is_overview_open() && !armed.prompt && !dialog()
 +    }
 +}
 diff --git a/src/tests/key_repeat.rs b/src/tests/key_repeat.rs
-index b09ff76..5f3d96f 100644
+index b09ff76f..5f3d96f8 100644
 --- a/src/tests/key_repeat.rs
 +++ b/src/tests/key_repeat.rs
 @@ -392,7 +392,7 @@ fn modifiers_are_passed_on_and_held_keys_are_not() {
@@ -335,7 +679,7 @@ index b09ff76..5f3d96f 100644
      let layer = f.client(id).layer(&panel);
      layer.set_configure_props(LayerConfigureProps {
 diff --git a/src/tests/layer_shell.rs b/src/tests/layer_shell.rs
-index 8f81740..d327150 100644
+index 8f817402..d3271500 100644
 --- a/src/tests/layer_shell.rs
 +++ b/src/tests/layer_shell.rs
 @@ -397,7 +397,8 @@ fn focus_on_type_in_overview() {
@@ -349,30 +693,31 @@ index 8f81740..d327150 100644
      // Spawn a None->OnDemand layer surface (no automatic keyboard focus).
      let layer = f.client(id).create_layer(None, Layer::Overlay, "");
 diff --git a/src/tests/mod.rs b/src/tests/mod.rs
-index 8a63510..290cf45 100644
+index 8a635102..dda134b7 100644
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
-@@ -10,6 +10,7 @@ mod binds;
- mod floating;
- mod fullscreen;
+@@ -12,6 +12,7 @@ mod fullscreen;
  mod key_repeat;
-+mod overview_search;
  mod layer_shell;
  mod maximize_request;
++mod overview_search;
  mod pointer_warping;
+ mod remove_output;
+ mod screenshot;
 diff --git a/src/tests/overview_search.rs b/src/tests/overview_search.rs
 new file mode 100644
-index 0000000..9eac720
+index 00000000..366b1573
 --- /dev/null
 +++ b/src/tests/overview_search.rs
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,899 @@
 +//! `focus-on-type-in-overview` acts only in an overview that the user opened,
-+//! and only while nothing has asked for the keyboard since.
++//! only while nothing has asked for the keyboard since, and not while the window
++//! in front may be a prompt. The user navigating the overview is not asking.
 +
 +use std::time::Duration;
 +
 +use niri_config::{Action, Bind, BoundAction, Config, Key, Modifiers, Trigger};
-+use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
++use smithay::backend::input::{AxisSource, ButtonState, InputEvent, InputTime, KeyState, Keycode};
 +use smithay::input::keyboard::Keysym;
 +use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 +use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
@@ -380,12 +725,22 @@ index 0000000..9eac720
 +use smithay::wayland::xdg_activation::{XdgActivationHandler as _, XdgActivationToken};
 +use wayland_client::protocol::wl_surface::WlSurface;
 +
++use crate::ipc::server::IpcServer;
 +use crate::tests::client::{ClientId, LayerConfigureProps};
 +use crate::tests::fixture::Fixture;
-+use crate::tests::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
++use crate::tests::test_input_backend::{
++    TestAxisEvent, TestButtonEvent, TestInputBackend, TestKeyboardKeyEvent, TestPositionEvent,
++    TestSwipeEvent,
++};
 +
-+// XKB key code.
++// XKB key codes.
 +const A: u32 = 38;
++const UP: u32 = 111;
++const LEFT: u32 = 113;
++const RIGHT: u32 = 114;
++const DOWN: u32 = 116;
++
++const BTN_RIGHT: u32 = 0x111;
 +
 +const CONFIG: &str = r#"
 +layer-rule {
@@ -398,6 +753,8 @@ index 0000000..9eac720
 +    f: Fixture,
 +    id: ClientId,
 +    search: WlSurface,
++    /// Those of `desk()`'s second workspace, from the left.
++    windows: Vec<WlSurface>,
 +}
 +
 +fn layer(
@@ -480,7 +837,12 @@ index 0000000..9eac720
 +    f.niri().layer_shell_on_demand_focus = None;
 +    f.double_roundtrip(id);
 +    age(&mut f);
-+    let mut setup = Setup { f, id, search };
++    let mut setup = Setup {
++        f,
++        id,
++        search,
++        windows: Vec::new(),
++    };
 +    setup.got();
 +    setup
 +}
@@ -843,8 +1205,605 @@ index 0000000..9eac720
 +        }
 +    }
 +}
++
++/// Two workspaces of two windows each, all of which have been there a while. In
++/// front is the first window of the second workspace's first column.
++fn desk() -> Setup {
++    let mut s = set_up();
++    let resize = |s: &mut Setup, surface: &WlSurface| {
++        let window = s.f.client(s.id).window(surface);
++        window.set_size(900, 900);
++        window.commit();
++        s.f.double_roundtrip(s.id);
++    };
++    let second = window(&mut s.f, s.id, |_| ());
++    resize(&mut s, &second);
++    s.action(Action::FocusWorkspaceDown(false));
++    for _ in 0..2 {
++        let surface = window(&mut s.f, s.id, |_| ());
++        resize(&mut s, &surface);
++        s.windows.push(surface);
++    }
++    s.action(Action::FocusColumnLeft);
++    s.f.niri_complete_animations();
++    age(&mut s.f);
++    s.got();
++    s
++}
++
++impl Setup {
++    fn front(&mut self) -> Option<u64> {
++        self.f.niri().layout.focus().map(|mapped| mapped.id().get())
++    }
++
++    fn input(&mut self, event: InputEvent<TestInputBackend>) {
++        self.f.niri_state().process_input_event(event);
++    }
++
++    fn settle(&mut self) {
++        self.f.double_roundtrip(self.id);
++        self.f.niri_complete_animations();
++        self.f.double_roundtrip(self.id);
++    }
++
++    fn press(&mut self, code: u32) {
++        for state in [KeyState::Pressed, KeyState::Released] {
++            self.input(InputEvent::Keyboard {
++                event: TestKeyboardKeyEvent {
++                    time: InputTime::now(),
++                    code: Keycode::new(code),
++                    state,
++                    count: 1,
++                },
++            });
++        }
++        self.settle();
++    }
++
++    fn bind(&mut self, action: Action) {
++        self.f.niri_state().handle_bind(
++            Bind {
++                key: Key {
++                    trigger: Trigger::Keysym(Keysym::o),
++                    modifiers: Modifiers::SUPER,
++                },
++                action: BoundAction::Press(action),
++                repeat: false,
++                cooldown: None,
++                allow_when_locked: false,
++                allow_inhibiting: true,
++                pass_through: None,
++                hotkey_overlay_title: None,
++            },
++            true,
++            InputTime::now(),
++        );
++        self.settle();
++    }
++
++    /// Left of the search surface, which is in the middle.
++    fn point(&mut self, x: f64, y: f64) {
++        self.input(InputEvent::PointerMotionAbsolute {
++            event: TestPositionEvent {
++                time: InputTime::now(),
++                x,
++                y,
++            },
++        });
++    }
++
++    fn axis(&mut self, source: AxisSource, horizontal: f64, vertical: f64, ms: u64) {
++        self.input(InputEvent::PointerAxis {
++            event: TestAxisEvent {
++                time: InputTime::from_micros(ms * 1000),
++                source,
++                horizontal,
++                vertical,
++            },
++        });
++    }
++
++    fn wheel(&mut self, horizontal: f64, vertical: f64) {
++        self.point(0.3, 0.5);
++        self.axis(AxisSource::Wheel, horizontal, vertical, 0);
++        self.settle();
++    }
++
++    /// Two fingers on the touchpad.
++    fn scroll(&mut self, horizontal: f64, vertical: f64) {
++        self.point(0.3, 0.5);
++        for i in 1..=4 {
++            self.axis(AxisSource::Finger, horizontal, vertical, i * 10);
++        }
++        self.axis(AxisSource::Finger, 0., 0., 50);
++        self.settle();
++    }
++
++    fn swipe(&mut self, x: f64, y: f64) {
++        let event = |ms: u64, delta| TestSwipeEvent {
++            time: InputTime::from_micros(ms * 1000),
++            fingers: 3,
++            delta,
++        };
++        self.point(0.3, 0.5);
++        self.input(InputEvent::GestureSwipeBegin {
++            event: event(0, (0., 0.)),
++        });
++        for i in 1..=4 {
++            self.input(InputEvent::GestureSwipeUpdate {
++                event: event(i * 10, (x, y)),
++            });
++        }
++        self.input(InputEvent::GestureSwipeEnd {
++            event: event(50, (0., 0.)),
++        });
++        self.settle();
++    }
++
++    /// Dragging the view with the right button.
++    fn drag(&mut self, x: f64, y: f64) {
++        let button = |state| TestButtonEvent {
++            time: InputTime::now(),
++            button: BTN_RIGHT,
++            state,
++        };
++        self.point(0.4, 0.5);
++        self.input(InputEvent::PointerButton {
++            event: button(ButtonState::Pressed),
++        });
++        for i in 1..=4 {
++            let i = f64::from(i);
++            self.point(0.4 + x * i / 4., 0.5 + y * i / 4.);
++        }
++        self.input(InputEvent::PointerButton {
++            event: button(ButtonState::Released),
++        });
++        self.settle();
++    }
++
++    fn touch_drag(&mut self, x: f64, y: f64) {
++        self.f.niri().seat.add_touch();
++        let from = 0.5 - y / 2.;
++        let event = |ms: u64, x, y| TestPositionEvent {
++            time: InputTime::from_micros(ms * 1000),
++            x,
++            y,
++        };
++        self.input(InputEvent::TouchDown {
++            event: event(0, 0.4, from),
++        });
++        self.input(InputEvent::TouchFrame {
++            event: event(0, 0.4, from),
++        });
++        for i in 1..=4 {
++            let part = f64::from(i) / 4.;
++            let at = event(u64::from(i as u32) * 10, 0.4 + x * part, from + y * part);
++            self.input(InputEvent::TouchMotion { event: at });
++            self.input(InputEvent::TouchFrame {
++                event: event(u64::from(i as u32) * 10, 0., 0.),
++            });
++        }
++        self.input(InputEvent::TouchUp {
++            event: event(50, 0., 0.),
++        });
++        self.settle();
++    }
++}
++
++type Navigation = (&'static str, fn(&mut Setup), fn(&mut Setup));
++
++/// Each kind of navigation, there and back again.
++const NAVIGATION: [Navigation; 10] = [
++    (
++        "left and right arrows",
++        |s| s.press(RIGHT),
++        |s| s.press(LEFT),
++    ),
++    ("up and down arrows", |s| s.press(UP), |s| s.press(DOWN)),
++    (
++        "column binds",
++        |s| s.bind(Action::FocusColumnRight),
++        |s| s.bind(Action::FocusColumnLeft),
++    ),
++    (
++        "workspace binds",
++        |s| s.bind(Action::FocusWorkspaceUp(false)),
++        |s| s.bind(Action::FocusWorkspaceDown(false)),
++    ),
++    ("sideways wheel", |s| s.wheel(1., 0.), |s| s.wheel(-1., 0.)),
++    ("wheel", |s| s.wheel(0., -1.), |s| s.wheel(0., 1.)),
++    (
++        "two fingers sideways",
++        |s| s.scroll(300., 0.),
++        |s| s.scroll(-300., 0.),
++    ),
++    (
++        "three fingers up and down",
++        |s| s.swipe(0., -200.),
++        |s| s.swipe(0., 200.),
++    ),
++    (
++        "right button drag",
++        |s| s.drag(0., 0.5),
++        |s| s.drag(0., -0.5),
++    ),
++    (
++        "touch drag",
++        |s| s.touch_drag(0., 0.8),
++        |s| s.touch_drag(0., -0.8),
++    ),
++];
++
++#[test]
++fn navigating_keeps_it_armed() {
++    for (name, there, back) in NAVIGATION {
++        let mut s = desk();
++        s.user_opens();
++        let first = s.front();
++        there(&mut s);
++        assert_ne!(s.front(), first, "{name}: did not move");
++        assert!(s.f.niri().overview_search_ready(), "{name}");
++        assert!(s.types(), "{name}");
++        back(&mut s);
++        assert!(s.types(), "{name}, and back");
++    }
++}
++
++#[test]
++fn navigating_between_monitors_keeps_it_armed() {
++    let mut s = desk();
++    s.f.add_output(2, (1920, 1080));
++    s.f.double_roundtrip(s.id);
++    s.user_opens();
++    let first = s.front();
++    s.bind(Action::FocusMonitorRight);
++    assert_ne!(s.front(), first);
++    assert!(s.f.niri().overview_search_ready());
++    s.bind(Action::FocusMonitorLeft);
++    assert!(s.types());
++}
++
++#[test]
++fn what_disarms_still_does_after_navigating() {
++    let disturbances: [(&str, fn(&mut Setup)); 6] = [
++        ("a window", |s| {
++            window(&mut s.f, s.id, |_| ());
++        }),
++        ("activation", |s| {
++            let surface = s.f.niri().layout.focus().unwrap();
++            let surface = surface.toplevel().wl_surface().clone();
++            s.f.niri_state().request_activation(
++                XdgActivationToken::from(String::from("t")),
++                Default::default(),
++                surface,
++            );
++        }),
++        ("urgency", |s| {
++            let id = s.front().unwrap();
++            s.action(Action::SetWindowUrgent(id));
++        }),
++        ("focus over IPC", |s| s.action(Action::FocusColumnLeft)),
++        ("the front window closing", |s| {
++            let surface = s.windows[1].clone();
++            let window = s.f.client(s.id).window(&surface);
++            window.attach_null();
++            window.commit();
++        }),
++        ("a layer surface", |s| {
++            comes_and_goes(&mut s.f, s.id, KeyboardInteractivity::Exclusive)
++        }),
++    ];
++
++    for (name, disturb) in disturbances {
++        let mut s = desk();
++        s.user_opens();
++        s.press(RIGHT);
++        assert!(s.types(), "{name}");
++        disturb(&mut s);
++        s.settle();
++        assert!(!s.types(), "{name}");
++        // Nor does navigating bring it back.
++        for (kind, there, back) in NAVIGATION {
++            there(&mut s);
++            assert!(!s.types(), "{name}, then {kind}");
++            back(&mut s);
++            assert!(!s.types(), "{name}, then {kind} and back");
++        }
++
++        s.close();
++        age(&mut s.f);
++        s.user_opens();
++        assert!(s.types(), "{name}, then opened again");
++    }
++}
++
++/// Input that comes before niri has otherwise noticed must not take the change
++/// for the user's.
++#[test]
++fn what_changed_before_the_users_input_is_not_navigation() {
++    let inputs: [fn(&mut Setup); 3] = [
++        |s| s.point(0.2, 0.2),
++        |s| s.bind(Action::FocusColumnLeft),
++        |s| s.bind(Action::FocusColumnRight),
++    ];
++    for input in inputs {
++        let mut s = desk();
++        s.user_opens();
++        s.f.niri_state()
++            .do_action(Action::FocusColumnRight, false, InputTime::now());
++        input(&mut s);
++        s.settle();
++        assert!(!s.types());
++    }
++}
++
++#[test]
++fn a_window_that_may_be_a_prompt_is_navigated_onto_and_off() {
++    for dialog in [false, true] {
++        let mut s = desk();
++        if dialog {
++            let surface = s.windows[1].clone();
++            let window = s.f.client(s.id).window(&surface);
++            window.xdg_toplevel.set_min_size(900, 900);
++            window.xdg_toplevel.set_max_size(900, 900);
++            window.commit();
++            s.f.double_roundtrip(s.id);
++        } else {
++            s.action(Action::FocusColumnRight);
++            let id = s.front();
++            for ws in s.f.niri().layout.workspaces_mut() {
++                for mapped in ws.windows_mut() {
++                    if Some(mapped.id().get()) == id {
++                        mapped.note_asked();
++                    }
++                }
++            }
++            s.action(Action::FocusColumnLeft);
++        }
++
++        // Onto it, and off it.
++        s.user_opens();
++        assert!(s.types(), "dialog: {dialog}");
++        s.press(RIGHT);
++        assert!(!s.types(), "dialog: {dialog}");
++        assert!(!s.f.niri().overview_search_ready());
++        s.press(LEFT);
++        assert!(s.types(), "dialog: {dialog}");
++
++        // Open on it, and off it.
++        s.close();
++        s.action(Action::FocusColumnRight);
++        s.user_opens();
++        assert!(!s.types(), "dialog: {dialog}");
++        s.press(LEFT);
++        assert!(s.types(), "dialog: {dialog}");
++        // Still one when come back to.
++        s.press(RIGHT);
++        assert!(!s.types(), "dialog: {dialog}");
++    }
++}
++
++#[test]
++fn a_listener_is_told_whether_a_key_would_be_taken() {
++    let mut s = desk();
++    let server = IpcServer::start(&s.f.niri_state().niri.event_loop, None).unwrap();
++    let (events, _disconnect) = server.watch_overview_search();
++    s.f.niri().ipc_server = Some(server);
++    s.f.niri_state().ipc_keyboard_layouts_changed();
++    let told = move || {
++        std::iter::from_fn(|| events.try_recv().ok())
++            .map(|event| serde_json::to_string(&event).unwrap())
++            .collect::<Vec<_>>()
++    };
++    const NO: &str = r#"{"ready":false}"#;
++    const YES: &str = r#"{"ready":true}"#;
++    assert_eq!(told(), [NO]);
++    s.user_opens();
++    s.settle();
++    assert_eq!(told(), [YES]);
++    s.press(RIGHT);
++    assert_eq!(told(), [] as [&str; 0]);
++    window(&mut s.f, s.id, |_| ());
++    s.settle();
++    assert_eq!(told(), [NO]);
++    s.close();
++    assert_eq!(told(), [] as [&str; 0]);
++}
+diff --git a/src/tests/test_input_backend.rs b/src/tests/test_input_backend.rs
+index c62e7f9e..fdbd47fe 100644
+--- a/src/tests/test_input_backend.rs
++++ b/src/tests/test_input_backend.rs
+@@ -1,5 +1,9 @@
+ use smithay::backend::input::{
+-    Device, DeviceCapability, Event, InputBackend, InputTime, KeyState, KeyboardKeyEvent, Keycode,
++    AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device,
++    DeviceCapability, Event, GestureBeginEvent, GestureEndEvent, GestureSwipeBeginEvent,
++    GestureSwipeEndEvent, GestureSwipeUpdateEvent, InputBackend, InputTime, KeyState,
++    KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent,
++    TouchDownEvent, TouchEvent, TouchFrameEvent, TouchMotionEvent, TouchSlot, TouchUpEvent,
+     UnusedEvent,
+ };
+ use smithay::output::Output;
+@@ -22,25 +26,25 @@ impl InputBackend for TestInputBackend {
+     type Device = TestInputDevice;
+ 
+     type KeyboardKeyEvent = TestKeyboardKeyEvent;
+-    type PointerAxisEvent = UnusedEvent;
+-    type PointerButtonEvent = UnusedEvent;
++    type PointerAxisEvent = TestAxisEvent;
++    type PointerButtonEvent = TestButtonEvent;
+     type PointerMotionEvent = UnusedEvent;
+-    type PointerMotionAbsoluteEvent = UnusedEvent;
++    type PointerMotionAbsoluteEvent = TestPositionEvent;
+ 
+-    type GestureSwipeBeginEvent = UnusedEvent;
+-    type GestureSwipeUpdateEvent = UnusedEvent;
+-    type GestureSwipeEndEvent = UnusedEvent;
++    type GestureSwipeBeginEvent = TestSwipeEvent;
++    type GestureSwipeUpdateEvent = TestSwipeEvent;
++    type GestureSwipeEndEvent = TestSwipeEvent;
+     type GesturePinchBeginEvent = UnusedEvent;
+     type GesturePinchUpdateEvent = UnusedEvent;
+     type GesturePinchEndEvent = UnusedEvent;
+     type GestureHoldBeginEvent = UnusedEvent;
+     type GestureHoldEndEvent = UnusedEvent;
+ 
+-    type TouchDownEvent = UnusedEvent;
+-    type TouchUpEvent = UnusedEvent;
+-    type TouchMotionEvent = UnusedEvent;
++    type TouchDownEvent = TestPositionEvent;
++    type TouchUpEvent = TestPositionEvent;
++    type TouchMotionEvent = TestPositionEvent;
+     type TouchCancelEvent = UnusedEvent;
+-    type TouchFrameEvent = UnusedEvent;
++    type TouchFrameEvent = TestPositionEvent;
+     type TabletToolAxisEvent = UnusedEvent;
+     type TabletToolProximityEvent = UnusedEvent;
+     type TabletToolTipEvent = UnusedEvent;
+@@ -105,3 +109,141 @@ impl KeyboardKeyEvent<TestInputBackend> for TestKeyboardKeyEvent {
+         self.count
+     }
+ }
++
++macro_rules! test_event {
++    ($name:ident) => {
++        impl Event<TestInputBackend> for $name {
++            fn time(&self) -> InputTime {
++                self.time
++            }
++
++            fn device(&self) -> TestInputDevice {
++                TestInputDevice
++            }
++        }
++    };
++}
++
++/// A place, as a fraction of the output.
++pub struct TestPositionEvent {
++    pub time: InputTime,
++    pub x: f64,
++    pub y: f64,
++}
++test_event!(TestPositionEvent);
++
++impl AbsolutePositionEvent<TestInputBackend> for TestPositionEvent {
++    fn x(&self) -> f64 {
++        self.x
++    }
++
++    fn y(&self) -> f64 {
++        self.y
++    }
++
++    fn x_transformed(&self, width: i32) -> f64 {
++        self.x * f64::from(width)
++    }
++
++    fn y_transformed(&self, height: i32) -> f64 {
++        self.y * f64::from(height)
++    }
++}
++
++impl PointerMotionAbsoluteEvent<TestInputBackend> for TestPositionEvent {}
++
++impl TouchEvent<TestInputBackend> for TestPositionEvent {
++    fn slot(&self) -> TouchSlot {
++        Some(0).into()
++    }
++}
++
++impl TouchDownEvent<TestInputBackend> for TestPositionEvent {}
++impl TouchUpEvent<TestInputBackend> for TestPositionEvent {}
++impl TouchMotionEvent<TestInputBackend> for TestPositionEvent {}
++impl TouchFrameEvent<TestInputBackend> for TestPositionEvent {}
++
++pub struct TestButtonEvent {
++    pub time: InputTime,
++    pub button: u32,
++    pub state: ButtonState,
++}
++test_event!(TestButtonEvent);
++
++impl PointerButtonEvent<TestInputBackend> for TestButtonEvent {
++    fn button_code(&self) -> u32 {
++        self.button
++    }
++
++    fn state(&self) -> ButtonState {
++        self.state
++    }
++}
++
++/// A wheel in notches, or fingers in pixels.
++pub struct TestAxisEvent {
++    pub time: InputTime,
++    pub source: AxisSource,
++    pub horizontal: f64,
++    pub vertical: f64,
++}
++test_event!(TestAxisEvent);
++
++impl PointerAxisEvent<TestInputBackend> for TestAxisEvent {
++    fn amount(&self, axis: Axis) -> Option<f64> {
++        let amount = match axis {
++            Axis::Horizontal => self.horizontal,
++            Axis::Vertical => self.vertical,
++        };
++        (self.source != AxisSource::Wheel).then_some(amount)
++    }
++
++    fn amount_v120(&self, axis: Axis) -> Option<f64> {
++        let amount = match axis {
++            Axis::Horizontal => self.horizontal,
++            Axis::Vertical => self.vertical,
++        };
++        (self.source == AxisSource::Wheel).then_some(amount * 120.)
++    }
++
++    fn source(&self) -> AxisSource {
++        self.source
++    }
++
++    fn relative_direction(&self, _axis: Axis) -> AxisRelativeDirection {
++        AxisRelativeDirection::Identical
++    }
++}
++
++/// The beginning, a movement or the end of a swipe with the fingers.
++pub struct TestSwipeEvent {
++    pub time: InputTime,
++    pub fingers: u32,
++    pub delta: (f64, f64),
++}
++test_event!(TestSwipeEvent);
++
++impl GestureBeginEvent<TestInputBackend> for TestSwipeEvent {
++    fn fingers(&self) -> u32 {
++        self.fingers
++    }
++}
++
++impl GestureEndEvent<TestInputBackend> for TestSwipeEvent {
++    fn cancelled(&self) -> bool {
++        false
++    }
++}
++
++impl GestureSwipeBeginEvent<TestInputBackend> for TestSwipeEvent {}
++impl GestureSwipeEndEvent<TestInputBackend> for TestSwipeEvent {}
++
++impl GestureSwipeUpdateEvent<TestInputBackend> for TestSwipeEvent {
++    fn delta_x(&self) -> f64 {
++        self.delta.0
++    }
++
++    fn delta_y(&self) -> f64 {
++        self.delta.1
++    }
++}
 diff --git a/src/window/mapped.rs b/src/window/mapped.rs
-index 3d9d36a..e62a447 100644
+index 3d9d36a7..e62a4473 100644
 --- a/src/window/mapped.rs
 +++ b/src/window/mapped.rs
 @@ -46,7 +46,7 @@ use crate::render_helpers::{background_effect, BakedBuffer, RenderCtx};
