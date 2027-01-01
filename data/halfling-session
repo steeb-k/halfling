@@ -10,9 +10,18 @@ logger -t halfling-session -- "$output" 2>/dev/null || printf '%s\n' "$output" >
 # Units can tell this session from another niri session by it: where a package
 # enables them for everybody, they ask for it (see packaging/).
 export HALFLING_SESSION=1
+# Qt does not know niri and would always be light. With this it asks the portal
+# for the color scheme. A theme somebody chose stays.
+qt_theme=
+if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
+    export QT_QPA_PLATFORMTHEME=xdgdesktopportal
+    qt_theme=QT_QPA_PLATFORMTHEME
+fi
 niri-session
 status=$?
 # Not while another session of this account goes on: its units still ask for it.
+# Other desktops have their own theme for Qt.
+# shellcheck disable=SC2086 # Nothing, or one name.
 systemctl --user --quiet is-active niri.service ||
-  systemctl --user unset-environment HALFLING_SESSION 2>/dev/null || true
+  systemctl --user unset-environment HALFLING_SESSION $qt_theme 2>/dev/null || true
 exit $status
