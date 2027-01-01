@@ -3,8 +3,9 @@
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # A commit that has been tried out. Without it: the newest.
-    halfling.url = "github:steeb-k/halfling/d1baec9";
+    # The newest commit that has been built and checked. For the very newest,
+    # which may not build: leave out "/stable".
+    halfling.url = "github:steeb-k/halfling/stable";
   };
 
   outputs =

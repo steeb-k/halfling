@@ -76,10 +76,6 @@ One line, next to `programs.halfling.enable`:
 programs.halfling.plymouth.enable = true;
 ```
 
-The commit named in the starter flake's `halfling.url` line is older than the boot
-splash: remove the commit from that line (or name a newer one) and run the `flake
-update` command under "Update" first.
-
 Then `sudo nixos-rebuild boot --flake /etc/nixos#laptop` and restart.
 `programs.halfling.plymouth.variant = "light";` gives a near white background. The
 color is amber, or `appearance.accent` in `programs.halfling.settings` if you set
@@ -144,7 +140,9 @@ The way back is to remove the line, rebuild and restart.
 
 ## Update
 
-Change or remove the commit in the `halfling.url` line, then:
+The starter flake follows `stable`, the newest commit that has been built and
+checked. If your `halfling.url` line names a commit instead, change its end to
+`/stable`. Then:
 
 ```sh
 sudo nix --extra-experimental-features "nix-command flakes" flake update halfling --flake /etc/nixos
