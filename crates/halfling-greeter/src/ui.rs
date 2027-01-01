@@ -140,6 +140,8 @@ pub struct Ui {
     face: IndicatorRow,
     typed_name: gtk::Entry,
     users: gtk::ListBox,
+    /// The row of the user the prompt is for.
+    chosen: Cell<Option<i32>>,
     session: gtk::DropDown,
     /// How many characters of a name the closed session menu shows.
     session_chars: Cell<i32>,
@@ -413,6 +415,7 @@ impl Ui {
             face,
             typed_name,
             users,
+            chosen: Cell::default(),
             session,
             session_chars: Cell::default(),
             layout,
@@ -486,11 +489,22 @@ impl Ui {
             (ui.send)(Input::Show(account.name.clone()));
             ui.entry.grab_focus();
         });
+        // The keyboard takes the mark along through the rows. Gone on without
+        // choosing one, it is back on whoever the password is for.
+        let focus = gtk::EventControllerFocus::new();
+        let ui = Rc::downgrade(self);
+        focus.connect_leave(move |_| {
+            if let Some(ui) = ui.upgrade() {
+                ui.mark_chosen();
+            }
+        });
+        self.users.add_controller(focus);
         let ui = Rc::downgrade(self);
         other.connect_clicked(move |_| {
             if let Some(ui) = ui.upgrade() {
                 ui.clear_entry();
-                ui.users.unselect_all();
+                ui.chosen.set(None);
+                ui.mark_chosen();
                 ui.pages.set_visible_child_name("name");
                 ui.typed_name.set_text("");
                 ui.typed_name.grab_focus();
@@ -803,19 +817,23 @@ impl Ui {
         self.name.set_text(&account.real_name);
         self.avatar.set_text(Some(&account.real_name));
         self.avatar.set_custom_image(picture(account).as_ref());
-        let row = self
+        let at = self
             .accounts
             .iter()
-            .position(|listed| listed.name == account.name)
-            .and_then(|at| self.users.row_at_index(at as i32));
-        match row {
-            Some(row) => self.users.select_row(Some(&row)),
-            None => self.users.unselect_all(),
-        }
+            .position(|listed| listed.name == account.name);
+        self.chosen.set(at.and_then(|at| i32::try_from(at).ok()));
+        self.mark_chosen();
         self.window.announce(
             &format!("Logging in {}", account.real_name),
             gtk::AccessibleAnnouncementPriority::Medium,
         );
+    }
+
+    fn mark_chosen(&self) {
+        match self.chosen.get().and_then(|at| self.users.row_at_index(at)) {
+            Some(row) => self.users.select_row(Some(&row)),
+            None => self.users.unselect_all(),
+        }
     }
 
     pub fn session(&self) -> usize {
