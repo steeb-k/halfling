@@ -2,7 +2,9 @@
 //! is playing.
 
 mod calendar;
+mod forecast;
 mod media;
+mod units;
 mod weather;
 
 use std::cell::{Cell, RefCell};
@@ -18,7 +20,9 @@ use halfling_services::zone::{self, Time};
 use crate::app::Msg;
 use crate::bar::clock::Ticker;
 use calendar::Calendar;
+use forecast::ForecastPage;
 use media::MediaCard;
+use units::Units;
 use weather::WeatherCard;
 
 /// What a finger can hit.
@@ -36,7 +40,11 @@ pub enum MediaMsg {
     NextPlayer,
 }
 
-/// The time and the calendar, which follow the clock.
+/// The names of the two pages.
+const MAIN: &str = "main";
+const FORECAST: &str = "forecast";
+
+/// The time, the calendar and the weather, which follow the clock.
 struct Now {
     card: gtk::Box,
     time: gtk::Label,
@@ -46,6 +54,7 @@ struct Now {
     /// The time in the other zone chosen, if it is not the system's.
     other: gtk::Label,
     weather: WeatherCard,
+    forecast: ForecastPage,
     calendar: Calendar,
     half_days: Cell<bool>,
     zone: RefCell<String>,
@@ -88,15 +97,28 @@ impl Now {
         self.card.update_property(&[Property::Label(&words)]);
         self.calendar.set_today(here.at.date_naive());
         self.weather.redraw();
+        self.forecast.redraw();
     }
 }
 
 pub struct Side {
-    pub root: gtk::Box,
+    /// The clock and what is under it, and the forecast.
+    pub pages: gtk::Stack,
+    /// Lets the first scroll on a low screen.
+    pub scrolled: gtk::ScrolledWindow,
     now: Rc<Now>,
     media: MediaCard,
     /// Only while the panel is open.
     ticker: Option<Ticker>,
+}
+
+/// From the forecast to the clock. False where that is what there is.
+pub fn go_back(pages: &gtk::Stack) -> bool {
+    let away = pages.is_mapped() && pages.visible_child_name().as_deref() == Some(FORECAST);
+    if away {
+        pages.set_visible_child_name(MAIN);
+    }
+    away
 }
 
 impl Side {
@@ -136,17 +158,50 @@ impl Side {
         clock.append(&line);
         clock.append(&date);
         clock.append(&other);
-        let weather = WeatherCard::new(shell);
+        let weather = WeatherCard::new();
         top.append(&clock);
         top.append(&weather.root);
+        let to_shell = shell.clone();
+        weather.root.connect_clicked(move |_| {
+            // Fails only during shutdown.
+            let _ = to_shell.send(Msg::WeatherClicked);
+        });
         root.append(&top);
 
         let calendar = Calendar::new(Local::now().date_naive());
         root.append(&calendar.root);
         let media = MediaCard::new(shell);
         root.append(&media.root);
+
+        let scrolled = gtk::ScrolledWindow::new();
+        scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scrolled.set_propagate_natural_height(true);
+        scrolled.set_child(Some(&root));
+        let forecast = ForecastPage::new(shell);
+        let pages = gtk::Stack::new();
+        pages.set_hexpand(true);
+        pages.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
+        pages.add_named(&scrolled, Some(MAIN));
+        pages.add_named(&forecast.root, Some(FORECAST));
+        let back = pages.downgrade();
+        forecast.back.connect_clicked(move |_| {
+            if let Some(pages) = back.upgrade() {
+                go_back(&pages);
+            }
+        });
+        // Back on the card, if the keyboard was on the other page.
+        let card = weather.root.downgrade();
+        pages.connect_visible_child_name_notify(move |pages| {
+            if let Some(card) = card.upgrade()
+                && pages.visible_child_name().as_deref() == Some(MAIN)
+                && pages.is_mapped()
+            {
+                card.grab_focus();
+            }
+        });
         Self {
-            root,
+            pages,
+            scrolled,
             now: Rc::new(Now {
                 card: clock,
                 time,
@@ -154,6 +209,7 @@ impl Side {
                 date,
                 other,
                 weather,
+                forecast,
                 calendar,
                 half_days: Cell::new(false),
                 zone: RefCell::default(),
@@ -165,10 +221,10 @@ impl Side {
 
     /// The hours are counted as on the bar's clock.
     pub fn configure(&self, clock: &halfling_config::Clock, units: WeatherUnits) {
+        let (units, half_days) = (Units::of(units), strftime::has_half_days(&clock.format));
         self.now.weather.configure(units);
-        self.now
-            .half_days
-            .set(strftime::has_half_days(&clock.format));
+        self.now.forecast.configure(units, half_days);
+        self.now.half_days.set(half_days);
         let old = self.now.zone.replace(clock.timezone.clone());
         if !clock.timezone.is_empty() && old != clock.timezone && !zone::exists(&clock.timezone) {
             log::warn!("there is no time zone {}", clock.timezone);
@@ -176,9 +232,13 @@ impl Side {
         self.now.show();
     }
 
-    /// The panel opens: at today.
+    /// The panel opens: at today, and the first page.
     pub fn open(&mut self, media: &State, weather: &halfling_services::weather::State) {
+        self.pages
+            .set_visible_child_full(MAIN, gtk::StackTransitionType::None);
+        self.scrolled.vadjustment().set_value(0.0);
         self.now.weather.show(weather);
+        self.now.forecast.show(weather);
         self.now.show();
         self.now.calendar.go_to_today();
         self.media.show(media);
@@ -194,6 +254,17 @@ impl Side {
 
     pub fn show_weather(&self, weather: &halfling_services::weather::State) {
         self.now.weather.show(weather);
+        self.now.forecast.show(weather);
+        if weather.place.is_none() {
+            go_back(&self.pages);
+        }
+    }
+
+    /// Turns to the forecast.
+    pub fn show_forecast(&self) {
+        self.now.forecast.to_top();
+        self.pages.set_visible_child_name(FORECAST);
+        self.now.forecast.back.grab_focus();
     }
 
     pub fn show_media(&self, media: &State) {

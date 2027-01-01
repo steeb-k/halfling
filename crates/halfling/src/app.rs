@@ -103,6 +103,10 @@ pub enum Msg {
     WeatherChanged,
     /// The weather in the panel was pressed.
     WeatherClicked,
+    /// Its settings were asked for.
+    WeatherSettings,
+    /// The link to where it is from was.
+    WeatherSource,
     /// The bar's clock, with its bell, was pressed, then clicked.
     NotificationsPressed,
     NotificationsClicked,
@@ -478,7 +482,14 @@ impl SimpleComponent for Shell {
             Msg::Notification(message) => self.notification_asked(message),
             Msg::MediaChanged => self.center.show_media(&self.services.media.state()),
             Msg::WeatherChanged => self.center.show_weather(&self.services.weather.state()),
-            Msg::WeatherClicked => {
+            Msg::WeatherClicked if self.config.weather.place().is_some() => {
+                self.center.show_forecast();
+            }
+            Msg::WeatherSource => {
+                self.center.hide();
+                session::open_link(&self.niri, halfling_services::weather::SOURCE);
+            }
+            Msg::WeatherClicked | Msg::WeatherSettings => {
                 self.center.hide();
                 if let Response::Error { message } =
                     self.open_settings(Some(SettingsPage::Clock), &[])

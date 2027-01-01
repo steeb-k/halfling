@@ -10,6 +10,7 @@ use std::ffi::OsStr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use chrono::{NaiveDate, NaiveDateTime, TimeDelta, Utc};
 use serde::Deserialize;
 
 use crate::store::Store;
@@ -22,6 +23,9 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The longest answer read, in bytes.
 const MOST: usize = 128 * 1024;
 const MOST_TEXT: usize = 80;
+/// How far ahead to ask for.
+const HOURS: usize = 24;
+const DAYS: usize = 7;
 /// What to credit, and where it is.
 pub const SOURCE: &str = "https://open-meteo.com/";
 
@@ -33,15 +37,63 @@ pub struct Place {
 }
 
 /// Temperatures are in degrees Celsius.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Reading {
     pub temperature: f64,
     pub high: Option<f64>,
     pub low: Option<f64>,
     pub sky: Sky,
     pub day: bool,
+    /// What it feels like.
+    pub apparent: Option<f64>,
+    /// In percent.
+    pub humidity: Option<f64>,
+    /// In kilometers an hour.
+    pub wind: Option<f64>,
+    /// Where the wind comes from, in degrees from north.
+    pub wind_from: Option<f64>,
+    /// At sea level, in hectopascals.
+    pub pressure: Option<f64>,
+    /// In meters.
+    pub visibility: Option<f64>,
+    /// How far the clocks of the place are ahead of UTC.
+    pub offset: TimeDelta,
+    /// The next day, hour by hour, by the clocks of the place.
+    pub hours: Vec<Hour>,
+    /// From the day it was asked for, in order.
+    pub days: Vec<Day>,
     /// When it was asked for.
     pub at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hour {
+    pub at: NaiveDateTime,
+    pub temperature: f64,
+    pub sky: Sky,
+    pub day: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Day {
+    pub date: NaiveDate,
+    pub sky: Sky,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    /// How likely rain or snow is, in percent.
+    pub chance: Option<f64>,
+    /// How much of it comes down, in millimeters.
+    pub precipitation: Option<f64>,
+    pub uv: Option<f64>,
+    /// Sunrise and sunset, where the sun does both.
+    pub sun: Option<(NaiveDateTime, NaiveDateTime)>,
+}
+
+impl Reading {
+    /// What the clocks of the place show.
+    pub fn now_there(&self) -> NaiveDateTime {
+        Utc::now().naive_utc() + self.offset
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -168,7 +220,11 @@ fn get(url: &str, then: impl FnOnce(Result<String, String>) + 'static) {
 struct Forecast {
     current: Current,
     #[serde(default)]
+    hourly: Hourly,
+    #[serde(default)]
     daily: Daily,
+    #[serde(default)]
+    utc_offset_seconds: i32,
 }
 
 #[derive(Deserialize)]
@@ -176,22 +232,98 @@ struct Current {
     temperature_2m: f64,
     weather_code: u32,
     is_day: u8,
+    apparent_temperature: Option<f64>,
+    relative_humidity_2m: Option<f64>,
+    wind_speed_10m: Option<f64>,
+    wind_direction_10m: Option<f64>,
+    pressure_msl: Option<f64>,
+    visibility: Option<f64>,
+}
+
+/// A list for each thing, all in the order of `time`.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Hourly {
+    time: Vec<String>,
+    temperature_2m: Vec<Option<f64>>,
+    weather_code: Vec<Option<u32>>,
+    is_day: Vec<Option<u8>>,
 }
 
 #[derive(Default, Deserialize)]
+#[serde(default)]
 struct Daily {
-    #[serde(default)]
+    time: Vec<String>,
+    weather_code: Vec<Option<u32>>,
     temperature_2m_max: Vec<Option<f64>>,
-    #[serde(default)]
     temperature_2m_min: Vec<Option<f64>>,
+    precipitation_probability_max: Vec<Option<f64>>,
+    precipitation_sum: Vec<Option<f64>>,
+    uv_index_max: Vec<Option<f64>>,
+    sunrise: Vec<Option<String>>,
+    sunset: Vec<Option<String>>,
+}
+
+/// As it writes times: without seconds or zone.
+fn time(text: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M").ok()
+}
+
+fn nth<T: Clone>(list: &[Option<T>], at: usize) -> Option<T> {
+    list.get(at).cloned().flatten()
+}
+
+impl Hourly {
+    fn read(&self) -> Vec<Hour> {
+        let hour = |(at, text): (usize, &String)| {
+            Some(Hour {
+                at: time(text)?,
+                temperature: nth(&self.temperature_2m, at)?,
+                sky: Sky::from_code(nth(&self.weather_code, at)?),
+                day: nth(&self.is_day, at) != Some(0),
+            })
+        };
+        let hours = self.time.iter().enumerate().take(HOURS);
+        hours.filter_map(hour).collect()
+    }
+}
+
+impl Daily {
+    fn read(&self) -> Vec<Day> {
+        let day = |(at, text): (usize, &String)| {
+            let date: NaiveDate = text.parse().ok()?;
+            let sun = |list: &[Option<String>]| {
+                // There is a made up time of another day where it does not.
+                time(&nth(list, at)?).filter(|time| time.date() == date)
+            };
+            Some(Day {
+                date,
+                sky: Sky::from_code(nth(&self.weather_code, at)?),
+                high: nth(&self.temperature_2m_max, at),
+                low: nth(&self.temperature_2m_min, at),
+                chance: nth(&self.precipitation_probability_max, at),
+                precipitation: nth(&self.precipitation_sum, at),
+                uv: nth(&self.uv_index_max, at),
+                sun: sun(&self.sunrise)
+                    .zip(sun(&self.sunset))
+                    .filter(|(up, down)| up < down),
+            })
+        };
+        let days = self.time.iter().enumerate().take(DAYS);
+        days.filter_map(day).collect()
+    }
 }
 
 /// To about a kilometer: the weather is no finer.
 fn forecast_url(place: &Place) -> String {
     format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.2}&longitude={:.2}\
-         &current=temperature_2m,weather_code,is_day\
-         &daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto",
+         &current=temperature_2m,weather_code,is_day,apparent_temperature,\
+         relative_humidity_2m,wind_speed_10m,wind_direction_10m,pressure_msl,visibility\
+         &hourly=temperature_2m,weather_code,is_day&forecast_hours={HOURS}\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,\
+         precipitation_probability_max,precipitation_sum,uv_index_max,sunrise,sunset\
+         &forecast_days={DAYS}&timezone=auto",
         place.latitude, place.longitude
     )
 }
@@ -205,6 +337,15 @@ fn read_forecast(text: &str, at: Instant) -> Result<Reading, String> {
         low: first(&forecast.daily.temperature_2m_min),
         sky: Sky::from_code(forecast.current.weather_code),
         day: forecast.current.is_day != 0,
+        apparent: forecast.current.apparent_temperature,
+        humidity: forecast.current.relative_humidity_2m,
+        wind: forecast.current.wind_speed_10m,
+        wind_from: forecast.current.wind_direction_10m,
+        pressure: forecast.current.pressure_msl,
+        visibility: forecast.current.visibility,
+        offset: TimeDelta::seconds(forecast.utc_offset_seconds.into()),
+        hours: forecast.hourly.read(),
+        days: forecast.daily.read(),
         at,
     })
 }
@@ -406,6 +547,15 @@ mod tests {
                 low: None,
                 sky: Sky::Snow,
                 day: false,
+                apparent: None,
+                humidity: None,
+                wind: None,
+                wind_from: None,
+                pressure: None,
+                visibility: None,
+                offset: TimeDelta::zero(),
+                hours: Vec::new(),
+                days: Vec::new(),
                 at: now,
             }
         );
@@ -415,6 +565,37 @@ mod tests {
         for text in ["", "{}", "<html>", r#"{"error":true,"reason":"no"}"#] {
             assert!(read_forecast(text, now).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn the_days_and_hours_are_read() {
+        let text = r#"{"utc_offset_seconds":-25200,
+            "current":{"temperature_2m":4,"weather_code":3,"is_day":1,"apparent_temperature":1.5,
+                "relative_humidity_2m":40,"wind_speed_10m":12.3,"wind_direction_10m":315,
+                "pressure_msl":1013.2,"visibility":24140},
+            "hourly":{"time":["2027-01-01T16:00","2027-01-01T17:00","?"],
+                "temperature_2m":[4,null,3],"weather_code":[3,3,3],"is_day":[1,0,0]},
+            "daily":{"time":["2027-01-01","2027-01-02","2027-01-03"],"weather_code":[3,71,null],
+                "temperature_2m_max":[5,1],"temperature_2m_min":[-4,-9],
+                "precipitation_probability_max":[10,null],"precipitation_sum":[0,2.5],
+                "uv_index_max":[1.9,2],
+                "sunrise":["2027-01-01T07:20","2027-01-02T00:00"],
+                "sunset":["2027-01-01T16:45","2027-01-03T00:00"]}}"#;
+        let reading = read_forecast(text, Instant::now()).unwrap();
+        assert_eq!(reading.offset, TimeDelta::hours(-7));
+        assert_eq!(reading.visibility, Some(24140.0));
+        // What has a gap in what matters is left out.
+        assert_eq!(reading.hours.len(), 1);
+        assert_eq!(reading.hours[0].at, time("2027-01-01T16:00").unwrap());
+        assert_eq!(reading.days.len(), 2);
+        assert_eq!(
+            reading.days[0].sun.unwrap().0,
+            time("2027-01-01T07:20").unwrap()
+        );
+        let second = &reading.days[1];
+        assert_eq!((second.sky, second.low), (Sky::Snow, Some(-9.0)));
+        // A day on which the sun does not set.
+        assert_eq!((second.chance, second.sun), (None, None));
     }
 
     #[test]

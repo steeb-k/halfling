@@ -41,13 +41,13 @@ pub const SETTINGS: &[Setting] = &[
 
 pub const UNITS: &[Setting] = &[Setting {
     key: &["weather", "units"],
-    title: "Temperatures",
-    subtitle: "Automatic is as the region has it",
+    title: "Units",
+    subtitle: "Automatic is what the region uses",
     kind: Kind::Choice {
         options: Options::Fixed(&[
             ("auto", "Automatic"),
-            ("celsius", "Celsius"),
-            ("fahrenheit", "Fahrenheit"),
+            ("celsius", "Celsius, metric"),
+            ("fahrenheit", "Fahrenheit, miles and inches"),
         ]),
         get: |config| {
             match config.weather.units {

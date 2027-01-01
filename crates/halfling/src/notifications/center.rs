@@ -19,7 +19,7 @@ use relm4::adw;
 use super::card::Card;
 use super::{NotificationMsg, send};
 use crate::app::Msg;
-use crate::clock_panel::{self, Side, TARGET};
+use crate::clock_panel::{self, Side, TARGET, go_back};
 use crate::layer::{self, KeyboardMode, Layer, Zone};
 use crate::panels::clock_edges;
 
@@ -158,8 +158,6 @@ pub struct NotificationCenter {
     /// The applications all of whose notifications are shown.
     unfolded: HashSet<String>,
     side: Side,
-    /// Lets the left side scroll on a low screen.
-    side_scrolled: gtk::ScrolledWindow,
     right: gtk::Box,
     /// The choice between the two on a narrow screen.
     choice: gtk::Box,
@@ -201,11 +199,6 @@ impl NotificationCenter {
         content.add_css_class("nc-content");
         let sides = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
         let side = Side::new(shell);
-        let side_scrolled = gtk::ScrolledWindow::new();
-        side_scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        side_scrolled.set_propagate_natural_height(true);
-        side_scrolled.set_hexpand(true);
-        side_scrolled.set_child(Some(&side.root));
         let right = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
 
         let choice = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -222,7 +215,7 @@ impl NotificationCenter {
         choose_calendar.set_group(Some(&choose_list));
         let wide = Rc::new(Cell::new(true));
         let to_shell = shell.clone();
-        let (list_side, clock_side, both) = (right.clone(), side_scrolled.clone(), wide.clone());
+        let (list_side, clock_side, both) = (right.clone(), side.pages.clone(), wide.clone());
         choose_list.connect_toggled(move |chosen| {
             if !both.get() {
                 list_side.set_visible(chosen.is_active());
@@ -231,7 +224,7 @@ impl NotificationCenter {
             }
         });
         content.append(&choice);
-        sides.append(&side_scrolled);
+        sides.append(&side.pages);
         sides.append(&right);
         content.append(&sides);
 
@@ -292,8 +285,12 @@ impl NotificationCenter {
         let to_shell = shell.clone();
         let shown = Rc::downgrade(&cards);
         let own = window.downgrade();
+        let pages = side.pages.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| match key {
             gdk::Key::Escape => {
+                if pages.upgrade().is_some_and(|pages| go_back(&pages)) {
+                    return glib::Propagation::Stop;
+                }
                 send(&to_shell, NotificationMsg::Close);
                 glib::Propagation::Stop
             }
@@ -341,7 +338,6 @@ impl NotificationCenter {
             groups: Vec::new(),
             unfolded: HashSet::new(),
             side,
-            side_scrolled,
             right,
             choice,
             choose_list,
@@ -384,8 +380,8 @@ impl NotificationCenter {
         } else {
             fit.list
         };
-        self.side_scrolled.set_width_request(side);
-        self.side_scrolled.set_max_content_height(fit.height);
+        self.side.pages.set_width_request(side);
+        self.side.scrolled.set_max_content_height(fit.height);
         self.right.set_width_request(fit.list);
         // Beside the clock the list is as tall as that; alone, as it needs.
         self.scrolled.set_propagate_natural_height(!fit.wide);
@@ -408,7 +404,7 @@ impl NotificationCenter {
         }
         let wide = self.wide.get();
         self.right.set_visible(wide || list);
-        self.side_scrolled.set_visible(wide || !list);
+        self.side.pages.set_visible(wide || !list);
     }
 
     /// Opens the panel, on the output niri has focused, whose size is `screen`.
@@ -428,7 +424,6 @@ impl NotificationCenter {
             self.unfolded.clear();
             self.arrange(screen.unwrap_or((1280, 800)), list);
             self.side.open(media, weather);
-            self.side_scrolled.vadjustment().set_value(0.0);
             self.scrolled.vadjustment().set_value(0.0);
         }
         self.fill(state);
@@ -455,6 +450,13 @@ impl NotificationCenter {
     pub fn show_weather(&self, weather: &weather::State) {
         if self.visible() {
             self.side.show_weather(weather);
+        }
+    }
+
+    /// Turns from the clock to the forecast.
+    pub fn show_forecast(&self) {
+        if self.visible() {
+            self.side.show_forecast();
         }
     }
 

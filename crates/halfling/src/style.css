@@ -256,6 +256,23 @@ window.halfling-notification-center {
     font-feature-settings: "tnum";
 }
 
+.halfling-notification-center .cp-forecast {
+    padding: 10px 8px;
+}
+
+.halfling-notification-center .cp-chance {
+    color: var(--accent-color);
+}
+
+.halfling-notification-center .cp-details {
+    padding: 10px 12px;
+}
+
+.halfling-notification-center button.cp-credit {
+    font-size: 12px;
+    font-weight: normal;
+}
+
 .halfling-notification-center .cp-calendar {
     padding: 8px;
 }
