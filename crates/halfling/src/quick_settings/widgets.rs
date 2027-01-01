@@ -260,6 +260,13 @@ impl SliderRow {
         self.scale.set_value(value);
     }
 
+    /// Shows a state even under the finger: for what goes in steps, and has
+    /// each of them as soon as it is asked for.
+    pub fn snap(&self, lower: f64, upper: f64, value: f64) {
+        self.scale.set_range(lower, upper);
+        self.scale.set_value(value);
+    }
+
     /// Forgets a hold whose release will not be seen.
     pub fn reset(&self) {
         self.held.set(false);

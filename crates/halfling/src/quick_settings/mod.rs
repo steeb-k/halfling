@@ -265,18 +265,14 @@ impl QuickSettings {
         window.set_title(Some("halfling quick settings"));
         window.update_property(&[Property::Label("Quick settings")]);
         layer::margin(&window, &layer::ALL, MARGIN);
-        // So that it shrinks again when the power menu closes.
+        // So that it shrinks again when a list closes.
         window.set_resizable(false);
         // The compositor closes it when its monitor goes; it is used again.
         window.set_hide_on_close(true);
 
-        // The power menu brings its own space, so that none is left when it is
-        // closed.
-        let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        surface.add_css_class("qs-content");
-        surface.set_width_request(WIDTH);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        surface.append(&content);
+        content.add_css_class("qs-content");
+        content.set_width_request(WIDTH);
 
         // Header: whose it is, then the buttons.
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -292,7 +288,7 @@ impl QuickSettings {
             send(&to_shell, PanelMsg::Session(SessionAction::Lock));
         });
         header.append(&lock);
-        let power = PowerSection::new(shell);
+        let power = PowerSection::new(shell, &content);
         header.append(&power.button);
         content.append(&header);
         let question = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -362,36 +358,43 @@ impl QuickSettings {
         message.set_ellipsize(gtk::pango::EllipsizeMode::End);
         message.set_visible(false);
         content.append(&message);
-        surface.append(&power.revealer);
 
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroller.set_propagate_natural_height(true);
         scroller.set_propagate_natural_width(true);
-        scroller.set_child(Some(&surface));
+        scroller.set_child(Some(&power.pages));
         // The card is the part that stays: cut off by its own corners.
         scroller.add_css_class("qs-card");
         scroller.set_overflow(gtk::Overflow::Hidden);
         window.set_child(Some(&scroller));
         // What was just opened is brought into view, on a screen too low.
-        for opened in [&lists.widget, &power.revealer] {
-            let view = scroller.downgrade();
-            opened.connect_child_revealed_notify(move |opened| {
-                if opened.is_child_revealed()
-                    && let Some(view) = view.upgrade()
-                {
-                    bring_into_view(&view, opened);
-                }
-            });
-        }
+        let view = scroller.downgrade();
+        lists.widget.connect_child_revealed_notify(move |opened| {
+            if opened.is_child_revealed()
+                && let Some(view) = view.upgrade()
+            {
+                bring_into_view(&view, opened);
+            }
+        });
+        // The power page starts at its top.
+        let view = scroller.downgrade();
+        power.pages.connect_visible_child_notify(move |_| {
+            if let Some(view) = view.upgrade() {
+                view.vadjustment().set_value(0.0);
+            }
+        });
         window.set_application(Some(&relm4::main_application()));
 
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let to_shell = shell.clone();
+        let pages = Rc::downgrade(&power);
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
-                send(&to_shell, PanelMsg::Close);
+                if !pages.upgrade().is_some_and(|power| power.back()) {
+                    send(&to_shell, PanelMsg::Close);
+                }
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -514,7 +517,7 @@ impl QuickSettings {
     }
 
     /// Opens the panel, on the output niri has focused, or with `power` also
-    /// expands the power menu of an open one.
+    /// goes to the power menu of an open one.
     pub fn show(&mut self, power: bool) {
         if !self.visible() {
             self.power.close();
@@ -584,6 +587,8 @@ impl QuickSettings {
             self.question.remove(&child);
         }
         if let Some(question) = question {
+            // It is on the panel's own page.
+            self.power.close();
             self.question.append(&prompt::card(question, chosen));
         }
         self.question.set_visible(question.is_some());
@@ -660,7 +665,7 @@ impl QuickSettings {
         let state = &self.backlight;
         self.brightness.row.set_visible(state.available);
         if state.available {
-            self.brightness.set(
+            self.brightness.snap(
                 f64::from(self.brightness_min),
                 100.0,
                 (state.level * 100.0).round(),

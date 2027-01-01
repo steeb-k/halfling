@@ -1,4 +1,5 @@
-//! The power menu and its confirmation.
+//! The power menu and its confirmation, on a page of their own beside the
+//! panel's.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,6 +11,7 @@ use gtk::prelude::*;
 use halfling_screen::Confirmation;
 
 use super::model::PowerMenu;
+use super::widgets::icon_button;
 use super::{PanelMsg, TARGET, send};
 use crate::app::Msg;
 use crate::session::SessionAction;
@@ -22,6 +24,9 @@ const ROWS: [(SessionAction, &str); 4] = [
     (SessionAction::LogOut, "Log Out"),
 ];
 
+const MAIN: &str = "main";
+const POWER: &str = "power";
+
 fn question(action: SessionAction) -> (&'static str, &'static str) {
     match action {
         SessionAction::Restart => ("Restart the computer?", "Restart"),
@@ -33,8 +38,9 @@ fn question(action: SessionAction) -> (&'static str, &'static str) {
 
 pub struct PowerSection {
     /// The header's Power button.
-    pub button: gtk::ToggleButton,
-    pub revealer: gtk::Revealer,
+    pub button: gtk::Button,
+    /// The panel's page and this one.
+    pub pages: gtk::Stack,
     menu: gtk::Box,
     rows: Vec<(SessionAction, gtk::Button)>,
     confirmation: Confirmation,
@@ -42,13 +48,9 @@ pub struct PowerSection {
 }
 
 impl PowerSection {
-    pub fn new(shell: &relm4::Sender<Msg>) -> Rc<Self> {
-        let button = gtk::ToggleButton::new();
-        button.set_icon_name("system-shutdown-symbolic");
-        button.add_css_class("circular");
-        button.set_size_request(TARGET, TARGET);
-        button.set_tooltip_text(Some("Power"));
-        button.update_property(&[Property::Label("Power")]);
+    /// `main` is the panel's own page.
+    pub fn new(shell: &relm4::Sender<Msg>, main: &impl IsA<gtk::Widget>) -> Rc<Self> {
+        let button = icon_button("system-shutdown-symbolic", "Power");
 
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let rows: Vec<_> = ROWS
@@ -69,16 +71,26 @@ impl PowerSection {
         let confirmation = Confirmation::new();
         confirmation.question.set_wrap(true);
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.add_css_class("qs-power");
-        content.append(&menu);
-        content.append(&confirmation.root);
-        let revealer = gtk::Revealer::new();
-        revealer.set_child(Some(&content));
+        let header = gtk::CenterBox::new();
+        let back = icon_button("go-previous-symbolic", "Back");
+        header.set_start_widget(Some(&back));
+        let title = gtk::Label::new(Some("Power"));
+        title.add_css_class("heading");
+        header.set_center_widget(Some(&title));
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        page.add_css_class("qs-content");
+        page.append(&header);
+        page.append(&menu);
+        page.append(&confirmation.root);
+        // As tall as the panel's own page, which then does not change size.
+        let pages = gtk::Stack::new();
+        pages.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
+        pages.add_named(main, Some(MAIN));
+        pages.add_named(&page, Some(POWER));
 
         let section = Rc::new(Self {
             button,
-            revealer,
+            pages,
             rows,
             menu,
             confirmation,
@@ -89,7 +101,13 @@ impl PowerSection {
         let weak = Rc::downgrade(&section);
         section.button.connect_clicked(move |_| {
             if let Some(section) = weak.upgrade() {
-                section.change(PowerMenu::toggle);
+                section.open();
+            }
+        });
+        let weak = Rc::downgrade(&section);
+        back.connect_clicked(move |_| {
+            if let Some(section) = weak.upgrade() {
+                section.back();
             }
         });
         for (action, row) in &section.rows {
@@ -113,8 +131,7 @@ impl PowerSection {
         let weak = Rc::downgrade(&section);
         section.confirmation.cancel.connect_clicked(move |_| {
             if let Some(section) = weak.upgrade() {
-                let asked = section.change(PowerMenu::cancel);
-                section.focus_row(asked);
+                section.back();
             }
         });
         let weak = Rc::downgrade(&section);
@@ -140,8 +157,12 @@ impl PowerSection {
 
     fn apply(&self) {
         let state = self.state.get();
-        self.button.set_active(state != PowerMenu::Closed);
-        self.revealer.set_reveal_child(state != PowerMenu::Closed);
+        self.pages
+            .set_visible_child_name(if state == PowerMenu::Closed {
+                MAIN
+            } else {
+                POWER
+            });
         match state {
             PowerMenu::Confirming(action, _) => {
                 let (question, name) = question(action);
@@ -157,10 +178,27 @@ impl PowerSection {
         }
     }
 
-    /// Expands the menu and puts the keyboard on its first row.
+    /// Goes to the menu and puts the keyboard on its first row.
     pub fn open(&self) {
         self.change(|menu| *menu = PowerMenu::Open);
         self.focus_row(None);
+    }
+
+    /// One step back: from the question to the menu, from that to the panel.
+    /// False if there is none.
+    pub fn back(&self) -> bool {
+        match self.state.get() {
+            PowerMenu::Closed => return false,
+            PowerMenu::Open => {
+                self.close();
+                self.button.grab_focus();
+            }
+            PowerMenu::Confirming(..) => {
+                let asked = self.change(PowerMenu::cancel);
+                self.focus_row(asked);
+            }
+        }
+        true
     }
 
     /// Back to the row that was asked about, not the first: pressing Enter

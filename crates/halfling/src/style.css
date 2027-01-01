@@ -115,10 +115,6 @@ window.halfling-quick-settings {
     box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
 }
 
-.halfling-quick-settings .qs-power {
-    margin-top: 12px;
-}
-
 /* A tile, with its icon inset: that is what is lit while the thing is on. */
 .halfling-quick-settings .qs-tile {
     padding: 6px;

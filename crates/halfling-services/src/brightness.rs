@@ -187,11 +187,11 @@ impl Brightness {
     }
 }
 
-/// `actual_brightness` is what the screen is doing, where the driver has it.
+/// What the backlight was last set to. Not `actual_brightness`: some drivers
+/// have a curve of their own between the two, or fade, and the level would go
+/// somewhere else a moment after it was chosen.
 fn current(root: &Path, device: &str) -> Option<u32> {
-    let device = root.join(device);
-    read_number(&device.join("actual_brightness"))
-        .or_else(|| read_number(&device.join("brightness")))
+    read_number(&root.join(device).join("brightness"))
 }
 
 fn state_of(device: &Device, raw: u32) -> State {
@@ -217,20 +217,23 @@ fn read(inner: &Inner) -> State {
     state_of(&device, raw)
 }
 
-/// Follows changes made elsewhere. The kernel notifies `actual_brightness`.
+/// Follows changes made elsewhere: the kernel notifies `actual_brightness` of
+/// those by the firmware, and other programs write `brightness`.
 fn watch(inner: &Rc<Inner>) {
     let Some(device) = find(&inner.root) else {
         return;
     };
-    let file = gio::File::for_path(inner.root.join(device.name).join("actual_brightness"));
-    match file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
-        Ok(monitor) => {
-            monitor.set_rate_limit(50);
-            let changed = inner.store.notifier();
-            monitor.connect_changed(move |_, _, _, _| changed());
-            inner.monitors.borrow_mut().push(monitor);
+    for name in ["actual_brightness", "brightness"] {
+        let file = gio::File::for_path(inner.root.join(&device.name).join(name));
+        match file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
+            Ok(monitor) => {
+                monitor.set_rate_limit(50);
+                let changed = inner.store.notifier();
+                monitor.connect_changed(move |_, _, _, _| changed());
+                inner.monitors.borrow_mut().push(monitor);
+            }
+            Err(error) => log::warn!("cannot watch the backlight: {error}"),
         }
-        Err(error) => log::warn!("cannot watch the backlight: {error}"),
     }
 }
 
@@ -286,11 +289,10 @@ mod tests {
                 failed();
                 return;
             }
-            fs::write(
-                self.root.join(device).join("actual_brightness"),
-                raw.to_string(),
-            )
-            .unwrap();
+            let device = self.root.join(device);
+            fs::write(device.join("brightness"), raw.to_string()).unwrap();
+            // As a driver with a curve of its own has it.
+            fs::write(device.join("actual_brightness"), (raw / 2).to_string()).unwrap();
         }
     }
 
