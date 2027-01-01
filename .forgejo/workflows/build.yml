@@ -54,26 +54,18 @@ jobs:
           echo "kept in $keep:"
           ls -1t "$keep"
 
-      # STABLE_KEY is the private half of a deploy key that may write to the
-      # repository on GitHub. Without it the build still counts.
+      # The token is the one every run gets for its own repository; nothing has
+      # to be set up. Mirrors of the repository carry `stable` along.
       - name: Move stable here
         env:
-          STABLE_KEY: ${{ secrets.STABLE_KEY }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          TOKEN: ${{ github.token }}
         run: |
           set -eu
-          if [ -z "$STABLE_KEY" ]; then
-            echo "No STABLE_KEY secret: stable stays where it is."
-            exit 0
-          fi
-          scratch=$(mktemp -d)
-          trap 'rm -rf "$scratch"' EXIT
-          (umask 077; printf '%s\n' "$STABLE_KEY" | tr -d '\r' > "$scratch/key")
-          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$scratch/hosts"
-          ssh=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#openssh.out)/bin/ssh
-          export GIT_SSH_COMMAND="$ssh -i $scratch/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$scratch/hosts -o StrictHostKeyChecking=yes"
-          repo=git@github.com:steeb-k/halfling.git
-          if git fetch -q "$repo" stable 2>/dev/null && git merge-base --is-ancestor HEAD FETCH_HEAD; then
+          auth="Authorization: token $TOKEN"
+          if git -c http.extraHeader="$auth" fetch -q "$REPO" stable 2>/dev/null \
+            && git merge-base --is-ancestor HEAD FETCH_HEAD; then
             echo "stable is already here, or further."
             exit 0
           fi
-          git push "$repo" HEAD:refs/heads/stable
+          git -c http.extraHeader="$auth" push "$REPO" HEAD:refs/heads/stable
