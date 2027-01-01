@@ -85,3 +85,9 @@ window.halfling-generated label.warning {
     min-width: 44px;
     min-height: 44px;
 }
+
+/* These add padding of their own. */
+.halfling-corner > dropdown > button,
+.halfling-corner popover button {
+    min-height: 34px;
+}

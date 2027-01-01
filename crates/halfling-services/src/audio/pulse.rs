@@ -322,16 +322,25 @@ pub(super) fn read_message(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>
     Ok((descriptor.channel == u32::MAX).then_some(message))
 }
 
+/// How long a cookie is. A server refuses a connection that brings any other
+/// length, before it looks at who is asking.
+const COOKIE: usize = 256;
+
+/// What to bring as the cookie. A new account has no file until some program of
+/// PulseAudio's own has run: zeros do, as the server knows its own user.
+fn cookie_of(file: Option<Vec<u8>>) -> Vec<u8> {
+    file.filter(|cookie| cookie.len() == COOKIE)
+        .unwrap_or_else(|| vec![0; COOKIE])
+}
+
 /// Says who we are, and returns the protocol version both sides speak.
 pub(super) fn handshake(stream: &mut UnixStream) -> io::Result<u16> {
-    let cookie = pulseaudio::cookie_path_from_env()
-        .and_then(|path| std::fs::read(path).ok())
-        .unwrap_or_default();
+    let cookie = pulseaudio::cookie_path_from_env().and_then(|path| std::fs::read(path).ok());
     let auth = Command::Auth(protocol::AuthParams {
         version: protocol::MAX_VERSION,
         supports_shm: false,
         supports_memfd: false,
-        cookie,
+        cookie: cookie_of(cookie),
     });
     protocol::write_command_message(stream, 0, &auth, protocol::MAX_VERSION).map_err(invalid)?;
     let reply: protocol::AuthReply = answer(stream, protocol::MAX_VERSION)?;
@@ -836,6 +845,15 @@ mod tests {
         session
             .handle(&reply(seqs[1], &source(monitor_of)))
             .unwrap()
+    }
+
+    #[test]
+    fn an_account_without_a_cookie_brings_one_of_the_right_length() {
+        let own: Vec<u8> = (0..=255).collect();
+        assert_eq!(cookie_of(Some(own.clone())), own);
+        for file in [None, Some(Vec::new()), Some(vec![7; 255])] {
+            assert_eq!(cookie_of(file), vec![0; 256]);
+        }
     }
 
     #[test]
