@@ -46,7 +46,7 @@ Remove the `#` in front of the line, and rebuild.
 | Option | |
 |---|---|
 | `programs.halfling.biometrics.fingerprint.enable` | the fingerprint reader; NixOS offers it for `sudo` and login too |
-| `programs.halfling.greeter.enable` | halfling's login screen, in place of yours; do this last |
+| `programs.halfling.greeter.enable` | halfling's login screen, in place of yours; do this last, and turn GDM (or SDDM, LightDM) off |
 | `programs.halfling.plymouth.enable` | the boot splash; see below |
 
 niri has halfling's patches by default, which the touchpad gestures and some

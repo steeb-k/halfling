@@ -57,6 +57,20 @@ let
       services.displayManager.gdm.enable = true;
     }
   ];
+  # One at a time: nixpkgs refuses the two together.
+  beside =
+    other:
+    evaluate [
+      other
+      {
+        programs.halfling.greeter.enable = true;
+        services.xserver.enable = true;
+      }
+    ];
+  sddm = beside { services.displayManager.sddm.enable = true; };
+  lightdm = beside { services.xserver.displayManager.lightdm.enable = true; };
+  greeter = evaluate [ { programs.halfling.greeter.enable = true; } ];
+  twice = name: config: lib.any (lib.hasInfix "Turn ${name} off") config.warnings;
   bad = evaluate [
     {
       programs.halfling.plymouth.enable = true;
@@ -87,6 +101,14 @@ let
       "own log level wins" = own.boot.consoleLogLevel == 6;
       "greetd over GDM: somebody ends the splash" =
         lib.elem "multi-user.target" gdm.systemd.services.plymouth-quit.wantedBy;
+      "GDM beside the login screen: warned" = twice "GDM" gdm;
+      "SDDM and LightDM beside it: warned" = twice "SDDM" sddm && twice "LightDM" lightdm;
+      "the login screen alone: no warning" =
+        lib.all (name: !twice name greeter) [
+          "GDM"
+          "SDDM"
+          "LightDM"
+        ];
       "bad accent refused" = lib.any (lib.hasInfix "appearance.accent") (failed bad);
     }
   );

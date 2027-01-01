@@ -402,6 +402,23 @@ in
     })
 
     (lib.mkIf cfg.greeter.enable {
+      # A warning, as the combination does boot. `or false`: a nixpkgs without
+      # one of these options must still evaluate.
+      warnings =
+        lib.mapAttrsToList
+          (name: _: ''
+            Two login screens are enabled: halfling's (programs.halfling.greeter.enable) and ${name}.
+            ${name} takes over parts of the boot sequence even while greetd shows the login screen.
+            Turn ${name} off.
+          '')
+          (
+            lib.filterAttrs (_: enabled: enabled) {
+              GDM = config.services.displayManager.gdm.enable or false;
+              SDDM = config.services.displayManager.sddm.enable or false;
+              LightDM = config.services.xserver.displayManager.lightdm.enable or false;
+            }
+          );
+
       assertions = [
         {
           assertion = cfg.enable;
