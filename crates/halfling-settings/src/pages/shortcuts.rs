@@ -17,7 +17,7 @@ use crate::store::Store;
 
 pub const SETTINGS: &[Setting] = &[Setting {
     key: &["niri", "misc", "hotkey_overlay_at_startup"],
-    title: "Show niri's list of shortcuts at startup",
+    title: "Show the list of shortcuts at startup",
     subtitle: "",
     kind: Kind::Switch {
         get: |config| config.niri.misc.hotkey_overlay_at_startup,

@@ -34,13 +34,16 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["notifications", "timeout_ms"],
         title: "Timeout",
-        subtitle: "In milliseconds; apps can override",
-        kind: Kind::Number {
+        subtitle: "Apps can ask for longer or shorter",
+        kind: Kind::Scaled {
             // The ranges the config accepts.
-            min: 500,
-            max: 600_000,
-            step: 500,
-            get: |config| config.notifications.timeout_ms,
+            min: 0.5,
+            max: 600.0,
+            step: 0.5,
+            digits: 1,
+            factor: 1000.0,
+            unit: "s",
+            get: |config| config.notifications.timeout_ms.into(),
         },
     },
     Setting {

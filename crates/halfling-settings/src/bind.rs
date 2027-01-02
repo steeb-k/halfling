@@ -61,8 +61,6 @@ impl Choice {
 /// How a row looks and what it reads and writes. Every kind has its value
 /// read by `get` from the merged config, so that a row always shows the value
 /// in effect; there is no "not set" state to show.
-// Some kinds wait for the pages that will use them.
-#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum Kind {
     /// An on/off switch.
@@ -81,15 +79,6 @@ pub enum Kind {
         /// How much one press of a button changes it.
         step: u32,
         get: fn(&Config) -> u32,
-    },
-    /// A number with decimals in a spin row. `digits` decimals are shown and
-    /// written; the value is always said, so the row always shows it.
-    Decimal {
-        min: f64,
-        max: f64,
-        step: f64,
-        digits: u32,
-        get: fn(&Config) -> f64,
     },
     /// A slider with its value written beside it, from `min` to `max`. Write
     /// `digits: 0` for a setting that is a whole number. `unit` follows the
@@ -126,16 +115,6 @@ pub enum Kind {
     Folder {
         get: fn(&Config) -> String,
     },
-    /// A picture: its file name, and a button that opens a chooser that
-    /// shows pictures. Writes the path as text; empty is no picture.
-    Picture {
-        get: fn(&Config) -> String,
-    },
-    /// A color, chosen in the system's color dialog. Writes `#rrggbb`. An
-    /// empty or unreadable value shows as black until a color is chosen.
-    ColorPicker {
-        get: fn(&Config) -> String,
-    },
     /// A dropdown whose choices are worked out when the row is built, such
     /// as the installed applications of a kind, or the sizes a screen has.
     /// `choices` gives the values and their names; `get` gives the value in
@@ -168,11 +147,6 @@ pub enum Kind {
     Text {
         get: fn(&Config) -> String,
     },
-    /// Text that names a color, with some to pick from. Prefer
-    /// [`Kind::ColorPicker`].
-    Color {
-        get: fn(&Config) -> String,
-    },
     /// The accent: swatches, and one's own from a chooser.
     Accent {
         get: fn(&Config) -> String,
@@ -195,15 +169,12 @@ impl Setting {
             Kind::Switch { get } => Scalar::Bool(get(config)),
             Kind::Choice { get, .. }
             | Kind::Text { get }
-            | Kind::Color { get }
             | Kind::Folder { get }
-            | Kind::Picture { get }
-            | Kind::ColorPicker { get }
             | Kind::Accent { get } => Scalar::Text(get(config)),
             Kind::Number { get, .. } => Scalar::Int(get(config).into()),
-            Kind::Decimal { get, digits, .. }
-            | Kind::Slider { get, digits, .. }
-            | Kind::Marks { get, digits, .. } => number(get(config), digits),
+            Kind::Slider { get, digits, .. } | Kind::Marks { get, digits, .. } => {
+                number(get(config), digits)
+            }
             Kind::Computed { get, .. } => get(config),
             Kind::Scaled { get, .. } => Scalar::Int(i64::try_from(get(config)).unwrap_or(i64::MAX)),
         })
@@ -317,38 +288,6 @@ pub fn swatch_css() -> String {
         .collect()
 }
 
-/// A button that offers the swatches; `chosen` gets the one taken.
-fn palette(title: &str, chosen: impl Fn(&str) + 'static) -> gtk::MenuButton {
-    let grid = gtk::Grid::new();
-    grid.set_row_spacing(6);
-    grid.set_column_spacing(6);
-    let popover = gtk::Popover::new();
-    let chosen = Rc::new(chosen);
-    for (at, &(color, name)) in SWATCHES.iter().enumerate() {
-        let button = gtk::Button::new();
-        button.set_size_request(44, 44);
-        button.add_css_class(&format!("swatch-{}", name.to_ascii_lowercase()));
-        button.update_property(&[gtk::accessible::Property::Label(name)]);
-        let (chosen, popover) = (chosen.clone(), popover.downgrade());
-        button.connect_clicked(move |_| {
-            if let Some(popover) = popover.upgrade() {
-                popover.popdown();
-            }
-            chosen(color);
-        });
-        grid.attach(&button, (at % 4) as i32, (at / 4) as i32, 1, 1);
-    }
-    popover.set_child(Some(&grid));
-    let button = gtk::MenuButton::new();
-    button.set_icon_name("color-select-symbolic");
-    button.set_popover(Some(&popover));
-    button.set_valign(gtk::Align::Center);
-    button.add_css_class("flat");
-    let label = format!("Pick a color for {title}");
-    button.update_property(&[gtk::accessible::Property::Label(&label)]);
-    button
-}
-
 enum Widget {
     Switch(adw::SwitchRow),
     Choice {
@@ -368,17 +307,11 @@ enum Widget {
         /// The named stops of a [`Kind::Marks`], else `None`.
         marks: Option<&'static [(&'static str, f64)]>,
     },
-    /// A folder or a picture: its name, and the button that chooses one.
+    /// A folder: its name, and the button that chooses one.
     Picker {
         row: adw::ActionRow,
         name: gtk::Label,
         button: gtk::Button,
-        /// Whether it is a folder, which is shown by its place under home.
-        folder: bool,
-    },
-    Hue {
-        row: adw::ActionRow,
-        button: gtk::ColorDialogButton,
     },
     Computed {
         row: adw::ComboRow,
@@ -410,17 +343,6 @@ fn stored(shown: f64, factor: f64) -> Scalar {
 /// What a stored number is in a unit that is `factor` stored ones.
 fn shown(stored: i64, factor: f64) -> f64 {
     stored as f64 / factor
-}
-
-/// `#rrggbb` for a color.
-fn hex(color: &gtk::gdk::RGBA) -> String {
-    let part = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        part(color.red()),
-        part(color.green()),
-        part(color.blue())
-    )
 }
 
 /// What a value that is not in a list of choices is called there.
@@ -525,8 +447,8 @@ fn slider_row(
     Widget::Slider { row, scale, marks }
 }
 
-/// A row that names a file or folder and has a button to choose another.
-fn picker_row(title: &str, folder: bool) -> Widget {
+/// A row that names a folder and has a button to choose another.
+fn picker_row(title: &str) -> Widget {
     let row = adw::ActionRow::new();
     row.set_use_markup(false);
     row.set_activatable(false);
@@ -540,12 +462,7 @@ fn picker_row(title: &str, folder: bool) -> Widget {
     button.set_valign(gtk::Align::Center);
     named(&button, &format!("Choose {title}"));
     row.add_suffix(&button);
-    Widget::Picker {
-        row,
-        name,
-        button,
-        folder,
-    }
+    Widget::Picker { row, name, button }
 }
 
 /// A folder as a person names it: "Pictures/Screenshots" under home, "Home"
@@ -560,21 +477,6 @@ fn folder_name(path: &str, home: Option<&std::ffi::OsStr>) -> String {
         Some(rest) => rest.to_string_lossy().into_owned(),
         None => path.to_string_lossy().into_owned(),
     }
-}
-
-/// A row with a button that opens the color chooser.
-fn hue_row(title: &str) -> Widget {
-    let dialog = gtk::ColorDialog::new();
-    dialog.set_title(title);
-    dialog.set_with_alpha(false);
-    let button = gtk::ColorDialogButton::new(Some(dialog));
-    button.set_valign(gtk::Align::Center);
-    named(&button, title);
-    let row = adw::ActionRow::new();
-    row.set_use_markup(false);
-    row.set_activatable(false);
-    row.add_suffix(&button);
-    Widget::Hue { row, button }
 }
 
 /// A row with its title above the swatches, which take the width.
@@ -632,9 +534,7 @@ impl Widget {
             Self::Switch(row) => row.upcast_ref(),
             Self::Choice { row, .. } | Self::Computed { row, .. } => row.upcast_ref(),
             Self::Number(row) | Self::Scaled { row, .. } => row.upcast_ref(),
-            Self::Slider { row, .. } | Self::Picker { row, .. } | Self::Hue { row, .. } => {
-                row.upcast_ref()
-            }
+            Self::Slider { row, .. } | Self::Picker { row, .. } => row.upcast_ref(),
             Self::Text(row) => row.upcast_ref(),
             Self::Accent(accent) => &accent.row,
         }
@@ -645,9 +545,7 @@ impl Widget {
             Self::Switch(row) => row.add_suffix(suffix),
             Self::Choice { row, .. } | Self::Computed { row, .. } => row.add_suffix(suffix),
             Self::Number(row) | Self::Scaled { row, .. } => row.add_suffix(suffix),
-            Self::Slider { row, .. } | Self::Picker { row, .. } | Self::Hue { row, .. } => {
-                row.add_suffix(suffix)
-            }
+            Self::Slider { row, .. } | Self::Picker { row, .. } => row.add_suffix(suffix),
             Self::Text(row) => row.add_suffix(suffix),
             Self::Accent(accent) => accent.suffixes.append(suffix),
         }
@@ -667,9 +565,7 @@ impl Widget {
             Self::Switch(row) => row.set_subtitle(&subtitle),
             Self::Choice { row, .. } | Self::Computed { row, .. } => row.set_subtitle(&subtitle),
             Self::Number(row) | Self::Scaled { row, .. } => row.set_subtitle(&subtitle),
-            Self::Slider { row, .. } | Self::Picker { row, .. } | Self::Hue { row, .. } => {
-                row.set_subtitle(&subtitle)
-            }
+            Self::Slider { row, .. } | Self::Picker { row, .. } => row.set_subtitle(&subtitle),
             Self::Text(_) | Self::Accent(_) => {}
         }
     }
@@ -713,32 +609,11 @@ impl Widget {
                     });
                 }
             }
-            (
-                Self::Picker {
-                    name,
-                    button,
-                    folder,
-                    ..
-                },
-                Some(Scalar::Text(path)),
-            ) => {
-                let shown = if *folder {
-                    folder_name(path, std::env::var_os("HOME").as_deref())
-                } else {
-                    std::path::Path::new(path)
-                        .file_name()
-                        .map_or(String::new(), |name| name.to_string_lossy().into_owned())
-                };
+            (Self::Picker { name, button, .. }, Some(Scalar::Text(path))) => {
+                let shown = folder_name(path, std::env::var_os("HOME").as_deref());
                 name.set_text(if path.is_empty() { "None" } else { &shown });
                 name.set_tooltip_text((!path.is_empty()).then_some(path.as_str()));
                 button.set_tooltip_text((!path.is_empty()).then_some(path.as_str()));
-            }
-            (Self::Hue { button, .. }, Some(Scalar::Text(text))) => {
-                let color = gtk::gdk::RGBA::parse(text)
-                    .unwrap_or_else(|_| gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 1.0));
-                if hex(&button.rgba()) != hex(&color) {
-                    button.set_rgba(&color);
-                }
             }
             // Set while it has the focus, it would offer to be applied again.
             (Self::Text(row), Some(Scalar::Text(text))) if row.text() != *text => {
@@ -828,13 +703,6 @@ impl Group {
             Kind::Number { min, max, step, .. } => {
                 Widget::Number(stepped(min.into(), max.into(), step.into(), 0))
             }
-            Kind::Decimal {
-                min,
-                max,
-                step,
-                digits,
-                ..
-            } => Widget::Number(stepped(min, max, step, digits)),
             Kind::Scaled {
                 min,
                 max,
@@ -868,9 +736,7 @@ impl Group {
                 "",
                 Some(marks),
             ),
-            Kind::Folder { .. } => picker_row(setting.title, true),
-            Kind::Picture { .. } => picker_row(setting.title, false),
-            Kind::ColorPicker { .. } => hue_row(setting.title),
+            Kind::Folder { .. } => picker_row(setting.title),
             Kind::Computed { choices, get } => {
                 let mut list = choices();
                 let current = get(&self.store.loaded().config);
@@ -893,7 +759,7 @@ impl Group {
                     values: Rc::new(list.into_iter().map(|choice| choice.value).collect()),
                 }
             }
-            Kind::Text { .. } | Kind::Color { .. } => {
+            Kind::Text { .. } => {
                 let row = adw::EntryRow::new();
                 row.set_show_apply_button(true);
                 Widget::Text(row)
@@ -950,20 +816,6 @@ impl Group {
         }
     }
 
-    /// Writes a value chosen elsewhere than in its row. No page does so now.
-    #[allow(dead_code)]
-    pub fn choose(&self, key: &'static [&'static str], value: Scalar) {
-        let bound = self
-            .rows
-            .borrow()
-            .iter()
-            .find(|bound| bound.setting.key == key)
-            .cloned();
-        if let Some(bound) = bound {
-            self.write(&bound, Some(value));
-        }
-    }
-
     fn connect(self: &Rc<Self>, bound: &Rc<Bound>) {
         let (group, row) = (Rc::downgrade(self), Rc::downgrade(bound));
         let changed = Rc::new(move |value: Option<Scalar>| {
@@ -974,18 +826,17 @@ impl Group {
             }
         });
         // A spin button held down writes once, after it stops.
-        let spin = |row: &adw::SpinRow, digits: u32| {
+        let spin = |row: &adw::SpinRow| {
             let (group, settle) = (Rc::downgrade(self), bound.settle.clone());
             let changed = changed.clone();
             row.connect_value_notify(move |row| {
                 if group.upgrade().is_none_or(|group| group.syncing.get()) {
                     return;
                 }
-                let (changed, value) = (changed.clone(), number(row.value(), digits));
+                let (changed, value) = (changed.clone(), number(row.value(), 0));
                 settle.put(move || changed(Some(value)));
             });
         };
-        let color = matches!(bound.setting.kind, Kind::Color { .. });
         match &bound.widget {
             Widget::Accent(accent) => accent.swatches.connect_chosen(move |text| {
                 changed(Some(Scalar::Text(text.to_owned())));
@@ -1009,13 +860,7 @@ impl Group {
                     }
                 });
             }
-            Widget::Number(row) => {
-                let digits = match bound.setting.kind {
-                    Kind::Decimal { digits, .. } => digits,
-                    _ => 0,
-                };
-                spin(row, digits);
-            }
+            Widget::Number(row) => spin(row),
             Widget::Scaled { row, factor } => {
                 let (group, settle) = (Rc::downgrade(self), bound.settle.clone());
                 let factor = *factor;
@@ -1049,22 +894,12 @@ impl Group {
                 });
             }
             Widget::Picker { button, .. } => {
-                let picture = matches!(bound.setting.kind, Kind::Picture { .. });
                 let title = bound.setting.title;
                 let bound = Rc::downgrade(bound);
                 button.connect_clicked(move |button| {
                     let dialog = gtk::FileDialog::new();
                     dialog.set_title(&format!("Choose {title}"));
                     dialog.set_accept_label(Some("Choose"));
-                    if picture {
-                        let filter = gtk::FileFilter::new();
-                        filter.set_name(Some("Pictures"));
-                        filter.add_mime_type("image/*");
-                        let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
-                        filters.append(&filter);
-                        dialog.set_filters(Some(&filters));
-                        dialog.set_default_filter(Some(&filter));
-                    }
                     // Where the last choice is, so that the next starts there.
                     let current = bound
                         .upgrade()
@@ -1084,26 +919,10 @@ impl Group {
                             changed(Some(Scalar::Text(path.to_string_lossy().into_owned())));
                         }
                     };
-                    if picture {
-                        dialog.open(parent.as_ref(), gtk::gio::Cancellable::NONE, chosen);
-                    } else {
-                        dialog.select_folder(parent.as_ref(), gtk::gio::Cancellable::NONE, chosen);
-                    }
-                });
-            }
-            Widget::Hue { button, .. } => {
-                button.connect_rgba_notify(move |button| {
-                    changed(Some(Scalar::Text(hex(&button.rgba()))));
+                    dialog.select_folder(parent.as_ref(), gtk::gio::Cancellable::NONE, chosen);
                 });
             }
             Widget::Text(row) => {
-                if color {
-                    let changed = changed.clone();
-                    let button = palette(bound.setting.title, move |color| {
-                        changed(Some(Scalar::Text(color.to_owned())));
-                    });
-                    row.add_suffix(&button);
-                }
                 row.connect_apply(move |row| {
                     changed(Some(Scalar::Text(row.text().into())));
                 });
@@ -1354,8 +1173,8 @@ mod tests {
     use super::*;
     use crate::pages;
 
-    /// One row of each kind that no page has yet, on keys of the right type,
-    /// so that they are read back and written like the rest.
+    /// One row of several kinds on keys of the right type, so that they are
+    /// read back and written whatever the pages use.
     const ROW_KINDS: &[Setting] = &[
         Setting {
             key: &["idle", "battery", "lock_after"],
@@ -1403,22 +1222,6 @@ mod tests {
             },
         },
         Setting {
-            key: &["wallpaper", "path"],
-            title: "A picture",
-            subtitle: "",
-            kind: Kind::Picture {
-                get: |c| c.wallpaper.path.clone(),
-            },
-        },
-        Setting {
-            key: &["wallpaper", "color"],
-            title: "A color",
-            subtitle: "",
-            kind: Kind::ColorPicker {
-                get: |c| c.wallpaper.color.clone(),
-            },
-        },
-        Setting {
             key: &["appearance", "font"],
             title: "Computed text",
             subtitle: "",
@@ -1461,13 +1264,6 @@ mod tests {
         assert_eq!(stored(5.0, 60.0), Scalar::Int(300));
         assert_eq!(stored(2.0, 1_000_000.0), Scalar::Int(2_000_000));
         assert_eq!(stored(1.5, 60.0), Scalar::Int(90));
-    }
-
-    #[test]
-    fn a_color_is_written_as_six_hex_digits() {
-        let color = gtk::gdk::RGBA::new(1.0, 0.0, 0.5, 1.0);
-        assert_eq!(hex(&color), "#ff0080");
-        assert_eq!(hex(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.3)), "#000000");
     }
 
     #[test]
@@ -1566,10 +1362,7 @@ mod tests {
                 Kind::Number { min, max, .. } => {
                     vec![Scalar::Int(min.into()), Scalar::Int(max.into())]
                 }
-                Kind::Decimal {
-                    min, max, digits, ..
-                }
-                | Kind::Slider {
+                Kind::Slider {
                     min, max, digits, ..
                 } => {
                     vec![number(min, digits), number(max, digits)]
@@ -1583,8 +1376,6 @@ mod tests {
                     vec![stored(min, factor), stored(max, factor)]
                 }
                 Kind::Folder { .. } => vec![Scalar::Text("/srv/shots".into())],
-                Kind::Picture { .. } => vec![Scalar::Text("/srv/a.png".into())],
-                Kind::ColorPicker { .. } => vec![Scalar::Text("#102030".into())],
                 Kind::Computed { choices, .. } => {
                     choices().into_iter().map(|choice| choice.value).collect()
                 }
@@ -1603,7 +1394,6 @@ mod tests {
                     Scalar::Text("Europe/Berlin".into()),
                 ],
                 Kind::Choice { .. } => vec![Scalar::Text("Some Family".into())],
-                Kind::Color { .. } => vec![Scalar::Text("#102030".into())],
                 Kind::Accent { .. } => {
                     vec![Scalar::Text("teal".into()), Scalar::Text("#102030".into())]
                 }
