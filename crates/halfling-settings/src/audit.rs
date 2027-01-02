@@ -39,8 +39,6 @@ const EXCEPTIONS: &[(&str, &str)] = &[
 /// written.
 fn sample() -> Config {
     let d = Config::default();
-    let ring = d.niri.layout.focus_ring.clone();
-    let border = d.niri.layout.border.clone();
     Config {
         power: halfling_config::Power {
             button: PowerAction::Ask,
@@ -223,7 +221,6 @@ fn sample() -> Config {
                 },
                 focus_follows_mouse: false,
                 warp_mouse_to_focus: false,
-                workspace_auto_back_and_forth: false,
                 disable_power_key_handling: false,
             },
             layout: Layout {
@@ -231,31 +228,15 @@ fn sample() -> Config {
                 center_focused_column: d.niri.layout.center_focused_column,
                 default_column_width: d.niri.layout.default_column_width,
                 preset_column_widths: d.niri.layout.preset_column_widths,
-                background_color: String::new(),
-                follow_accent: Some(true),
                 focus_ring: Ring {
-                    enabled: ring.enabled,
-                    width: ring.width,
-                    active_color: ring.active_color,
-                    inactive_color: ring.inactive_color,
-                    urgent_color: ring.urgent_color,
+                    enabled: true,
+                    width: 2,
                 },
                 border: Border {
-                    enabled: border.enabled,
-                    width: border.width,
-                    active_color: border.active_color,
-                    inactive_color: border.inactive_color,
-                    urgent_color: border.urgent_color,
+                    enabled: true,
+                    width: 2,
                 },
-                shadow: Shadow {
-                    enabled: Default::default(),
-                    softness: Some(1.0),
-                    spread: Some(1.0),
-                    offset_x: Some(1.0),
-                    offset_y: Some(1.0),
-                    color: String::new(),
-                    draw_behind_window: false,
-                },
+                shadow: Shadow { enabled: true },
                 preset_window_heights: Vec::new(),
                 always_center_single_column: false,
                 empty_workspace_above_first: false,
@@ -266,11 +247,11 @@ fn sample() -> Config {
                     top: 0,
                     bottom: 0,
                 },
+                focused_color: String::new(),
+                unfocused_color: String::new(),
             },
             window: Window {
                 corner_radius: 0,
-                prefer_no_csd: false,
-                maximize_keeps_border: false,
                 remember_size: false,
             },
             cursor: Cursor {
@@ -285,9 +266,9 @@ fn sample() -> Config {
             },
             animations: Animations {
                 enabled: true,
-                slowdown: Some(1.0),
+                slowdown: 1.0,
             },
-            overview: Overview { zoom: Some(0.5) },
+            overview: Overview { zoom: 0.5 },
             outputs: BTreeMap::from([("eDP-1".to_owned(), Output::default())]),
             binds: d.niri.binds,
             window_rules: d.niri.window_rules,

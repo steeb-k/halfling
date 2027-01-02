@@ -78,12 +78,6 @@ pub enum Kind {
         step: u32,
         get: fn(&Config) -> u32,
     },
-    Signed {
-        min: i32,
-        max: i32,
-        step: u32,
-        get: fn(&Config) -> i32,
-    },
     /// A number with decimals in a spin row. `digits` decimals are shown and
     /// written; the value is always said, so the row always shows it.
     Decimal {
@@ -92,18 +86,6 @@ pub enum Kind {
         step: f64,
         digits: u32,
         get: fn(&Config) -> f64,
-    },
-    /// A number that can be left unsaid. Only for settings that have not been
-    /// given a value of ours yet; prefer [`Kind::Decimal`]. Unsaid, the row
-    /// shows `rest`, and a button puts it back.
-    Optional {
-        min: f64,
-        max: f64,
-        step: f64,
-        digits: u32,
-        /// What the row shows while nothing is said.
-        rest: f64,
-        get: fn(&Config) -> Option<f64>,
     },
     /// A slider with its value written beside it, from `min` to `max`. Write
     /// `digits: 0` for a setting that is a whole number. `unit` follows the
@@ -222,13 +204,11 @@ impl Setting {
                 Scalar::List(get(config).into_iter().map(Scalar::Text).collect())
             }
             Kind::Number { get, .. } => Scalar::Int(get(config).into()),
-            Kind::Signed { get, .. } => Scalar::Int(get(config).into()),
             Kind::Decimal { get, digits, .. }
             | Kind::Slider { get, digits, .. }
             | Kind::Marks { get, digits, .. } => number(get(config), digits),
             Kind::Computed { get, .. } => get(config),
             Kind::Scaled { get, .. } => Scalar::Int(i64::try_from(get(config)).unwrap_or(i64::MAX)),
-            Kind::Optional { get, digits, .. } => number(get(config)?, digits),
         })
     }
 }
@@ -273,9 +253,6 @@ pub fn kdl_paths(key: &[&str]) -> Vec<Vec<String>> {
             section @ ("focus_ring" | "border" | "shadow"),
             "enabled",
         ] => either(&["layout", section]),
-        ["niri", "layout", "shadow", "offset_x" | "offset_y"] => {
-            one(&["layout", "shadow", "offset"])
-        }
         ["niri", "layout", "struts", ..] => one(&["layout", "struts"]),
         ["niri", "layout", section, name] => one(&["layout", section, name]),
         ["niri", "layout", name] => one(&["layout", name]),
@@ -289,8 +266,6 @@ pub fn kdl_paths(key: &[&str]) -> Vec<Vec<String>> {
             one(&["hotkey_overlay", "skip_at_startup"])
         }
         ["niri", "misc", "hot_corners"] => one(&["gestures", "hot_corners"]),
-        ["niri", "window", "prefer_no_csd"] => one(&["prefer_no_csd"]),
-        ["niri", "window", "maximize_keeps_border"] => one(&["maximize-request-fills-column"]),
         ["niri", "window", "remember_size"] => one(&["remember-window-sizes"]),
         // Written into niri's one blur strength.
         ["terminal", "blur_strength"] => ["passes", "offset"]
@@ -389,10 +364,6 @@ enum Widget {
     Scaled {
         row: adw::SpinRow,
         factor: f64,
-    },
-    Optional {
-        row: adw::SpinRow,
-        reset: gtk::Button,
     },
     Slider {
         row: adw::ActionRow,
@@ -606,9 +577,7 @@ impl Widget {
         match self {
             Self::Switch(row) => row.upcast_ref(),
             Self::Choice { row, .. } | Self::Computed { row, .. } => row.upcast_ref(),
-            Self::Number(row) | Self::Optional { row, .. } | Self::Scaled { row, .. } => {
-                row.upcast_ref()
-            }
+            Self::Number(row) | Self::Scaled { row, .. } => row.upcast_ref(),
             Self::Slider { row, .. } | Self::Picker { row, .. } | Self::Hue { row, .. } => {
                 row.upcast_ref()
             }
@@ -621,9 +590,7 @@ impl Widget {
         match self {
             Self::Switch(row) => row.add_suffix(suffix),
             Self::Choice { row, .. } | Self::Computed { row, .. } => row.add_suffix(suffix),
-            Self::Number(row) | Self::Optional { row, .. } | Self::Scaled { row, .. } => {
-                row.add_suffix(suffix)
-            }
+            Self::Number(row) | Self::Scaled { row, .. } => row.add_suffix(suffix),
             Self::Slider { row, .. } | Self::Picker { row, .. } | Self::Hue { row, .. } => {
                 row.add_suffix(suffix)
             }
@@ -645,9 +612,7 @@ impl Widget {
         match self {
             Self::Switch(row) => row.set_subtitle(&subtitle),
             Self::Choice { row, .. } | Self::Computed { row, .. } => row.set_subtitle(&subtitle),
-            Self::Number(row) | Self::Optional { row, .. } | Self::Scaled { row, .. } => {
-                row.set_subtitle(&subtitle)
-            }
+            Self::Number(row) | Self::Scaled { row, .. } => row.set_subtitle(&subtitle),
             Self::Slider { row, .. } | Self::Picker { row, .. } | Self::Hue { row, .. } => {
                 row.set_subtitle(&subtitle)
             }
@@ -655,7 +620,7 @@ impl Widget {
         }
     }
 
-    fn show(&self, value: Option<&Scalar>, rest: f64) {
+    fn show(&self, value: Option<&Scalar>) {
         let number = |value: Option<&Scalar>| match value {
             Some(Scalar::Int(number)) => Some(*number as f64),
             Some(Scalar::Float(number)) => Some(*number),
@@ -686,7 +651,6 @@ impl Widget {
             (Self::Scaled { row, factor }, Some(Scalar::Int(stored))) => {
                 row.set_value(shown(*stored, *factor));
             }
-            (Self::Optional { row, .. }, value) => row.set_value(number(value).unwrap_or(rest)),
             (Self::Slider { scale, marks, .. }, value @ Some(_)) => {
                 if let Some(number) = number(value) {
                     scale.set_value(match marks {
@@ -813,9 +777,6 @@ impl Group {
             Kind::Number { min, max, step, .. } => {
                 Widget::Number(stepped(min.into(), max.into(), step.into(), 0))
             }
-            Kind::Signed { min, max, step, .. } => {
-                Widget::Number(stepped(min.into(), max.into(), step.into(), 0))
-            }
             Kind::Decimal {
                 min,
                 max,
@@ -840,26 +801,6 @@ impl Group {
                     row.add_suffix(&label);
                 }
                 Widget::Scaled { row, factor }
-            }
-            Kind::Optional {
-                min,
-                max,
-                step,
-                digits,
-                rest,
-                ..
-            } => {
-                let row = stepped(min, max, step, digits);
-                let reset = gtk::Button::with_label("Reset");
-                reset.set_valign(gtk::Align::Center);
-                reset.add_css_class("flat");
-                let label = format!(
-                    "Reset {} to {}",
-                    setting.title,
-                    slider_text(rest, digits, "")
-                );
-                named(&reset, &label);
-                Widget::Optional { row, reset }
             }
             Kind::Slider {
                 min,
@@ -925,9 +866,6 @@ impl Group {
         let user = note("user.kdl", "Set in user.kdl, which wins");
         widget.add_suffix(&system);
         widget.add_suffix(&user);
-        if let Widget::Optional { reset, .. } = &widget {
-            widget.add_suffix(reset);
-        }
         self.widget.add(widget.row());
         let row = widget.row().clone();
 
@@ -1105,18 +1043,6 @@ impl Group {
                     changed(Some(Scalar::Text(hex(&button.rgba()))));
                 });
             }
-            Widget::Optional { row, reset } => {
-                let digits = match bound.setting.kind {
-                    Kind::Optional { digits, .. } => digits,
-                    _ => 0,
-                };
-                spin(row, digits);
-                let settle = bound.settle.clone();
-                reset.connect_clicked(move |_| {
-                    settle.cancel();
-                    changed(None);
-                });
-            }
             Widget::Text(row) => {
                 if color {
                     let changed = changed.clone();
@@ -1202,14 +1128,10 @@ impl Group {
         for bound in rows {
             let setting = &bound.setting;
             let value = setting.value(&self.store.loaded().config);
-            let rest = match setting.kind {
-                Kind::Optional { rest, .. } => rest,
-                _ => 0.0,
-            };
             // Only when it is news, so that typing is not overwritten; and not
             // while a newer value is on its way.
             if bound.shown.borrow().as_ref() != Some(&value) && !bound.settle.is_waiting() {
-                bound.widget.show(value.as_ref(), rest);
+                bound.widget.show(value.as_ref());
                 bound.shown.replace(Some(value.clone()));
             }
             let theirs = overridden(&self.store.user_kdl(), setting.key);
@@ -1221,9 +1143,6 @@ impl Group {
             bound
                 .widget
                 .set_subtitle(unavailable.unwrap_or(subtitle.as_str()));
-            if let Widget::Optional { reset, .. } = &bound.widget {
-                reset.set_visible(value.is_some() && theirs.is_none());
-            }
             bound
                 .widget
                 .row()
@@ -1580,12 +1499,6 @@ mod tests {
                 Kind::Number { min, max, .. } => {
                     vec![Scalar::Int(min.into()), Scalar::Int(max.into())]
                 }
-                Kind::Signed { min, max, .. } => {
-                    vec![Scalar::Int(min.into()), Scalar::Int(max.into())]
-                }
-                Kind::Optional {
-                    min, max, digits, ..
-                } => vec![number(min, digits), number(max, digits)],
                 Kind::Decimal {
                     min, max, digits, ..
                 }
@@ -1655,18 +1568,6 @@ mod tests {
                     setting.title
                 );
                 assert_eq!(store.origin(setting.key), Origin::User);
-            }
-            // Unsaid again.
-            if matches!(setting.kind, Kind::Optional { .. }) {
-                store
-                    .change(&[Edit::unset(setting.key.iter().copied())])
-                    .unwrap();
-                assert_eq!(
-                    setting.value(&store.loaded().config),
-                    None,
-                    "{}",
-                    setting.title
-                );
             }
         }
 

@@ -47,25 +47,26 @@ impl Config {
     /// `niri` with what other sections ask of the compositor: the accent on
     /// the ring and border, and the power keys.
     pub fn effective_niri(&self) -> Niri {
+        self.effective_niri_for(true)
+    }
+
+    /// [`Self::effective_niri`] when the desktop's own style, which
+    /// `appearance.color_scheme = "system"` follows, is dark or not.
+    pub fn effective_niri_for(&self, system_dark: bool) -> Niri {
         let mut niri = self.niri.clone();
-        let follow = niri.layout.follow_accent;
-        let accent = self.appearance.accent.hex();
+        let dark = match self.appearance.color_scheme {
+            ColorScheme::System => system_dark,
+            ColorScheme::Light => false,
+            ColorScheme::Dark => true,
+        };
         let layout = &mut niri.layout;
-        for (color, default) in [
-            (
-                &mut layout.focus_ring.active_color,
-                crate::niri::Ring::default().active_color,
-            ),
-            (
-                &mut layout.border.active_color,
-                crate::niri::Border::default().active_color,
-            ),
-        ] {
-            // Said nothing: a color of one's own stays.
-            if follow.unwrap_or(*color == default) {
-                color.clone_from(&accent);
-            }
+        layout.focused_color = self.appearance.accent.hex();
+        layout.unfocused_color = if dark {
+            crate::niri::UNFOCUSED_DARK
+        } else {
+            crate::niri::UNFOCUSED_LIGHT
         }
+        .into();
         self.power.apply(&mut niri);
         let terminal = &self.terminal;
         terminal.apply(&mut niri);

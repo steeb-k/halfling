@@ -27,6 +27,29 @@ pub const RETIRED_KEYS: &[&str] = &[
     "idle.locked_display_off_after",
     // The screen is always locked before sleep.
     "idle.lock_before_sleep",
+    // The focused window follows the accent; the others are a gray for the
+    // style; a window asking for attention has one color.
+    "niri.layout.follow_accent",
+    "niri.layout.focus_ring.active_color",
+    "niri.layout.focus_ring.inactive_color",
+    "niri.layout.focus_ring.urgent_color",
+    "niri.layout.border.active_color",
+    "niri.layout.border.inactive_color",
+    "niri.layout.border.urgent_color",
+    // Shadows are on or off, and look the same.
+    "niri.layout.shadow.softness",
+    "niri.layout.shadow.spread",
+    "niri.layout.shadow.offset_x",
+    "niri.layout.shadow.offset_y",
+    "niri.layout.shadow.color",
+    "niri.layout.shadow.draw_behind_window",
+    // Fixed: the workspace color, and what apps are asked about title bars and
+    // maximizing.
+    "niri.layout.background_color",
+    "niri.window.prefer_no_csd",
+    "niri.window.maximize_keeps_border",
+    // Going to the workspace already shown does nothing.
+    "niri.input.workspace_auto_back_and_forth",
 ];
 
 /// Whether `key` (a dotted path, as in a [`Warning`]) is one of [`RETIRED_KEYS`]
@@ -496,6 +519,58 @@ mod tests {
     }
 
     #[test]
+    fn retired_window_settings_load_without_a_word() {
+        let loaded = layers(&[
+            "[niri.layout]\nfollow_accent = false\nbackground_color = \"red\"\n\
+             [niri.layout.focus_ring]\nactive_color = \"#fff\"\nwidth = 2\n\
+             [niri.layout.border]\nurgent_color = \"#fff\"\n\
+             [niri.layout.shadow]\nenabled = true\nsoftness = 3\noffset_x = 1\ncolor = \"#000\"\n\
+             [niri.window]\nprefer_no_csd = false\nmaximize_keeps_border = false\n\
+             [niri.input]\nworkspace_auto_back_and_forth = true",
+        ]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config.niri.layout.focus_ring.width, 2);
+        assert!(loaded.config.niri.layout.shadow.enabled);
+    }
+
+    #[test]
+    fn a_rule_that_still_has_a_corner_radius_loads_without_it() {
+        let loaded = layers(&[
+            "[[niri.window_rules]]\nname = \"a\"\nopacity = 0.5\ncorner_radius = [1, 2, 3, 4]",
+        ]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let rule = &loaded.config.niri.window_rules[0];
+        assert_eq!(rule.opacity, Some(0.5));
+        assert!(!rule.to_table().contains_key("corner_radius"));
+    }
+
+    #[test]
+    fn the_hot_corner_is_off_until_asked_for() {
+        assert!(!Config::default().niri.misc.hot_corners);
+    }
+
+    #[test]
+    fn spaces_are_never_negative() {
+        let loaded =
+            layers(&["[niri.layout]\ngaps = -4\n[niri.layout.struts]\nleft = -10\nright = 7"]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let layout = &loaded.config.niri.layout;
+        assert_eq!(layout.gaps, 0);
+        assert_eq!((layout.struts.left, layout.struts.right), (0, 7));
+    }
+
+    #[test]
+    fn the_width_of_a_new_column_is_a_proportion_of_at_least_a_quarter() {
+        let width = |text: &str| layers(&[text]).config.niri.layout.default_column_width;
+        let of = |p| DefaultWidth::Width(PresetWidth::Proportion(p));
+        assert_eq!(width("[niri.layout]\ndefault_column_width = 0.1"), of(0.25));
+        assert_eq!(width("[niri.layout]\ndefault_column_width = 3"), of(1.0));
+        assert_eq!(width("[niri.layout]\ndefault_column_width = 0.7"), of(0.7));
+    }
+
+    #[test]
     fn retired_keys_load_without_a_word() {
         let loaded = layers(&[
             "[session]\nlock_command = \"swaylock\"\n[idle]\nlock_after = 300\n\
@@ -644,9 +719,10 @@ mod tests {
             "[niri.layout]\ndefault_column_width = \"auto\"\npreset_column_widths = [1, \"640px\"]",
         ]);
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        // Pixels and "auto" are the usual half.
         assert_eq!(
             loaded.config.niri.layout.default_column_width,
-            DefaultWidth::Auto
+            DefaultWidth::Width(PresetWidth::Proportion(0.5))
         );
         assert_eq!(
             loaded.config.niri.layout.preset_column_widths,
@@ -657,7 +733,7 @@ mod tests {
     #[test]
     fn bad_niri_values_name_key_and_line() {
         for (text, key) in [
-            ("[niri.layout]\ngaps = 70000", "niri.layout.gaps"),
+            ("[niri.layout]\ngaps = \"wide\"", "niri.layout.gaps"),
             ("[niri.outputs.a]\nscale = 0", "niri.outputs.a.scale"),
             (
                 "[niri.outputs.a]\ntransform = \"45\"",

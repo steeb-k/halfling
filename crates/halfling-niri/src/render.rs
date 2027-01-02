@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use halfling_config::niri::{ATTENTION_COLOR, WORKSPACE_COLOR};
 use halfling_config::niri::{
     AccelProfile, Arg, Bind, CenterFocusedColumn, ClickMethod, ColumnDisplay, DefaultWidth, Mouse,
-    Niri, PresetWidth, ScrollMethod, Shadow, Struts, TapButtonMap, Toggle, Touchpad, Vrr,
+    Niri, PresetWidth, ScrollMethod, TapButtonMap, Touchpad, Vrr,
 };
 
 use halfling_config::terminal;
@@ -62,7 +63,7 @@ pub fn render(
         ("halfling/binds.kdl", binds(niri)?),
         ("halfling/misc.kdl", misc(niri, screenshot_path)),
         ("halfling/outputs.kdl", outputs(niri)),
-        ("halfling/wallpaper.kdl", wallpaper(niri, backdrop)),
+        ("halfling/wallpaper.kdl", wallpaper(backdrop)),
     ]))
 }
 
@@ -188,11 +189,6 @@ fn input(niri: &Niri) -> String {
         input.warp_mouse_to_focus,
         "warp-mouse-to-focus",
     );
-    flag(
-        &mut sections,
-        input.workspace_auto_back_and_forth,
-        "workspace-auto-back-and-forth",
-    );
     format!("{HEADER}{}", block("input", &sections))
 }
 
@@ -273,8 +269,11 @@ fn width(width: PresetWidth) -> String {
     }
 }
 
-fn ring(name: &str, enabled: bool, line: u32, colors: [&str; 3]) -> String {
-    let [active, inactive, urgent] = colors;
+/// `colors` are the focused window's (the accent), the others' (a gray for the
+/// style); a window asking for attention has [`ATTENTION_COLOR`].
+fn ring(name: &str, enabled: bool, line: u32, colors: [&str; 2]) -> String {
+    let [active, inactive] = colors;
+    let urgent = ATTENTION_COLOR;
     block(
         name,
         &[
@@ -299,7 +298,7 @@ fn layout(niri: &Niri) -> String {
     let mut body = vec![
         format!("gaps {}", layout.gaps),
         format!("center-focused-column \"{center}\""),
-        format!("background-color {}", quote(&layout.background_color)),
+        format!("background-color {}", quote(WORKSPACE_COLOR)),
     ];
     if !layout.preset_column_widths.is_empty() {
         let widths: Vec<_> = layout
@@ -320,14 +319,14 @@ fn layout(niri: &Niri) -> String {
         "focus-ring",
         r.enabled,
         r.width,
-        [&r.active_color, &r.inactive_color, &r.urgent_color],
+        [&layout.focused_color, &layout.unfocused_color],
     ));
     let b = &layout.border;
     body.push(ring(
         "border",
         b.enabled,
         b.width,
-        [&b.active_color, &b.inactive_color, &b.urgent_color],
+        [&layout.focused_color, &layout.unfocused_color],
     ));
 
     if layout.always_center_single_column {
@@ -349,7 +348,7 @@ fn layout(niri: &Niri) -> String {
             .collect();
         body.push(block("preset-window-heights", &heights));
     }
-    if layout.struts != Struts::default() {
+    if layout.struts != Default::default() {
         let s = layout.struts;
         body.push(block(
             "struts",
@@ -361,18 +360,19 @@ fn layout(niri: &Niri) -> String {
             ],
         ));
     }
-    if layout.shadow != Shadow::default() {
-        body.push(block("shadow", &shadow(&layout.shadow)));
-    }
+    body.push(block("shadow", &shadow(layout.shadow.enabled)));
 
     let mut text = format!("{HEADER}{}", block("layout", &body));
-    if let Some(zoom) = niri.overview.zoom {
-        text.push_str(&block("overview", &[format!("zoom {zoom:?}")]));
+    if niri.overview.zoom != 0.5 {
+        text.push_str(&block(
+            "overview",
+            &[format!("zoom {:?}", niri.overview.zoom)],
+        ));
     }
     let mut animations = Vec::new();
     flag(&mut animations, !niri.animations.enabled, "off");
-    if let Some(slowdown) = niri.animations.slowdown {
-        animations.push(format!("slowdown {slowdown:?}"));
+    if niri.animations.slowdown != 1.0 {
+        animations.push(format!("slowdown {:?}", niri.animations.slowdown));
     }
     if !animations.is_empty() {
         text.push_str(&block("animations", &animations));
@@ -389,36 +389,16 @@ fn layout(niri: &Niri) -> String {
     text
 }
 
-fn shadow(shadow: &Shadow) -> Vec<String> {
-    let mut body = Vec::new();
-    match shadow.enabled {
-        Toggle::Default => {}
-        Toggle::On => body.push("on".into()),
-        Toggle::Off => body.push("off".into()),
-    }
-    if let Some(softness) = shadow.softness {
-        body.push(format!("softness {softness:?}"));
-    }
-    if let Some(spread) = shadow.spread {
-        body.push(format!("spread {spread:?}"));
-    }
-    // niri takes the offset whole: the half not said is its default.
-    if shadow.offset_x.is_some() || shadow.offset_y.is_some() {
-        body.push(format!(
-            "offset x={:?} y={:?}",
-            shadow.offset_x.unwrap_or(0.0),
-            shadow.offset_y.unwrap_or(5.0)
-        ));
-    }
-    if !shadow.color.is_empty() {
-        body.push(format!("color {}", quote(&shadow.color)));
-    }
-    flag(
-        &mut body,
-        shadow.draw_behind_window,
-        "draw-behind-window true",
-    );
-    body
+/// A soft shadow, like GNOME's: wide, a little below the window, and the same
+/// whatever the style.
+fn shadow(enabled: bool) -> Vec<String> {
+    vec![
+        if enabled { "on" } else { "off" }.to_owned(),
+        "softness 40.0".into(),
+        "spread 4.0".into(),
+        "offset x=0.0 y=6.0".into(),
+        "color \"#00000070\"".into(),
+    ]
 }
 
 fn bind(key: &str, bind: &Bind) -> Result<String, RenderError> {
@@ -491,11 +471,9 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
     if !niri.misc.hotkey_overlay_at_startup {
         text.push_str(&block("hotkey-overlay", &["skip-at-startup".into()]));
     }
-    if niri.window.prefer_no_csd {
-        text.push_str("prefer-no-csd\n");
-    }
+    text.push_str("prefer-no-csd\n");
     // Only a niri with patch `0012` takes this.
-    if niri.window.maximize_keeps_border && niri.maximize_request {
+    if niri.maximize_request {
         text.push_str(MAXIMIZE_REQUEST);
     }
     // Only a niri with the patch `0016` takes this.
@@ -575,7 +553,7 @@ fn plain_markup(text: &str) -> String {
 /// niri draws a backdrop surface behind the workspaces, whose own color would
 /// hide it, so that color is made clear and moved to the backdrop for the
 /// moment before the shell draws.
-fn wallpaper(niri: &Niri, backdrop: bool) -> String {
+fn wallpaper(backdrop: bool) -> String {
     let mut text = HEADER.to_owned();
     if !backdrop {
         return text;
@@ -592,7 +570,7 @@ fn wallpaper(niri: &Niri, backdrop: bool) -> String {
     text.push_str(&block(
         "overview",
         &[
-            format!("backdrop-color {}", quote(&niri.layout.background_color)),
+            format!("backdrop-color {}", quote(WORKSPACE_COLOR)),
             // Without a workspace color there is nothing for a shadow to lift.
             block("workspace-shadow", &["off".into()]),
         ],
@@ -702,8 +680,38 @@ pub(crate) mod tests {
         assert!(!written(&niri), "not for a niri without the patch");
         niri.maximize_request = true;
         assert!(written(&niri));
-        niri.window.maximize_keeps_border = false;
-        assert!(!written(&niri));
+    }
+
+    #[test]
+    fn rings_follow_the_accent_and_the_style() {
+        use halfling_config::ColorScheme;
+
+        let mut config = halfling_config::Config::default();
+        let layout = |config: &halfling_config::Config, system_dark: bool| {
+            let files = render(&config.effective_niri_for(system_dark), None, false).unwrap();
+            files["halfling/layout.kdl"].clone()
+        };
+        let text = layout(&config, true);
+        for line in [
+            "active-color \"#f5a524\"",
+            "inactive-color \"#5e5c64\"",
+            "urgent-color \"#ff3d2e\"",
+        ] {
+            assert!(text.contains(line), "{line}:\n{text}");
+        }
+        // Dark by choice, whatever the desktop says.
+        assert!(layout(&config, false).contains("inactive-color \"#5e5c64\""));
+        config.appearance.color_scheme = ColorScheme::Light;
+        assert!(layout(&config, true).contains("inactive-color \"#c0bfbc\""));
+        config.appearance.color_scheme = ColorScheme::System;
+        assert!(layout(&config, false).contains("inactive-color \"#c0bfbc\""));
+        assert!(layout(&config, true).contains("inactive-color \"#5e5c64\""));
+        config.appearance.accent = halfling_config::Accent::Custom([1, 2, 3]);
+        assert!(layout(&config, true).contains("active-color \"#010203\""));
+        // Shadows are one switch.
+        assert!(text.contains("shadow {\n        off"), "{text}");
+        config.niri.layout.shadow.enabled = true;
+        assert!(layout(&config, true).contains("shadow {\n        on"));
     }
 
     #[test]
@@ -920,33 +928,24 @@ pub(crate) mod tests {
         niri.input.keyboard.repeat_rate = 40;
         niri.input.focus_follows_mouse = true;
         niri.input.warp_mouse_to_focus = true;
-        niri.input.workspace_auto_back_and_forth = true;
-        niri.layout.shadow = Shadow {
-            enabled: Toggle::On,
-            softness: Some(20.0),
-            spread: Some(-2.0),
-            offset_x: Some(1.0),
-            offset_y: None,
-            color: "#0007".into(),
-            draw_behind_window: true,
-        };
+        niri.layout.shadow.enabled = true;
         niri.layout.preset_window_heights =
             vec![PresetWidth::Proportion(0.25), PresetWidth::Fixed(300)];
         niri.layout.always_center_single_column = true;
         niri.layout.empty_workspace_above_first = true;
         niri.layout.default_column_display = ColumnDisplay::Tabbed;
-        niri.layout.struts = Struts {
+        niri.layout.struts = halfling_config::niri::Struts {
             left: 10,
-            right: -4,
+            right: 4,
             top: 0,
             bottom: 2,
         };
         niri.animations.enabled = false;
-        niri.animations.slowdown = Some(2.0);
-        niri.overview.zoom = Some(0.4);
+        niri.animations.slowdown = 2.0;
+        niri.overview.zoom = 0.4;
         niri.cursor.hide_when_typing = true;
         niri.cursor.hide_after_inactive_ms = 5000;
-        niri.misc.hot_corners = false;
+        niri.misc.hot_corners = true;
         let touchpad = &mut niri.input.touchpad;
         touchpad.dwtp = false;
         touchpad.drag = false;

@@ -81,8 +81,6 @@ pub struct Input {
     pub focus_follows_mouse: bool,
     /// The pointer goes to the window that takes the focus.
     pub warp_mouse_to_focus: bool,
-    /// Going to the workspace already shown goes back to the one before.
-    pub workspace_auto_back_and_forth: bool,
     /// niri leaves the power button alone. Set from `[power]`, never read.
     #[serde(skip)]
     pub disable_power_key_handling: bool,
@@ -220,39 +218,6 @@ fn switch<'de, D: Deserializer<'de>>(deserializer: D, default: bool) -> Result<b
     }
 }
 
-/// On or off. `Default` is only for what has no value of ours yet (window
-/// shadows); it reads as off.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Toggle {
-    #[default]
-    Default,
-    On,
-    Off,
-}
-
-impl<'de> Deserialize<'de> for Toggle {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match toml::Value::deserialize(deserializer)? {
-            toml::Value::Boolean(true) => Ok(Self::On),
-            toml::Value::Boolean(false) => Ok(Self::Off),
-            toml::Value::String(s) if s == "default" => Ok(Self::Default),
-            other => Err(D::Error::custom(format!(
-                "invalid value {other}: use true, false or \"default\""
-            ))),
-        }
-    }
-}
-
-impl Serialize for Toggle {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Default => serializer.serialize_str("default"),
-            Self::On => serializer.serialize_bool(true),
-            Self::Off => serializer.serialize_bool(false),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AccelProfile {
@@ -307,34 +272,19 @@ pub(crate) fn number_in<'de, D: Deserializer<'de>>(
     }
 }
 
-fn zoom<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    number_in(deserializer, "zoom", 0.05..=0.75)
+fn zoom<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    number_in(deserializer, "zoom", 0.05..=0.75).map(|value| value.unwrap_or(0.5))
 }
 
-fn slowdown<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    number_in(deserializer, "slowdown", 0.05..=20.0)
+fn slowdown<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    number_in(deserializer, "slowdown", 0.05..=20.0).map(|value| value.unwrap_or(1.0))
 }
 
-fn softness<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    number_in(deserializer, "softness", 0.0..=1024.0)
-}
-
-fn spread<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    number_in(deserializer, "spread", -1024.0..=1024.0)
-}
-
-fn offset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    number_in(deserializer, "offset", -1024.0..=1024.0)
-}
-
-fn strut<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
-    let value = i32::deserialize(deserializer)?;
-    if !(-65535..=65535).contains(&value) {
-        return Err(D::Error::custom(format!(
-            "strut {value} is out of range (-65535 to 65535)"
-        )));
-    }
-    Ok(value)
+/// Space around windows or at the screen's edge, in pixels. Less than none
+/// is none.
+fn space<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = i64::deserialize(deserializer)?;
+    Ok(value.clamp(0, 65535) as u32)
 }
 
 fn delay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
@@ -400,15 +350,18 @@ impl Default for Mouse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
-    #[serde(deserialize_with = "gaps")]
+    #[serde(deserialize_with = "space")]
     pub gaps: u32,
     pub center_focused_column: CenterFocusedColumn,
+    /// Always a proportion, a quarter of the screen to all of it; see
+    /// [`column_width`].
+    #[serde(deserialize_with = "column_width")]
     pub default_column_width: DefaultWidth,
     pub preset_column_widths: Vec<PresetWidth>,
-    #[serde(deserialize_with = "text")]
-    pub background_color: String,
     pub focus_ring: Ring,
     pub border: Border,
+    /// Window shadows, on or off. What they look like is fixed in the files
+    /// halfling writes.
     pub shadow: Shadow,
     /// Empty is niri's own list.
     pub preset_window_heights: Vec<PresetWidth>,
@@ -416,11 +369,33 @@ pub struct Layout {
     pub empty_workspace_above_first: bool,
     pub default_column_display: ColumnDisplay,
     pub struts: Struts,
-    /// The ring's and border's focused color is the accent. Unset: as long as
-    /// neither has a color of its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub follow_accent: Option<bool>,
+    /// The focused window's ring and border: the accent. Set from
+    /// `[appearance]`, never read.
+    #[serde(skip)]
+    pub focused_color: String,
+    /// The others': a gray for the style. Set from `[appearance]`, never read.
+    #[serde(skip)]
+    pub unfocused_color: String,
 }
+
+/// Window shadows: on or off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shadow {
+    #[serde(deserialize_with = "off_by_default")]
+    pub enabled: bool,
+}
+
+/// What a ring or border says when a window asks for attention. One color
+/// for every style and accent.
+pub const ATTENTION_COLOR: &str = "#ff3d2e";
+
+/// The workspaces' color where no wallpaper covers it.
+pub const WORKSPACE_COLOR: &str = "#1b1a22";
+
+/// Gray for windows that are not focused, in the dark and the light style.
+pub const UNFOCUSED_DARK: &str = "#5e5c64";
+pub const UNFOCUSED_LIGHT: &str = "#c0bfbc";
 
 /// How a new column shows its windows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,38 +408,18 @@ pub enum ColumnDisplay {
     Tabbed,
 }
 
-/// Space kept free at the screen's edges, in logical pixels. Negative takes
-/// gaps away there.
+/// Space kept free at the screen's edges, in pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Struts {
-    #[serde(deserialize_with = "strut")]
-    pub left: i32,
-    #[serde(deserialize_with = "strut")]
-    pub right: i32,
-    #[serde(deserialize_with = "strut")]
-    pub top: i32,
-    #[serde(deserialize_with = "strut")]
-    pub bottom: i32,
-}
-
-/// niri's window shadows. What is not said is niri's.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Shadow {
-    pub enabled: Toggle,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "softness")]
-    pub softness: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "spread")]
-    pub spread: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "offset")]
-    pub offset_x: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "offset")]
-    pub offset_y: Option<f64>,
-    /// Empty is niri's.
-    #[serde(deserialize_with = "text")]
-    pub color: String,
-    pub draw_behind_window: bool,
+    #[serde(deserialize_with = "space")]
+    pub left: u32,
+    #[serde(deserialize_with = "space")]
+    pub right: u32,
+    #[serde(deserialize_with = "space")]
+    pub top: u32,
+    #[serde(deserialize_with = "space")]
+    pub bottom: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -473,25 +428,31 @@ pub struct Animations {
     /// `false` turns every animation off.
     pub enabled: bool,
     /// Above 1 is slower, below faster.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "slowdown")]
-    pub slowdown: Option<f64>,
+    #[serde(deserialize_with = "slowdown")]
+    pub slowdown: f64,
 }
 
 impl Default for Animations {
     fn default() -> Self {
         Self {
             enabled: true,
-            slowdown: None,
+            slowdown: 1.0,
         }
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overview {
     /// How large workspaces are in the overview.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "zoom")]
-    pub zoom: Option<f64>,
+    #[serde(deserialize_with = "zoom")]
+    pub zoom: f64,
+}
+
+impl Default for Overview {
+    fn default() -> Self {
+        Self { zoom: 0.5 }
+    }
 }
 
 impl Default for Layout {
@@ -503,13 +464,9 @@ impl Default for Layout {
             preset_column_widths: [0.33333, 0.5, 0.66667]
                 .map(PresetWidth::Proportion)
                 .to_vec(),
-            background_color: "#1b1a22".into(),
             focus_ring: Ring {
                 enabled: true,
                 width: 3,
-                active_color: ACTIVE_COLOR.into(),
-                inactive_color: INACTIVE_COLOR.into(),
-                urgent_color: URGENT_COLOR.into(),
             },
             border: Border::default(),
             shadow: Shadow::default(),
@@ -518,15 +475,14 @@ impl Default for Layout {
             empty_workspace_above_first: false,
             default_column_display: ColumnDisplay::Normal,
             struts: Struts::default(),
-            follow_accent: None,
+            focused_color: ACTIVE_COLOR.into(),
+            unfocused_color: UNFOCUSED_DARK.into(),
         }
     }
 }
 
-/// halfling's amber, and Adwaita's gray and red.
+/// halfling's amber, until the accent is known.
 const ACTIVE_COLOR: &str = "#f5a524";
-const INACTIVE_COLOR: &str = "#77767b";
-const URGENT_COLOR: &str = "#e01b24";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -593,6 +549,16 @@ impl<'de> Deserialize<'de> for DefaultWidth {
     }
 }
 
+/// The width of a new column: a proportion from a quarter of the screen to all
+/// of it. A width in pixels, or "auto", from an older file is the usual half.
+fn column_width<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DefaultWidth, D::Error> {
+    let width = match DefaultWidth::deserialize(deserializer)? {
+        DefaultWidth::Width(PresetWidth::Proportion(p)) => p.clamp(0.25, 1.0),
+        DefaultWidth::Width(PresetWidth::Fixed(_)) | DefaultWidth::Auto => 0.5,
+    };
+    Ok(DefaultWidth::Width(PresetWidth::Proportion(width)))
+}
+
 impl Serialize for PresetWidth {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -617,12 +583,6 @@ pub struct Ring {
     pub enabled: bool,
     #[serde(deserialize_with = "line_width")]
     pub width: u32,
-    #[serde(deserialize_with = "text")]
-    pub active_color: String,
-    #[serde(deserialize_with = "text")]
-    pub inactive_color: String,
-    #[serde(deserialize_with = "text")]
-    pub urgent_color: String,
 }
 
 /// The focus ring's defaults; used when a file gives only some of its fields.
@@ -639,12 +599,6 @@ pub struct Border {
     pub enabled: bool,
     #[serde(deserialize_with = "line_width")]
     pub width: u32,
-    #[serde(deserialize_with = "text")]
-    pub active_color: String,
-    #[serde(deserialize_with = "text")]
-    pub inactive_color: String,
-    #[serde(deserialize_with = "text")]
-    pub urgent_color: String,
 }
 
 impl Default for Border {
@@ -652,9 +606,6 @@ impl Default for Border {
         Self {
             enabled: false,
             width: 3,
-            active_color: ACTIVE_COLOR.into(),
-            inactive_color: INACTIVE_COLOR.into(),
-            urgent_color: URGENT_COLOR.into(),
         }
     }
 }
@@ -662,14 +613,9 @@ impl Default for Border {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Window {
-    /// Logical pixels; 0 leaves corners alone.
+    /// Pixels; 0 leaves corners alone.
     #[serde(deserialize_with = "line_width")]
     pub corner_radius: u32,
-    pub prefer_no_csd: bool,
-    /// A window that asks to be maximized (a double click on its title bar,
-    /// its maximize button) fills its column as `maximize-column` does, keeping
-    /// gaps and border. Off, it fills the screen edge to edge.
-    pub maximize_keeps_border: bool,
     /// An application's window opens at the size, and floating at the position,
     /// that it was last given by hand. A window rule goes before it.
     pub remember_size: bool,
@@ -679,8 +625,6 @@ impl Default for Window {
     fn default() -> Self {
         Self {
             corner_radius: 12,
-            prefer_no_csd: true,
-            maximize_keeps_border: true,
             remember_size: true,
         }
     }
@@ -710,21 +654,12 @@ impl Default for Cursor {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Misc {
     pub hotkey_overlay_at_startup: bool,
-    /// The top left corner opens niri's overview.
+    /// The top left corner opens the overview. Off unless asked for.
     pub hot_corners: bool,
-}
-
-impl Default for Misc {
-    fn default() -> Self {
-        Self {
-            hotkey_overlay_at_startup: false,
-            hot_corners: true,
-        }
-    }
 }
 
 /// One monitor. What is absent is left to niri.
@@ -934,10 +869,6 @@ fn in_range<'de, D: Deserializer<'de>>(
         )));
     }
     Ok(value)
-}
-
-fn gaps<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    in_range(deserializer, "gaps", 0..=65535)
 }
 
 fn line_width<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

@@ -246,7 +246,7 @@ mod tests {
         );
         assert!(check_config_with_niri(&niri).is_err());
         niri.binds.remove("Mod+NoSuchKeyAtAll");
-        niri.layout.focus_ring.active_color = "no such color".into();
+        niri.layout.focused_color = "no such color".into();
         assert!(check_config_with_niri(&niri).is_err());
         assert_eq!(check_config(&niri, &|_| Validation::Unavailable), Ok(()));
     }

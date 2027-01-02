@@ -145,37 +145,72 @@ fn as_number(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-/// A color as text, with a button that chooses one. Empty is unset.
-fn color_row(title: &str, value: &str, set: Rc<dyn Fn(String)>) -> adw::EntryRow {
-    let row = adw::EntryRow::new();
+/// A color, chosen in the system's color dialog. `None` is not set: the row
+/// then offers to choose one, and a button takes it back.
+fn color_row(title: &str, value: Option<&str>, set: Rc<dyn Fn(Option<String>)>) -> adw::ActionRow {
+    let row = adw::ActionRow::new();
     row.set_use_markup(false);
     row.set_title(title);
-    row.set_text(value);
-    row.connect_changed(move |row| set(row.text().trim().to_owned()));
-    let button = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
-    if let Ok(color) = gdk::RGBA::parse(value) {
-        button.set_rgba(&color);
-    }
+    row.set_activatable(false);
+    let dialog = gtk::ColorDialog::new();
+    dialog.set_title(title);
+    dialog.set_with_alpha(true);
+    let button = gtk::ColorDialogButton::new(Some(dialog));
     button.set_valign(gtk::Align::Center);
     named(&button, &format!("Choose {title}"));
-    let entry = row.downgrade();
-    button.connect_rgba_notify(move |button| {
-        if let Some(entry) = entry.upgrade() {
-            let color = button.rgba();
-            let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let mut text = format!(
-                "#{:02x}{:02x}{:02x}",
-                byte(color.red()),
-                byte(color.green()),
-                byte(color.blue())
-            );
-            if byte(color.alpha()) != 255 {
-                text += &format!("{:02x}", byte(color.alpha()));
-            }
-            entry.set_text(&text);
-        }
-    });
+    let parsed = value.and_then(|text| gdk::RGBA::parse(text).ok());
+    if let Some(color) = &parsed {
+        button.set_rgba(color);
+    }
+    let choose = gtk::Button::with_label("Choose…");
+    choose.set_valign(gtk::Align::Center);
+    named(&choose, &format!("Choose {title}"));
+    let clear = gtk::Button::from_icon_name("edit-clear-symbolic");
+    clear.set_valign(gtk::Align::Center);
+    clear.add_css_class("flat");
+    named(&clear, &format!("Unset {title}"));
+    let shown = |set: bool| {
+        button.set_visible(set);
+        clear.set_visible(set);
+        choose.set_visible(!set);
+    };
+    shown(value.is_some());
+    // A value halfling cannot read is kept until another color is chosen.
+    row.add_suffix(&choose);
     row.add_suffix(&button);
+    row.add_suffix(&clear);
+    let text_of = |color: gdk::RGBA| {
+        let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mut text = format!(
+            "#{:02x}{:02x}{:02x}",
+            byte(color.red()),
+            byte(color.green()),
+            byte(color.blue())
+        );
+        if byte(color.alpha()) != 255 {
+            text += &format!("{:02x}", byte(color.alpha()));
+        }
+        text
+    };
+    let (to, start) = (set.clone(), button.clone());
+    let (choose_button, clear_button) = (choose.clone(), clear.clone());
+    let (color_button, choosing) = (button.clone(), choose.clone());
+    choose.connect_clicked(move |_| {
+        // The color it shows now, which is black until one was chosen.
+        color_button.set_visible(true);
+        clear_button.set_visible(true);
+        choosing.set_visible(false);
+        to(Some(text_of(start.rgba())));
+    });
+    let to = set.clone();
+    button.connect_rgba_notify(move |button| to(Some(text_of(button.rgba()))));
+    let (color_button, choosing) = (button.clone(), choose_button);
+    clear.connect_clicked(move |clear| {
+        color_button.set_visible(false);
+        clear.set_visible(false);
+        choosing.set_visible(true);
+        set(None);
+    });
     row
 }
 
@@ -184,88 +219,6 @@ fn expander(title: &str, subtitle: &str) -> adw::ExpanderRow {
     row.set_use_markup(false);
     row.set_title(title);
     row.set_subtitle(subtitle);
-    row
-}
-
-const COLOR_SPACES: [&str; 7] = [
-    "srgb",
-    "srgb-linear",
-    "oklab",
-    "oklch shorter hue",
-    "oklch longer hue",
-    "oklch increasing hue",
-    "oklch decreasing hue",
-];
-
-fn gradient_row(title: &str, note: &str, value: Option<&Value>, set: Set) -> adw::ExpanderRow {
-    let row = expander(title, note);
-    let table = Rc::new(RefCell::new(
-        value.and_then(Value::as_table).cloned().unwrap_or_default(),
-    ));
-    row.set_expanded(value.is_some());
-    // niri needs both ends; without them, it is unset.
-    let change = {
-        let table = table.clone();
-        Rc::new(move |key: &'static str, value: Option<Value>| {
-            let mut table = table.borrow_mut();
-            match value {
-                Some(value) => table.insert(key.into(), value),
-                None => table.remove(key),
-            };
-            let both = table.contains_key("from") && table.contains_key("to");
-            set(both.then(|| Value::Table(table.clone())));
-        })
-    };
-    let text = |key: &str| {
-        table
-            .borrow()
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
-    for (key, label) in [("from", "From"), ("to", "To")] {
-        let change = change.clone();
-        row.add_row(&color_row(
-            label,
-            &text(key),
-            Rc::new(move |text| {
-                change(key, Some(text).filter(|t| !t.is_empty()).map(Value::String))
-            }),
-        ));
-    }
-    let angle = as_number(table.borrow().get("angle"));
-    let to = change.clone();
-    let angle = NumberRow::new(
-        "Angle",
-        "Degrees",
-        (-360.0, 360.0, 5.0, 0, 180.0),
-        angle,
-        Rc::new(move |value| to("angle", value.map(|v| Value::Integer(v.round() as i64)))),
-    );
-    row.add_row(&angle.row);
-    for (key, label, options) in [
-        ("relative_to", "Across", &["window", "workspace-view"][..]),
-        ("in", "Color space", &COLOR_SPACES[..]),
-    ] {
-        let current = text(key);
-        let mut labels = vec!["Not set"];
-        labels.extend(options);
-        // A value written by hand is kept and shown.
-        if !current.is_empty() && !options.contains(&current.as_str()) {
-            labels.push(&current);
-        }
-        let at = labels.iter().position(|l| *l == current).unwrap_or(0);
-        let choice = combo(label, &labels, at);
-        let values: Vec<String> = labels.iter().map(|&l| l.to_owned()).collect();
-        let to = change.clone();
-        choice.connect_selected_notify(move |row| {
-            let at = row.selected() as usize;
-            let value = (at > 0).then(|| values.get(at).cloned()).flatten();
-            to(key, value.map(Value::String));
-        });
-        row.add_row(&choice);
-    }
     row
 }
 
@@ -1061,17 +1014,13 @@ impl Editor {
                 vec![row.upcast()]
             }
             Kind::Color => {
-                let text = value.and_then(Value::as_str).unwrap_or_default();
                 let row = color_row(
                     title,
-                    text,
-                    Rc::new(move |text| {
-                        set(Some(text).filter(|t| !t.is_empty()).map(Value::String))
-                    }),
+                    value.and_then(Value::as_str),
+                    Rc::new(move |text| set(text.map(Value::String))),
                 );
                 vec![row.upcast()]
             }
-            Kind::Gradient => vec![gradient_row(title, note, value, set).upcast()],
             Kind::Size => size_rows(title, note, value, set),
             Kind::Position => position_rows(title, note, value, set),
             Kind::Corners => corner_rows(title, note, value, set),

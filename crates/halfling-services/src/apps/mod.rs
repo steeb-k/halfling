@@ -10,6 +10,7 @@ mod exec;
 mod launch;
 mod scan;
 pub mod search;
+pub mod terminals;
 mod usage;
 
 use std::env;
@@ -95,6 +96,11 @@ pub struct App {
     /// The working directory.
     pub directory: Option<String>,
     pub terminal: bool,
+    /// `Categories`, such as `TerminalEmulator`.
+    pub categories: Vec<String>,
+    /// `X-TerminalArgExec`: what introduces a command to run, for a terminal
+    /// emulator that says so.
+    pub terminal_arg_exec: Option<String>,
     pub dbus_activatable: bool,
     pub actions: Vec<Action>,
     /// What searching looks at.

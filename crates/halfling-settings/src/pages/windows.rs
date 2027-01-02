@@ -1,5 +1,5 @@
-//! Windows and layout: the parts of niri's `layout` and its neighbors that are
-//! a matter of taste. What is left unsaid stays niri's.
+//! Windows and layout: the parts of the layout and its neighbors that are a
+//! matter of taste.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -8,9 +8,7 @@ use adw::prelude::*;
 use gtk::glib;
 use halfling_config::Config;
 use halfling_config::edit::{Edit, Scalar};
-use halfling_config::niri::{
-    CenterFocusedColumn, ColumnDisplay, DefaultWidth, PresetWidth, Toggle,
-};
+use halfling_config::niri::{CenterFocusedColumn, ColumnDisplay, DefaultWidth, PresetWidth};
 use halfling_niri::Niri;
 
 use super::View;
@@ -30,71 +28,67 @@ macro_rules! setting {
     };
 }
 
+macro_rules! space {
+    ($title:expr, $subtitle:expr, $max:expr, $get:expr, $($key:expr),+) => {
+        setting!(
+            $title,
+            $subtitle,
+            Kind::Number {
+                min: 0,
+                max: $max,
+                step: 1,
+                get: $get
+            },
+            $($key),+
+        )
+    };
+}
+
 pub const SPACE: &[Setting] = &[
-    setting!(
+    space!(
         "Gaps",
         "Space around windows, in pixels",
-        Kind::Number {
-            min: 0,
-            max: 200,
-            step: 1,
-            get: |c| c.niri.layout.gaps
-        },
+        200,
+        |c| c.niri.layout.gaps,
         "niri",
         "layout",
         "gaps"
     ),
-    setting!(
+    space!(
         "Extra space at the left",
-        "Negative takes the gap away",
-        Kind::Signed {
-            min: -200,
-            max: 400,
-            step: 4,
-            get: |c| c.niri.layout.struts.left
-        },
+        "Kept free at the edge of the screen, in pixels",
+        400,
+        |c| c.niri.layout.struts.left,
         "niri",
         "layout",
         "struts",
         "left"
     ),
-    setting!(
+    space!(
         "Extra space at the right",
         "",
-        Kind::Signed {
-            min: -200,
-            max: 400,
-            step: 4,
-            get: |c| c.niri.layout.struts.right
-        },
+        400,
+        |c| c.niri.layout.struts.right,
         "niri",
         "layout",
         "struts",
         "right"
     ),
-    setting!(
+    space!(
         "Extra space at the top",
         "",
-        Kind::Signed {
-            min: -200,
-            max: 400,
-            step: 4,
-            get: |c| c.niri.layout.struts.top
-        },
+        400,
+        |c| c.niri.layout.struts.top,
         "niri",
         "layout",
         "struts",
         "top"
     ),
-    setting!(
+    space!(
         "Extra space at the bottom",
         "",
-        Kind::Signed {
-            min: -200,
-            max: 400,
-            step: 4,
-            get: |c| c.niri.layout.struts.bottom
-        },
+        400,
+        |c| c.niri.layout.struts.bottom,
         "niri",
         "layout",
         "struts",
@@ -167,50 +161,19 @@ macro_rules! ring {
             ),
             setting!(
                 "Width",
-                "",
-                Kind::Number {
-                    min: 0,
-                    max: 64,
-                    step: 1,
-                    get: |c| c.niri.layout.$section.width
+                "In pixels",
+                Kind::Slider {
+                    min: 1.0,
+                    max: 12.0,
+                    step: 1.0,
+                    digits: 0,
+                    unit: "",
+                    get: |c| f64::from(c.niri.layout.$section.width)
                 },
                 "niri",
                 "layout",
                 $key,
                 "width"
-            ),
-            setting!(
-                "Focused color",
-                "",
-                Kind::Color {
-                    get: |c| c.niri.layout.$section.active_color.clone()
-                },
-                "niri",
-                "layout",
-                $key,
-                "active_color"
-            ),
-            setting!(
-                "Unfocused color",
-                "",
-                Kind::Color {
-                    get: |c| c.niri.layout.$section.inactive_color.clone()
-                },
-                "niri",
-                "layout",
-                $key,
-                "inactive_color"
-            ),
-            setting!(
-                "Color when asking for attention",
-                "",
-                Kind::Color {
-                    get: |c| c.niri.layout.$section.urgent_color.clone()
-                },
-                "niri",
-                "layout",
-                $key,
-                "urgent_color"
             ),
         ];
     };
@@ -218,170 +181,37 @@ macro_rules! ring {
 ring!(FOCUS_RING, focus_ring, "focus_ring");
 ring!(BORDER, border, "border");
 
-pub const ACCENT: &[Setting] = &[setting!(
-    "Follow accent color",
-    "For the focused window's ring and border, in place of the colors below",
+pub const SHADOW: &[Setting] = &[setting!(
+    "Shadows",
+    "",
     Kind::Switch {
-        get: |c| {
-            let ring = &c.niri.layout.focus_ring.active_color;
-            c.niri
-                .layout
-                .follow_accent
-                .unwrap_or(*ring == halfling_config::niri::Ring::default().active_color)
-        }
+        get: |c| c.niri.layout.shadow.enabled
     },
     "niri",
     "layout",
-    "follow_accent"
+    "shadow",
+    "enabled"
 )];
-
-pub const SHADOW: &[Setting] = &[
-    setting!(
-        "Window shadows",
-        "",
-        Kind::Switch {
-            get: |c| c.niri.layout.shadow.enabled == Toggle::On
-        },
-        "niri",
-        "layout",
-        "shadow",
-        "enabled"
-    ),
-    setting!(
-        "Softness",
-        "How far the edge is blurred",
-        Kind::Optional {
-            min: 0.0,
-            max: 100.0,
-            step: 1.0,
-            digits: 0,
-            rest: 30.0,
-            get: |c| c.niri.layout.shadow.softness,
-        },
-        "niri",
-        "layout",
-        "shadow",
-        "softness"
-    ),
-    setting!(
-        "Spread",
-        "How far it reaches past the window",
-        Kind::Optional {
-            min: -50.0,
-            max: 50.0,
-            step: 1.0,
-            digits: 0,
-            rest: 5.0,
-            get: |c| c.niri.layout.shadow.spread,
-        },
-        "niri",
-        "layout",
-        "shadow",
-        "spread"
-    ),
-    setting!(
-        "Sideways offset",
-        "",
-        Kind::Optional {
-            min: -100.0,
-            max: 100.0,
-            step: 1.0,
-            digits: 0,
-            rest: 0.0,
-            get: |c| c.niri.layout.shadow.offset_x,
-        },
-        "niri",
-        "layout",
-        "shadow",
-        "offset_x"
-    ),
-    setting!(
-        "Downward offset",
-        "",
-        Kind::Optional {
-            min: -100.0,
-            max: 100.0,
-            step: 1.0,
-            digits: 0,
-            rest: 5.0,
-            get: |c| c.niri.layout.shadow.offset_y,
-        },
-        "niri",
-        "layout",
-        "shadow",
-        "offset_y"
-    ),
-    setting!(
-        "Shadow color",
-        "Such as #00000070; empty is niri's",
-        Kind::Color {
-            get: |c| c.niri.layout.shadow.color.clone()
-        },
-        "niri",
-        "layout",
-        "shadow",
-        "color"
-    ),
-    setting!(
-        "Draw behind windows",
-        "For windows with see-through corners that are drawn wrong",
-        Kind::Switch {
-            get: |c| c.niri.layout.shadow.draw_behind_window
-        },
-        "niri",
-        "layout",
-        "shadow",
-        "draw_behind_window"
-    ),
-];
 
 pub const WINDOWS: &[Setting] = &[
     setting!(
         "Corner radius",
-        "0 leaves corners as apps draw them",
-        Kind::Number {
-            min: 0,
-            max: 40,
-            step: 1,
-            get: |c| c.niri.window.corner_radius
+        "In pixels; 0 leaves corners as apps draw them",
+        Kind::Slider {
+            min: 0.0,
+            max: 40.0,
+            step: 1.0,
+            digits: 0,
+            unit: "",
+            get: |c| f64::from(c.niri.window.corner_radius)
         },
         "niri",
         "window",
         "corner_radius"
     ),
     setting!(
-        "Ask apps not to draw title bars",
-        "Applies to apps started afterwards",
-        Kind::Switch {
-            get: |c| c.niri.window.prefer_no_csd
-        },
-        "niri",
-        "window",
-        "prefer_no_csd"
-    ),
-    setting!(
-        "Maximizing keeps the border",
-        "For a double-clicked title bar or a maximize button. Off fills the screen edge to edge. Needs halfling’s niri",
-        Kind::Switch {
-            get: |c| c.niri.window.maximize_keeps_border
-        },
-        "niri",
-        "window",
-        "maximize_keeps_border"
-    ),
-    setting!(
-        "Return to the previous workspace",
-        "Asking for the workspace already shown goes back",
-        Kind::Switch {
-            get: |c| c.niri.input.workspace_auto_back_and_forth
-        },
-        "niri",
-        "input",
-        "workspace_auto_back_and_forth"
-    ),
-    setting!(
         "Remember window sizes",
-        "Apps open at the size, and floating at the position, you last gave them. Window rules go first. Needs halfling’s niri",
+        "Apps open at the size, and floating at the position, you last gave them",
         Kind::Switch {
             get: |c| c.niri.window.remember_size
         },
@@ -390,17 +220,6 @@ pub const WINDOWS: &[Setting] = &[
         "remember_size"
     ),
 ];
-
-pub const BACKGROUND: &[Setting] = &[setting!(
-    "Workspace background color",
-    "Seen without a wallpaper. With one, halfling makes workspaces see-through so that the picture shows",
-    Kind::Color {
-        get: |c| c.niri.layout.background_color.clone()
-    },
-    "niri",
-    "layout",
-    "background_color"
-)];
 
 pub const MOTION: &[Setting] = &[
     setting!(
@@ -414,30 +233,24 @@ pub const MOTION: &[Setting] = &[
         "enabled"
     ),
     setting!(
-        "Animation slowdown",
-        "Above 1 is slower, below is faster",
-        Kind::Optional {
-            min: 0.1,
-            max: 5.0,
-            step: 0.1,
-            digits: 2,
-            rest: 1.0,
-            get: |c| c.niri.animations.slowdown,
+        "Animation speed",
+        "",
+        Kind::Marks {
+            marks: &[("Slow", 2.0), ("Normal", 1.0), ("Fast", 0.5)],
+            digits: 1,
+            get: |c| c.niri.animations.slowdown
         },
         "niri",
         "animations",
         "slowdown"
     ),
     setting!(
-        "Overview zoom",
-        "How large workspaces are in the overview",
-        Kind::Optional {
-            min: 0.1,
-            max: 0.75,
-            step: 0.05,
+        "Size of workspaces in the overview",
+        "",
+        Kind::Marks {
+            marks: &[("Small", 0.3), ("Medium", 0.5), ("Large", 0.7)],
             digits: 2,
-            rest: 0.5,
-            get: |c| c.niri.overview.zoom,
+            get: |c| c.niri.overview.zoom
         },
         "niri",
         "overview",
@@ -477,11 +290,9 @@ fn display(config: &Config) -> String {
 }
 
 pub fn settings() -> impl Iterator<Item = &'static Setting> {
-    [
-        SPACE, COLUMNS, ACCENT, FOCUS_RING, BORDER, SHADOW, WINDOWS, BACKGROUND, MOTION,
-    ]
-    .into_iter()
-    .flatten()
+    [SPACE, COLUMNS, FOCUS_RING, BORDER, SHADOW, WINDOWS, MOTION]
+        .into_iter()
+        .flatten()
 }
 
 /// A width as the file writes it.
@@ -502,8 +313,7 @@ struct Width {
     spin: gtk::SpinButton,
 }
 
-/// `kinds` are what the list offers; the first of three is "each window's own".
-fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
+fn width_row(title: &str, value: PresetWidth) -> Width {
     // Two lines: in one, the controls are wider than a small window leaves.
     let row = adw::PreferencesRow::new();
     row.set_title(title);
@@ -528,11 +338,7 @@ fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
     body.append(&note);
     body.append(&controls);
     row.set_child(Some(&body));
-    let mut kinds = vec!["Percent", "Pixels"];
-    if auto {
-        kinds.insert(0, "Window's own");
-    }
-    let kind = gtk::DropDown::from_strings(&kinds);
+    let kind = gtk::DropDown::from_strings(&["Percent", "Pixels"]);
     kind.set_valign(gtk::Align::Center);
     let label = format!("{title}: measured in");
     crate::bind::named(&kind, &label);
@@ -543,21 +349,16 @@ fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
     spin.set_width_chars(4);
     let label = format!("{title}: amount");
     spin.update_property(&[gtk::accessible::Property::Label(&label)]);
-    let skip = u32::from(auto);
     match value {
-        Some(PresetWidth::Proportion(p)) => {
-            kind.set_selected(skip);
+        PresetWidth::Proportion(p) => {
+            kind.set_selected(0);
             spin.set_range(1.0, 100.0_f64.max(p * 100.0));
             spin.set_value(p * 100.0);
         }
-        Some(PresetWidth::Fixed(px)) => {
-            kind.set_selected(skip + 1);
+        PresetWidth::Fixed(px) => {
+            kind.set_selected(1);
             spin.set_range(1.0, 8000.0);
             spin.set_value(px.into());
-        }
-        None => {
-            kind.set_selected(0);
-            spin.set_visible(false);
         }
     }
     controls.append(&kind);
@@ -572,13 +373,47 @@ fn width_row(title: &str, auto: bool, value: Option<PresetWidth>) -> Width {
 }
 
 /// What the two controls of a width row say.
-fn read_width(kind: &gtk::DropDown, spin: &gtk::SpinButton, auto: bool) -> Option<PresetWidth> {
-    let selected = kind.selected().checked_sub(u32::from(auto))?;
-    Some(if selected == 0 {
+fn read_width(kind: &gtk::DropDown, spin: &gtk::SpinButton) -> PresetWidth {
+    if kind.selected() == 0 {
         PresetWidth::Proportion(spin.value() / 100.0)
     } else {
         PresetWidth::Fixed(spin.value().round().clamp(1.0, 65535.0) as u32)
-    })
+    }
+}
+
+/// The width of a new column: a slider from a quarter of the screen to all of
+/// it, in steps of 5 percent.
+fn default_row(percent: f64) -> (adw::ActionRow, gtk::Scale) {
+    let title = "Width of a new column";
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 25.0, 100.0, 5.0);
+    scale.set_draw_value(false);
+    scale.set_round_digits(0);
+    scale.set_valign(gtk::Align::Center);
+    scale.set_width_request(200);
+    scale.set_value(percent);
+    crate::bind::let_scroll_past(&scale);
+    scale.update_property(&[gtk::accessible::Property::Label(title)]);
+    let label = gtk::Label::new(None);
+    label.add_css_class("dim-label");
+    label.add_css_class("numeric");
+    label.set_width_chars(5);
+    label.set_xalign(1.0);
+    label.set_valign(gtk::Align::Center);
+    let row = adw::ActionRow::new();
+    row.set_use_markup(false);
+    row.set_title(title);
+    // Clicking the row is no reason to move the slider.
+    row.set_activatable(false);
+    row.add_suffix(&label);
+    row.add_suffix(&scale);
+    let text = move |scale: &gtk::Scale| {
+        let text = format!("{:.0}%", scale.value());
+        label.set_text(&text);
+        scale.update_property(&[gtk::accessible::Property::ValueText(&text)]);
+    };
+    text(&scale);
+    scale.connect_value_changed(text);
+    (row, scale)
 }
 
 /// The widths as last shown, and which of them `user.kdl` sets.
@@ -642,12 +477,7 @@ impl Widths {
     }
 
     /// Has the controls of a row write after they stop changing.
-    fn connect(
-        self: &Rc<Self>,
-        width: &Width,
-        auto: bool,
-        changed: impl Fn(&Rc<Self>, Option<PresetWidth>) + 'static,
-    ) {
+    fn connect(self: &Rc<Self>, width: &Width, changed: impl Fn(&Rc<Self>, PresetWidth) + 'static) {
         let changed = Rc::new(changed);
         let settle = Settle::default();
         let waiting = settle.clone();
@@ -664,9 +494,7 @@ impl Widths {
             // old one still on its way is not of this one.
             waiting.cancel();
             page.syncing.set(true);
-            let selected = kind.selected().checked_sub(u32::from(auto));
-            spin_kind.set_visible(selected.is_some());
-            if selected == Some(1) {
+            if kind.selected() == 1 {
                 spin_kind.set_range(1.0, 8000.0);
                 spin_kind.set_value(800.0);
             } else {
@@ -676,7 +504,7 @@ impl Widths {
             page.syncing.set(false);
             // The row is made again by this, and its list is still using itself.
             let (weak, now) = (weak.clone(), now.clone());
-            let value = read_width(kind, &spin_kind, auto);
+            let value = read_width(kind, &spin_kind);
             glib::idle_add_local_once(move || {
                 if let Some(page) = weak.upgrade() {
                     now(&page, value);
@@ -689,7 +517,7 @@ impl Widths {
             if page.syncing.get() {
                 return;
             }
-            let value = read_width(&kind, spin, auto);
+            let value = read_width(&kind, spin);
             let (weak, changed) = (Rc::downgrade(&page), changed.clone());
             settle.put(move || {
                 if let Some(page) = weak.upgrade() {
@@ -729,18 +557,31 @@ impl Widths {
             }
         };
 
-        let value = match default {
-            DefaultWidth::Auto => None,
-            DefaultWidth::Width(width) => Some(width),
+        // A width in pixels, or the window's own, is the usual half.
+        let percent = match default {
+            DefaultWidth::Width(PresetWidth::Proportion(p)) => (p * 100.0 / 5.0).round() * 5.0,
+            _ => 50.0,
         };
-        let width = width_row("Width of a new column", true, value);
-        note(&width, 0);
-        self.connect(&width, true, |page, width| {
-            let value = width.map_or_else(|| Scalar::Text("auto".into()), scalar);
-            page.write(DEFAULT_WIDTH, value);
+        let (row, scale) = default_row(percent);
+        if theirs[0] {
+            row.set_subtitle("Set in user.kdl, which wins");
+            row.set_sensitive(false);
+        }
+        let (weak, settle) = (Rc::downgrade(self), Settle::default());
+        scale.connect_value_changed(move |scale| {
+            let Some(page) = weak.upgrade() else { return };
+            if page.syncing.get() {
+                return;
+            }
+            let (weak, percent) = (weak.clone(), scale.value());
+            settle.put(move || {
+                if let Some(page) = weak.upgrade() {
+                    page.write(DEFAULT_WIDTH, Scalar::Float(percent / 100.0));
+                }
+            });
         });
-        self.default.add(&width.row);
-        rows.push((self.default.clone(), width.row.upcast()));
+        self.default.add(&row);
+        rows.push((self.default.clone(), row.upcast()));
 
         for (at, (list, group, widths, name)) in [
             (List::Widths, &self.widths, &widths, "Width"),
@@ -750,11 +591,11 @@ impl Widths {
         .enumerate()
         {
             for (index, value) in widths.iter().enumerate() {
-                let width = width_row(&format!("{name} {}", index + 1), false, Some(*value));
+                let width = width_row(&format!("{name} {}", index + 1), *value);
                 note(&width, at + 1);
-                self.connect(&width, false, move |page, width| {
+                self.connect(&width, move |page, width| {
                     let mut all = list.of(&page.store.loaded().config);
-                    if let (Some(width), Some(slot)) = (width, all.get_mut(index)) {
+                    if let Some(slot) = all.get_mut(index) {
                         *slot = width;
                         page.write_list(list, &all);
                     }
@@ -874,15 +715,18 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let default = plain("Column width", "");
     let widths = plain(
         "Column widths to step through",
-        "Mod+R steps through these. With none, niri's own.",
+        "Mod+R steps through these. With none, a third, half and two thirds.",
     );
     let heights = plain(
         "Window heights to step through",
-        "Mod+Alt+R steps through these. With none, niri's own.",
+        "Mod+Alt+R steps through these. With none, a third, half and two thirds.",
     );
 
-    group("Focus color", "", ACCENT);
-    group("Focus ring", "A line around the focused window", FOCUS_RING);
+    group(
+        "Focus ring",
+        "A line around the focused window, in your accent color",
+        FOCUS_RING,
+    );
     group(
         "Border",
         "A line around every window, which takes space",
@@ -892,7 +736,6 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     group("Windows and workspaces", "", WINDOWS)
         .widget
         .add(&forget_row());
-    group("Background", "", BACKGROUND);
     group("Motion and overview", "", MOTION);
 
     let widths = Rc::new(Widths {

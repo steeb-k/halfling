@@ -94,6 +94,9 @@ pub enum Msg {
     StatusClicked,
     /// The notifications changed.
     NotificationsChanged,
+    /// The light or dark style changed, and with it what niri's files say of
+    /// windows that are not focused.
+    StyleChanged,
     /// Something was asked for in a popup or in the list.
     Notification(NotificationMsg),
     /// What is playing changed.
@@ -279,6 +282,12 @@ impl SimpleComponent for Shell {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let input = sender.input_sender().clone();
+        {
+            let input = input.clone();
+            adw::StyleManager::default().connect_dark_notify(move |_| {
+                let _ = input.send(Msg::StyleChanged);
+            });
+        }
 
         // Before anything else, so that a second instance does not get far.
         let server = match Server::start(input.clone()) {
@@ -483,6 +492,11 @@ impl SimpleComponent for Shell {
                     self.panel.hide();
                 }
                 self.show_question();
+            }
+            Msg::StyleChanged => {
+                // Reads the config again, which writes niri's files if the style
+                // made them differ.
+                let _ = self.reload(false);
             }
             Msg::NotificationsChanged => self.notifications_changed(),
             Msg::Notification(message) => self.notification_asked(message),
@@ -1404,8 +1418,9 @@ impl Shell {
     fn sync_niri(&mut self, loaded: &Loaded, force: bool) {
         // Read before generating: a later edit then differs and is picked up.
         let user = self.user_kdl().and_then(|path| std::fs::read(path).ok());
+        let dark = adw::StyleManager::default().is_dark();
         let current = (
-            loaded.config.effective_niri(),
+            loaded.config.effective_niri_for(dark),
             loaded.config.capture.clone(),
             loaded.config.wallpaper.enabled && loaded.config.wallpaper.in_overview_backdrop,
             user,
@@ -1427,7 +1442,10 @@ impl Shell {
         let spawned = thread::Builder::new()
             .name("niri-config".into())
             .spawn(move || {
-                let request = halfling_niri::Request::default();
+                let request = halfling_niri::Request {
+                    system_light: !dark,
+                    ..Default::default()
+                };
                 let report = halfling_niri::apply(&loaded, &paths, "halfling", request);
                 // Fails only during shutdown.
                 let _ = input.send(Msg::Generated(report.outcome));
@@ -1608,7 +1626,7 @@ impl Shell {
         self.styles.set_font(&appearance.font);
         self.styles.set_accent(appearance.accent);
         self.styles
-            .set_outline(&self.config.effective_niri().layout);
+            .set_outline(&self.config.effective_niri_for(true).layout);
         session::follow_color_scheme(&self.system, appearance.color_scheme);
         session::follow_accent(&self.system, appearance.accent);
         session::leave_accent_for_greeter(appearance.accent);

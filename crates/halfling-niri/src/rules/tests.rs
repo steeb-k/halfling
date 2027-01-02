@@ -41,11 +41,6 @@ const PROPERTIES: &[(&str, &str)] = &[
     ("max_height = 300", "max-height 300"),
     ("opacity = 1", "opacity 1.0"),
     ("opacity = 0.85", "opacity 0.85"),
-    ("corner_radius = 12", "geometry-corner-radius 12.0"),
-    (
-        "corner_radius = [8, 8, 0, 0]",
-        "geometry-corner-radius 8.0 8.0 0.0 0.0",
-    ),
     ("clip_to_geometry = true", "clip-to-geometry true"),
     (
         "draw_border_with_background = false",

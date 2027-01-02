@@ -182,6 +182,10 @@ pub struct Request {
     pub maximize_request: bool,
     /// And remember the sizes of windows ([`crate::memory::supported`]).
     pub window_memory: bool,
+    /// The desktop is in the light style. Only matters where the config
+    /// follows it (`appearance.color_scheme = "system"`); the shell knows, and
+    /// without it the style is dark.
+    pub system_light: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,7 +245,7 @@ pub fn generate(
         outcome,
         backup: None,
     };
-    let mut niri = loaded.config.effective_niri();
+    let mut niri = loaded.config.effective_niri_for(!request.system_light);
     if !niri.manage && !request.ignore_manage {
         return report(Outcome::Disabled);
     }

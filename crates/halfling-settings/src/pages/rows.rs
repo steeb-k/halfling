@@ -63,8 +63,17 @@ impl Lines {
         group.set_title(title);
         group.set_visible(keep);
         page.add(&group);
+        Self::within(&group, keep, pressed)
+    }
+
+    /// The lines go into a group that is there already, after its other rows.
+    pub fn within(
+        group: &adw::PreferencesGroup,
+        keep: bool,
+        pressed: impl Fn(&str, &'static str) + 'static,
+    ) -> Self {
         Self {
-            group,
+            group: group.clone(),
             rows: RefCell::default(),
             shown: RefCell::default(),
             pressed: Rc::new(pressed),

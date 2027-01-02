@@ -238,6 +238,14 @@ pub enum CornerRadius {
     Each([f64; 4]),
 }
 
+/// Reads what an old file says about a rule's corner radius, and forgets it.
+fn retired_radius<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CornerRadius>, D::Error> {
+    Value::deserialize(deserializer)?;
+    Ok(None)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BlockOutFrom {
@@ -269,7 +277,7 @@ pub const RELATIVE_TO: [&str; 8] = [
 pub struct FloatingPosition {
     pub x: f64,
     pub y: f64,
-    /// One of [`RELATIVE_TO`]; niri's default if empty.
+    /// One of [`RELATIVE_TO`]; empty is the top left.
     #[serde(skip_serializing_if = "String::is_empty", deserialize_with = "text")]
     pub relative_to: String,
 }
@@ -428,7 +436,9 @@ pub struct WindowRule {
     // Looks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Retired: every window has the one corner radius from `niri.window`. An
+    /// old file may still say it; it is read, dropped, and not written back.
+    #[serde(skip_serializing, deserialize_with = "retired_radius")]
     pub corner_radius: Option<CornerRadius>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip_to_geometry: Option<bool>,

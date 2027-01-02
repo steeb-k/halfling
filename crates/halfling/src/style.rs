@@ -22,9 +22,9 @@ const WIDEST: u32 = 6;
 fn outline(layout: &halfling_config::niri::Layout) -> String {
     let (ring, border) = (&layout.focus_ring, &layout.border);
     let (width, color) = if ring.enabled {
-        (ring.width, ring.active_color.as_str())
+        (ring.width, layout.focused_color.as_str())
     } else if border.enabled {
-        (border.width, border.active_color.as_str())
+        (border.width, layout.focused_color.as_str())
     } else {
         (2, "")
     };
@@ -112,15 +112,17 @@ mod tests {
 
     #[test]
     fn panels_have_the_focused_windows_outline() {
-        let mut layout = Layout::default();
-        layout.focus_ring.active_color = "#102030".into();
+        let mut layout = Layout {
+            focused_color: "#102030".into(),
+            ..Layout::default()
+        };
         layout.focus_ring.width = 3;
         assert!(outline(&layout).contains("0 0 0 3px rgb(16,32,48),"));
         assert!(outline(&layout).contains(".halfling-launcher .launcher-content"));
         layout.focus_ring.enabled = false;
         layout.border.enabled = true;
         layout.border.width = 50;
-        layout.border.active_color = "red; }".into();
+        layout.focused_color = "red; }".into();
         assert!(outline(&layout).contains("0 0 0 6px var(--accent-bg-color),"));
     }
 }

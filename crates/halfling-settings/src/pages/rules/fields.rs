@@ -23,7 +23,6 @@ pub enum Kind {
     /// An output or workspace name.
     Name(Suggest),
     Color,
-    Gradient,
     /// A proportion, pixels, or the window's own choice.
     Size,
     Position,
@@ -85,60 +84,26 @@ const fn number(
     field(key, title, kind)
 }
 
-macro_rules! colors {
+/// The focus ring and the border: whether and how wide. Their colors are
+/// the accent, a gray and one for attention, the same for every window.
+macro_rules! line {
     ($table:literal) => {
-        [
-            field(
-                concat!($table, ".active_color"),
-                "Active color",
-                Kind::Color,
-            ),
-            field(
-                concat!($table, ".inactive_color"),
-                "Inactive color",
-                Kind::Color,
-            ),
-            field(
-                concat!($table, ".urgent_color"),
-                "Urgent color",
-                Kind::Color,
-            ),
-            field(
-                concat!($table, ".active_gradient"),
-                "Active gradient",
-                Kind::Gradient,
-            ),
-            field(
-                concat!($table, ".inactive_gradient"),
-                "Inactive gradient",
-                Kind::Gradient,
-            ),
-            field(
-                concat!($table, ".urgent_gradient"),
-                "Urgent gradient",
-                Kind::Gradient,
-            ),
+        &[
+            field(concat!($table, ".enabled"), "Shown", Kind::Flag),
+            number(concat!($table, ".width"), "Width", (0.0, 65535.0, 0.5, 4.0)),
         ]
     };
 }
 
-macro_rules! line {
-    ($table:literal) => {{
-        const C: [Field; 6] = colors!($table);
-        &[
-            field(concat!($table, ".enabled"), "Shown", Kind::Flag),
-            number(concat!($table, ".width"), "Width", (0.0, 65535.0, 0.5, 4.0)),
-            C[0],
-            C[1],
-            C[2],
-            C[3],
-            C[4],
-            C[5],
-        ]
-    }};
-}
-
-const TAB_INDICATOR: [Field; 6] = colors!("tab_indicator");
+const TAB_INDICATOR: [Field; 3] = [
+    field("tab_indicator.active_color", "Active color", Kind::Color),
+    field(
+        "tab_indicator.inactive_color",
+        "Inactive color",
+        Kind::Color,
+    ),
+    field("tab_indicator.urgent_color", "Attention color", Kind::Color),
+];
 
 pub const SECTIONS: &[Section] = &[
     Section {
@@ -190,7 +155,6 @@ pub const SECTIONS: &[Section] = &[
         title: "Looks",
         fields: &[
             number("opacity", "Opacity", (0.0, 1.0, 0.05, 0.9)),
-            field("corner_radius", "Corner radius", Kind::Corners),
             field("clip_to_geometry", "Clip to rounded shape", Kind::Flag),
             field(
                 "draw_border_with_background",
@@ -300,7 +264,6 @@ mod tests {
             Kind::Whole { .. } => "3",
             Kind::Number { .. } => "0.5",
             Kind::Name(_) | Kind::Color => "\"x\"",
-            Kind::Gradient => "{ from = \"red\", to = \"blue\" }",
             Kind::Size => "0.5",
             Kind::Position => "{ x = 1.0, y = 2.0, relative_to = \"top\" }",
             Kind::Corners => "[1.0, 2.0, 3.0, 4.0]",

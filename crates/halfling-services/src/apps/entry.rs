@@ -259,6 +259,8 @@ pub(super) fn parse(
         icon: main.localized("Icon"),
         directory: main.string("Path"),
         terminal: main.flag("Terminal"),
+        categories: main.raw("Categories").map(list).unwrap_or_default(),
+        terminal_arg_exec: main.string("X-TerminalArgExec"),
         dbus_activatable,
         actions,
         exec,

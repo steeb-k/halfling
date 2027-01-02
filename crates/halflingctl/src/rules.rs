@@ -454,8 +454,6 @@ mod tests {
                 "block_out_from=screencast",
                 "--set",
                 "border.active_color=#f00",
-                "--set",
-                "corner_radius=[1, 2, 3, 4]",
                 "--toml",
             ],
             "name = \"t\"\nmin_width = 10\n[[exclude]]\nis_floating = true\n",

@@ -1,6 +1,6 @@
 //! Notifications.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -34,7 +34,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["notifications", "timeout_ms"],
         title: "Timeout",
-        subtitle: "Milliseconds, when the sender does not say",
+        subtitle: "In milliseconds; apps can override",
         kind: Kind::Number {
             // The ranges the config accepts.
             min: 500,
@@ -47,11 +47,13 @@ pub const SETTINGS: &[Setting] = &[
         key: &["notifications", "max_visible"],
         title: "Popups at once",
         subtitle: "The rest wait their turn",
-        kind: Kind::Number {
-            min: 1,
-            max: 10,
-            step: 1,
-            get: |config| config.notifications.max_visible,
+        kind: Kind::Slider {
+            min: 1.0,
+            max: 10.0,
+            step: 1.0,
+            digits: 0,
+            unit: "",
+            get: |config| f64::from(config.notifications.max_visible),
         },
     },
     Setting {
@@ -84,7 +86,7 @@ const APPS: [&str; 2] = ["notifications", "hide_content_apps"];
 pub const HIDE: &[Setting] = &[Setting {
     key: &["notifications", "hide_content"],
     title: "Hide messages of every app",
-    subtitle: "Notifications say \u{201c}New message\u{201d}, not who wrote or what",
+    subtitle: "Apps added below are hidden either way",
     kind: Kind::Switch {
         get: |config| config.notifications.hide_content,
     },
@@ -104,64 +106,100 @@ struct Choice {
     name: String,
 }
 
-/// The applications whose messages are hidden, and a row to add one.
+/// The applications whose messages are hidden, and a button to add one.
 struct Hidden {
     store: Rc<Store>,
     written: Rc<dyn Fn()>,
     lines: Lines,
-    add: adw::ComboRow,
+    /// What the button's list shows, in order.
+    list: gtk::ListBox,
     installed: RefCell<Vec<Choice>>,
-    /// Those that can be added, after the row's first entry.
+    /// Those that can be added, in the order of the list.
     offered: RefCell<Vec<Choice>>,
-    /// What is chosen is by this code.
-    filling: Cell<bool>,
+    add: gtk::MenuButton,
 }
 
 impl Hidden {
-    fn new(
-        store: &Rc<Store>,
-        page: &adw::PreferencesPage,
-        above: &adw::PreferencesGroup,
-        written: Rc<dyn Fn()>,
-    ) -> Rc<Self> {
-        let add = adw::ComboRow::new();
-        add.set_title("Hide messages of an app");
-        add.set_enable_search(true);
-        add.set_expression(Some(gtk::PropertyExpression::new(
-            gtk::StringObject::static_type(),
-            gtk::Expression::NONE,
-            "string",
-        )));
-        above.add(&add);
+    fn new(store: &Rc<Store>, group: &adw::PreferencesGroup, written: Rc<dyn Fn()>) -> Rc<Self> {
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.add_css_class("navigation-sidebar");
+        let search = gtk::SearchEntry::new();
+        crate::bind::named(&search, "Search apps");
+        {
+            let search = search.clone();
+            list.set_filter_func(move |row| {
+                let text = search.text().to_lowercase();
+                text.is_empty()
+                    || row
+                        .child()
+                        .and_then(|label| label.downcast::<gtk::Label>().ok())
+                        .is_some_and(|label| label.text().to_lowercase().contains(&text))
+            });
+        }
+        let scrolled = gtk::ScrolledWindow::new();
+        scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scrolled.set_propagate_natural_height(true);
+        scrolled.set_max_content_height(300);
+        scrolled.set_min_content_width(260);
+        scrolled.set_child(Some(&list));
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        body.set_margin_top(6);
+        body.set_margin_bottom(6);
+        body.set_margin_start(6);
+        body.set_margin_end(6);
+        body.append(&search);
+        body.append(&scrolled);
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&body));
+        popover.connect_show({
+            let search = search.clone();
+            move |_| {
+                search.set_text("");
+                search.grab_focus();
+            }
+        });
+        let add = gtk::MenuButton::new();
+        add.set_label("Add app");
+        add.set_valign(gtk::Align::Center);
+        add.set_popover(Some(&popover));
+        crate::bind::named(&add, "Add app");
+        group.set_header_suffix(Some(&add));
+        {
+            let list = list.clone();
+            search.connect_search_changed(move |_| list.invalidate_filter());
+        }
+
         let hidden = Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
             let pressed = weak.clone();
             Self {
                 store: store.clone(),
                 written,
-                lines: Lines::new(page, "Hidden apps", false, move |id, _| {
+                lines: Lines::within(group, true, move |id, _| {
                     if let Some(hidden) = pressed.upgrade() {
                         let mut apps = hidden.apps();
                         apps.retain(|app| app != id);
                         hidden.write(apps);
                     }
                 }),
-                add,
+                list,
                 installed: RefCell::default(),
                 offered: RefCell::default(),
-                filling: Cell::new(false),
+                add,
             }
         });
         let weak = Rc::downgrade(&hidden);
-        hidden.add.connect_selected_notify(move |add| {
+        hidden.list.connect_row_activated(move |_, row| {
             let Some(hidden) = weak.upgrade() else { return };
-            if hidden.filling.get() {
-                return;
-            }
-            let at = (add.selected() as usize).checked_sub(1);
-            let chosen = at.and_then(|at| hidden.offered.borrow().get(at).cloned());
+            let chosen = usize::try_from(row.index())
+                .ok()
+                .and_then(|at| hidden.offered.borrow().get(at).cloned());
             if let Some(chosen) = chosen {
                 let mut apps = hidden.apps();
                 apps.push(chosen.id);
+                if let Some(popover) = hidden.add.popover() {
+                    popover.popdown();
+                }
                 // The list is made anew: not from inside its own signal.
                 gtk::glib::idle_add_local_once(move || hidden.write(apps));
             }
@@ -217,15 +255,18 @@ impl Hidden {
         };
         self.lines.show(apps.iter().map(line).collect());
         let offered = offered(&installed, &apps);
-        let first = self.add.model().is_none();
-        if first || *self.offered.borrow() != offered {
-            let names: Vec<&str> = std::iter::once("Choose\u{2026}")
-                .chain(offered.iter().map(|app| app.name.as_str()))
-                .collect();
-            self.filling.set(true);
-            self.add.set_model(Some(&gtk::StringList::new(&names)));
-            self.add.set_selected(0);
-            self.filling.set(false);
+        if *self.offered.borrow() != offered {
+            self.list.remove_all();
+            for app in &offered {
+                let label = gtk::Label::new(Some(&app.name));
+                label.set_xalign(0.0);
+                label.set_margin_top(6);
+                label.set_margin_bottom(6);
+                label.set_margin_start(6);
+                label.set_margin_end(6);
+                self.list.append(&label);
+            }
+            self.add.set_sensitive(!offered.is_empty());
             self.offered.replace(offered);
         }
     }
@@ -244,7 +285,10 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let hide = Group::new(store, "Private messages", written.clone());
     hide.add_all(HIDE);
     page.add(&hide.widget);
-    let hidden = Hidden::new(store, &page, &hide.widget, written);
+    hide.widget.set_description(Some(
+        "Hidden messages say \u{201c}New message\u{201d}, with no sender and no text.",
+    ));
+    let hidden = Hidden::new(store, &hide.widget, written);
     let mut view = View::groups(&page, vec![group, hide]);
     view.also_apply(move || hidden.show());
     view

@@ -231,7 +231,6 @@ pub fn render(rule: &WindowRule) -> String {
         rule.draw_border_with_background,
     );
     number(&mut body, "opacity", rule.opacity);
-    radius(&mut body, rule.corner_radius);
     flag(&mut body, "clip-to-geometry", rule.clip_to_geometry);
     flag(&mut body, "baba-is-float", rule.baba_is_float);
     if let Some(from) = rule.block_out_from {
