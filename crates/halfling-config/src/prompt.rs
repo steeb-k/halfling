@@ -150,6 +150,9 @@ pub fn render(palette: &Palette, accent: Accent) -> String {
     out.push_str(&TEMPLATE[..start]);
     out.push_str(&section);
     out.push_str(&TEMPLATE[end..]);
+    // The preset has no symbol for NixOS, where starship's own is an emoji:
+    // in color, and wider than the terminal counts it.
+    let out = out.replacen("[os.symbols]\n", "[os.symbols]\nNixOS = \"\u{f313} \"\n", 1);
     name_the_text(&out)
 }
 
@@ -325,6 +328,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn nixos_has_a_symbol_of_the_symbols_font() {
+        let table = parse(&file(true, Accent::default()));
+        assert_eq!(table["os"]["symbols"]["NixOS"].as_str(), Some("\u{f313} "));
+        assert!(!TEMPLATE.contains("NixOS"));
     }
 
     #[test]
