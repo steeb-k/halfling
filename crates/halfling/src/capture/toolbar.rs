@@ -186,11 +186,6 @@ impl View {
             },
         );
     }
-
-    fn mode_button(&self, mode: CaptureMode) -> &gtk::ToggleButton {
-        let at = MODES.iter().position(|(m, ..)| *m == mode).unwrap_or(0);
-        &self.modes[at]
-    }
 }
 
 pub struct Toolbar(Rc<View>);
@@ -323,6 +318,9 @@ impl Toolbar {
             kinds.append(&button);
             button
         });
+        // A click must not take the focus from Capture.
+        shot.set_focus_on_click(false);
+        record.set_focus_on_click(false);
         record.set_group(Some(&shot));
         shot.set_active(true);
         bar.append(&kinds);
@@ -334,6 +332,7 @@ impl Toolbar {
             let button = gtk::ToggleButton::new();
             button.set_child(Some(&content));
             button.add_css_class("flat");
+            button.set_focus_on_click(false);
             button
         });
         for button in &modes[1..] {
@@ -356,6 +355,8 @@ impl Toolbar {
 
         let primary = gtk::Button::with_label("Capture");
         primary.add_css_class("suggested-action");
+        // The default: Enter presses it wherever Enter has no meaning of its own.
+        primary.set_receives_default(true);
         bar.append(&primary);
 
         let close = gtk::Button::from_icon_name("window-close-symbolic");
@@ -433,6 +434,13 @@ impl Toolbar {
                 }
             });
         }
+        // Back from the options, Capture is next.
+        let weak = Rc::downgrade(&view);
+        view.menu.popover.connect_closed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.primary.grab_focus();
+            }
+        });
         let weak = Rc::downgrade(&view);
         view.record.connect_toggled(move |button| {
             if let Some(view) = weak.upgrade() {
@@ -473,7 +481,7 @@ impl Toolbar {
                 gdk::Key::s | gdk::Key::S if !in_menu => view.take(CaptureMode::Screen),
                 gdk::Key::v | gdk::Key::V if !in_menu => {
                     view.choose_kind(!view.recording.get());
-                    view.mode_button(view.marked()).grab_focus();
+                    view.primary.grab_focus();
                 }
                 // On a mode, Enter takes it; on other buttons it presses them.
                 gdk::Key::Return | gdk::Key::KP_Enter
@@ -556,7 +564,7 @@ impl Toolbar {
     }
 
     /// Opens on `monitor`, or wherever niri puts it: for a screenshot, with
-    /// the last mode focused, or with Stop focused while `recording`.
+    /// Capture focused and default, or with Stop focused while `recording`.
     pub fn show(
         &self,
         options: Options,
@@ -581,11 +589,10 @@ impl Toolbar {
             view.monitor.replace(monitor.cloned());
         }
         view.window.present();
-        if recording {
-            view.stop.grab_focus();
-        } else {
-            view.mode_button(view.marked()).grab_focus();
-        }
+        // Enter or Space does the obvious thing at once.
+        let first = if recording { &view.stop } else { &view.primary };
+        view.window.set_default_widget(Some(first));
+        first.grab_focus();
     }
 
     pub fn hide(&self) {
