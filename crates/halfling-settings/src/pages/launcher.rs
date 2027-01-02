@@ -15,23 +15,37 @@ use crate::store::Store;
 /// none of them, is kept and called "Custom".
 fn terminal_choices() -> Vec<Choice> {
     let found = terminals::installed(&apps::scan(&Environment::from_env()));
-    let mut choices: Vec<Choice> = Vec::new();
-    for terminal in found {
-        if !choices
-            .iter()
-            .any(|choice| choice.value == Scalar::Text(terminal.command.clone()))
-        {
-            choices.push(Choice::text(terminal.command, terminal.name));
-        }
-    }
     let current = halfling_config::load(&Paths::from_env())
         .config
         .launcher
         .terminal;
+    choices_for(found, &current)
+}
+
+/// The choices for `found`, with `current` among them. A value that runs one
+/// of them in another way than it asks for (the default `kitty` where kitty
+/// asks for `kitty --`) is that one.
+fn choices_for(found: Vec<terminals::Terminal>, current: &str) -> Vec<Choice> {
+    let program = |command: &str| command.split_whitespace().next().map(str::to_owned);
+    let mut choices: Vec<Choice> = Vec::new();
+    for terminal in found {
+        let value = if terminal.command != current && program(&terminal.command) == program(current)
+        {
+            current.to_owned()
+        } else {
+            terminal.command
+        };
+        if !choices
+            .iter()
+            .any(|choice| choice.value == Scalar::Text(value.clone()))
+        {
+            choices.push(Choice::text(value, terminal.name));
+        }
+    }
     if !current.is_empty()
         && !choices
             .iter()
-            .any(|c| c.value == Scalar::Text(current.clone()))
+            .any(|c| c.value == Scalar::Text(current.to_owned()))
     {
         choices.push(Choice::text(current, "Custom"));
     }
@@ -85,4 +99,54 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let page = adw::PreferencesPage::new();
     page.add(&group.widget);
     View::groups(&page, vec![group])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terminal(name: &str, command: &str) -> terminals::Terminal {
+        terminals::Terminal {
+            name: name.into(),
+            command: command.into(),
+        }
+    }
+
+    fn listed(choices: &[Choice]) -> Vec<(String, String)> {
+        choices
+            .iter()
+            .map(|c| {
+                let Scalar::Text(value) = &c.value else {
+                    panic!("{:?}", c.value)
+                };
+                (value.clone(), c.label.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_default_terminal_is_named_and_not_custom() {
+        let found = vec![
+            terminal("kitty", "kitty --"),
+            terminal("Ptyxis", "ptyxis --"),
+        ];
+        assert_eq!(
+            listed(&choices_for(found.clone(), "kitty")),
+            [
+                ("kitty".to_owned(), "kitty".to_owned()),
+                ("ptyxis --".to_owned(), "Ptyxis".to_owned())
+            ]
+        );
+        assert_eq!(
+            listed(&choices_for(found.clone(), "ptyxis --")),
+            [
+                ("kitty --".to_owned(), "kitty".to_owned()),
+                ("ptyxis --".to_owned(), "Ptyxis".to_owned())
+            ]
+        );
+        assert_eq!(
+            listed(&choices_for(found, "xterm -e")).last().unwrap(),
+            &("xterm -e".to_owned(), "Custom".to_owned())
+        );
+    }
 }
