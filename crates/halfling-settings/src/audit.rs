@@ -80,10 +80,7 @@ fn sample() -> Config {
         },
         audio: Audio { step: 5, max: 100 },
         brightness: Brightness { step: 5, min: 1 },
-        osd: Osd {
-            enabled: true,
-            timeout_ms: 1500,
-        },
+        osd: Osd { enabled: true },
         lock: Lock {
             fingerprint_max_attempts: 5,
             face_max_attempts: 3,
@@ -125,10 +122,9 @@ fn sample() -> Config {
             enabled: true,
             persist: true,
             max_entries: d.clipboard.max_entries,
-            max_text_bytes: d.clipboard.max_text_bytes,
+
             max_image_bytes: d.clipboard.max_image_bytes,
             images: true,
-            keep_alive: true,
         },
         capture: Capture {
             directory: d.capture.directory,
@@ -182,7 +178,7 @@ fn sample() -> Config {
             scrollback_unlimited: false,
             confirm_multiline_paste: true,
             bell_notification: false,
-            output: "focused".into(),
+            colors: "halfling".into(),
         },
         niri: Niri {
             manage: true,

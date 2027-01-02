@@ -24,6 +24,8 @@ pub struct Content {
     pub fraction: f64,
     /// For screen readers.
     pub label: String,
+    /// Louder than the device means to be: shown in red.
+    pub loud: bool,
 }
 
 /// `max` is `audio.max`.
@@ -33,6 +35,7 @@ pub fn volume(state: &audio::State, max: u32) -> Content {
         icon,
         fraction,
         label,
+        loud: audio::is_loud(state),
     }
 }
 
@@ -41,6 +44,7 @@ pub fn brightness(state: &brightness::State) -> Content {
         icon: "display-brightness-symbolic",
         fraction: state.level.clamp(0.0, 1.0),
         label: format!("Brightness {}%", (state.level * 100.0).round()),
+        loud: false,
     }
 }
 
@@ -96,6 +100,11 @@ impl Osd {
         let surface = self.surface.get_or_insert_with(Surface::new);
         surface.icon.set_icon_name(Some(content.icon));
         surface.level.set_fraction(content.fraction);
+        if content.loud {
+            surface.level.add_css_class("loud");
+        } else {
+            surface.level.remove_css_class("loud");
+        }
         surface
             .level
             .update_property(&[Property::Label(&content.label)]);

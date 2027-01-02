@@ -110,6 +110,7 @@ window.halfling-settings .navigation-sidebar > row { min-height: 44px; }
 window.halfling-settings .navigation-sidebar > row.named { background-color: alpha(@accent_bg_color, 0.25); }
 window.halfling-settings .navigation-sidebar > row.named:hover { background-color: alpha(@accent_bg_color, 0.35); }
 window.halfling-settings .navigation-sidebar > row.named:selected { background-color: alpha(@accent_bg_color, 0.55); }
+window.halfling-settings row.loud { background-color: @error_bg_color; color: @error_fg_color; }
 window.halfling-settings row.found { background-color: alpha(@accent_bg_color, 0.35); }
 @keyframes halfling-arrive {
     from { background-color: alpha(@accent_bg_color, 0.7); }

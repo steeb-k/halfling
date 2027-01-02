@@ -1,42 +1,20 @@
-//! Colors and the stylesheet. Two built-in palettes, after GNOME's, with the
-//! accent for the cursor and the selection.
+//! Colors and the stylesheet. The palettes are data in the config crate; the
+//! accent is the selection, and the cursor where the palette has none.
 
 use gtk::gdk;
 use halfling_config::{Accent, Terminal};
+
+use halfling_config::palettes::Palette;
+
+/// The colors to draw in: the chosen theme's variant for the style.
+pub fn palette(config: &Terminal, dark: bool) -> &'static Palette {
+    halfling_config::palettes::scheme(&config.colors).palette(dark)
+}
 
 /// GTK asks the compositor for blur behind whatever it blurs itself by at
 /// least this much (a radius of 20, which is twice this). The compositor's own
 /// settings say how strong its blur is.
 const BLUR: u32 = 10;
-
-pub struct Palette {
-    pub foreground: &'static str,
-    pub background: &'static str,
-    pub colors: [&'static str; 16],
-}
-
-/// Green, yellow, cyan and white are lighter than GNOME's, so that text in
-/// them reads at the default opacity over a white window.
-pub const DARK: Palette = Palette {
-    foreground: "#f6f5f4",
-    background: "#1d1d20",
-    colors: [
-        "#3d3846", "#e0434b", "#75deae", "#f5c51b", "#3584e4", "#a368c0", "#4fdbf7", "#cbcac8",
-        "#77767b", "#f66151", "#88ebab", "#f8e45c", "#62a0ea", "#c061cb", "#90e3fe", "#ffffff",
-    ],
-};
-
-/// Darker inks, so that the colors read on white. They are no darker than that:
-/// programs also write in black on them (tmux's bar, htop's header), and both
-/// that and the colors over a black window at the default opacity have to do.
-pub const LIGHT: Palette = Palette {
-    foreground: "#1e1e1e",
-    background: "#ffffff",
-    colors: [
-        "#1e1e1e", "#c51d29", "#177348", "#875c00", "#1c64bc", "#8e44ac", "#006f81", "#6d6c71",
-        "#5e5c64", "#d71a22", "#1d7c4f", "#906503", "#276dc4", "#9e47bb", "#00788d", "#3d3846",
-    ],
-};
 
 pub fn rgba(text: &str) -> gdk::RGBA {
     gdk::RGBA::parse(text).unwrap_or(gdk::RGBA::BLACK)
@@ -44,7 +22,7 @@ pub fn rgba(text: &str) -> gdk::RGBA {
 
 /// The application's stylesheet. Targets are at least 44 px.
 pub fn css(config: &Terminal, accent: Accent, dark: bool, opacity: u32) -> String {
-    let palette = if dark { &DARK } else { &LIGHT };
+    let palette = palette(config, dark);
     let (background, foreground) = (palette.background, palette.foreground);
     let padding = config.padding;
     // The bars are one sheet with the terminal, as clear as it is.
@@ -77,6 +55,8 @@ pub fn css(config: &Terminal, accent: Accent, dark: bool, opacity: u32) -> Strin
 
 #[cfg(test)]
 mod tests {
+    use halfling_config::palettes::{HALFLING_DARK as DARK, HALFLING_LIGHT as LIGHT};
+
     use super::*;
 
     #[test]
@@ -135,14 +115,28 @@ mod tests {
 
     #[test]
     fn every_color_is_one() {
-        for palette in [DARK, LIGHT] {
-            for color in palette
-                .colors
-                .iter()
-                .chain([&palette.foreground, &palette.background])
-            {
-                assert!(gdk::RGBA::parse(*color).is_ok(), "{color}");
+        for scheme in halfling_config::palettes::SCHEMES {
+            for palette in [&scheme.dark, &scheme.light].into_iter().flatten() {
+                for color in palette
+                    .colors
+                    .iter()
+                    .chain([&palette.foreground, &palette.background])
+                    .chain(palette.cursor.as_ref())
+                {
+                    assert!(gdk::RGBA::parse(*color).is_ok(), "{color}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn the_theme_and_the_style_choose_the_palette() {
+        let mut config = Terminal::default();
+        assert_eq!(palette(&config, true), &DARK);
+        assert_eq!(palette(&config, false), &LIGHT);
+        config.colors = "dracula".into();
+        assert_eq!(palette(&config, false).background, "#282a36");
+        let css = css(&config, Accent::default(), false, 100);
+        assert!(css.contains("alpha(#282a36, 1)"), "{css}");
     }
 }

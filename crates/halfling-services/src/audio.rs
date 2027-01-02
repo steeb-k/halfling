@@ -300,6 +300,11 @@ pub fn popup(state: &State, max: u32) -> (&'static str, f64, String) {
     (icon(state.volume, state.muted), fraction, label)
 }
 
+/// Whether the volume is above 100%: louder than the device means to be.
+pub fn is_loud(state: &State) -> bool {
+    !state.muted && state.volume * 100.0 > 100.5
+}
+
 /// Whether going from `before` to `now` is a change of the volume to show: not
 /// the first state, and not another output taking over.
 pub fn volume_changed(before: &State, now: &State) -> bool {

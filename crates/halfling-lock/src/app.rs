@@ -320,7 +320,7 @@ struct Watches {
 fn watch_volume(ui: &Rc<Ui>, config: &Config) -> (Audio, Subscription) {
     let audio = Audio::watch();
     let max = config.audio.max;
-    let timeout = Duration::from_millis(config.osd.timeout_ms.into());
+    let timeout = halfling_config::Osd::TIMEOUT;
     let show = {
         let ui = Rc::downgrade(ui);
         Rc::new(move |state: &audio::State| {

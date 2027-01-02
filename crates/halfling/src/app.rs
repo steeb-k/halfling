@@ -1401,7 +1401,7 @@ impl Shell {
 
     fn popup(&mut self, content: &osd::Content) {
         if self.config.osd.enabled {
-            let timeout = Duration::from_millis(self.config.osd.timeout_ms.into());
+            let timeout = halfling_config::Osd::TIMEOUT;
             self.osd.show(content, timeout);
         }
     }

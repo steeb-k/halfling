@@ -25,6 +25,8 @@ pub enum Options {
     Fonts,
     /// The same, with IBM Plex Sans first.
     InterfaceFonts,
+    /// The installed font families that are monospace.
+    MonospaceFonts,
     /// The installed cursor themes.
     CursorThemes,
     /// The time zones there are; none is the system's.
@@ -166,10 +168,6 @@ pub enum Kind {
     Text {
         get: fn(&Config) -> String,
     },
-    /// A program and its arguments, typed as one line with quotes.
-    Words {
-        get: fn(&Config) -> Vec<String>,
-    },
     /// Text that names a color, with some to pick from. Prefer
     /// [`Kind::ColorPicker`].
     Color {
@@ -202,9 +200,6 @@ impl Setting {
             | Kind::Picture { get }
             | Kind::ColorPicker { get }
             | Kind::Accent { get } => Scalar::Text(get(config)),
-            Kind::Words { get } => {
-                Scalar::List(get(config).into_iter().map(Scalar::Text).collect())
-            }
             Kind::Number { get, .. } => Scalar::Int(get(config).into()),
             Kind::Decimal { get, digits, .. }
             | Kind::Slider { get, digits, .. }
@@ -378,6 +373,8 @@ enum Widget {
         row: adw::ActionRow,
         name: gtk::Label,
         button: gtk::Button,
+        /// Whether it is a folder, which is shown by its place under home.
+        folder: bool,
     },
     Hue {
         row: adw::ActionRow,
@@ -433,8 +430,44 @@ fn scalar_label(value: &Scalar) -> String {
         Scalar::Int(number) => number.to_string(),
         Scalar::Float(number) => number.to_string(),
         Scalar::Bool(on) => on.to_string(),
-        Scalar::List(_) => String::new(),
+        // Only a list the page does not offer gets here.
+        Scalar::List(_) => "Custom".to_owned(),
     }
+}
+
+/// The scale inside `widget`, if it has one.
+pub fn scale_in(widget: &impl IsA<gtk::Widget>) -> Option<gtk::Scale> {
+    let mut child = widget.first_child();
+    while let Some(one) = child {
+        if let Ok(scale) = one.clone().downcast::<gtk::Scale>() {
+            return Some(scale);
+        }
+        if let Some(found) = scale_in(&one) {
+            return Some(found);
+        }
+        child = one.next_sibling();
+    }
+    None
+}
+
+/// Turns `row` red while its slider is above `limit`, as a warning. The
+/// slider stays the row's own.
+pub fn warn_above(row: &adw::PreferencesRow, limit: f64) {
+    let Some(scale) = scale_in(row) else { return };
+    let mark = {
+        let row = row.downgrade();
+        move |scale: &gtk::Scale| {
+            if let Some(row) = row.upgrade() {
+                if scale.value() > limit {
+                    row.add_css_class("loud");
+                } else {
+                    row.remove_css_class("loud");
+                }
+            }
+        }
+    };
+    mark(&scale);
+    scale.connect_value_changed(mark);
 }
 
 /// A row with a slider. With `marks`, the slider runs over their positions.
@@ -493,7 +526,7 @@ fn slider_row(
 }
 
 /// A row that names a file or folder and has a button to choose another.
-fn picker_row(title: &str) -> Widget {
+fn picker_row(title: &str, folder: bool) -> Widget {
     let row = adw::ActionRow::new();
     row.set_use_markup(false);
     row.set_activatable(false);
@@ -507,7 +540,26 @@ fn picker_row(title: &str) -> Widget {
     button.set_valign(gtk::Align::Center);
     named(&button, &format!("Choose {title}"));
     row.add_suffix(&button);
-    Widget::Picker { row, name, button }
+    Widget::Picker {
+        row,
+        name,
+        button,
+        folder,
+    }
+}
+
+/// A folder as a person names it: "Pictures/Screenshots" under home, "Home"
+/// for home itself, else the whole path.
+fn folder_name(path: &str, home: Option<&std::ffi::OsStr>) -> String {
+    let path = std::path::Path::new(path);
+    match home
+        .map(std::path::Path::new)
+        .and_then(|home| path.strip_prefix(home).ok())
+    {
+        Some(rest) if rest.as_os_str().is_empty() => "Home".to_owned(),
+        Some(rest) => rest.to_string_lossy().into_owned(),
+        None => path.to_string_lossy().into_owned(),
+    }
 }
 
 /// A row with a button that opens the color chooser.
@@ -661,10 +713,22 @@ impl Widget {
                     });
                 }
             }
-            (Self::Picker { name, button, .. }, Some(Scalar::Text(path))) => {
-                let shown = std::path::Path::new(path)
-                    .file_name()
-                    .map_or(String::new(), |name| name.to_string_lossy().into_owned());
+            (
+                Self::Picker {
+                    name,
+                    button,
+                    folder,
+                    ..
+                },
+                Some(Scalar::Text(path)),
+            ) => {
+                let shown = if *folder {
+                    folder_name(path, std::env::var_os("HOME").as_deref())
+                } else {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map_or(String::new(), |name| name.to_string_lossy().into_owned())
+                };
                 name.set_text(if path.is_empty() { "None" } else { &shown });
                 name.set_tooltip_text((!path.is_empty()).then_some(path.as_str()));
                 button.set_tooltip_text((!path.is_empty()).then_some(path.as_str()));
@@ -674,21 +738,6 @@ impl Widget {
                     .unwrap_or_else(|_| gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 1.0));
                 if hex(&button.rgba()) != hex(&color) {
                     button.set_rgba(&color);
-                }
-            }
-            (Self::Text(row), Some(Scalar::List(words))) => {
-                let words: Vec<String> = words
-                    .iter()
-                    .filter_map(|word| match word {
-                        Scalar::Text(word) => Some(word.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                let line = halfling_config::shortcuts::join(&words);
-                if row.text() != line {
-                    row.set_show_apply_button(false);
-                    row.set_text(&line);
-                    row.set_show_apply_button(true);
                 }
             }
             // Set while it has the focus, it would offer to be applied again.
@@ -819,7 +868,8 @@ impl Group {
                 "",
                 Some(marks),
             ),
-            Kind::Folder { .. } | Kind::Picture { .. } => picker_row(setting.title),
+            Kind::Folder { .. } => picker_row(setting.title, true),
+            Kind::Picture { .. } => picker_row(setting.title, false),
             Kind::ColorPicker { .. } => hue_row(setting.title),
             Kind::Computed { choices, get } => {
                 let mut list = choices();
@@ -843,7 +893,7 @@ impl Group {
                     values: Rc::new(list.into_iter().map(|choice| choice.value).collect()),
                 }
             }
-            Kind::Text { .. } | Kind::Color { .. } | Kind::Words { .. } => {
+            Kind::Text { .. } | Kind::Color { .. } => {
                 let row = adw::EntryRow::new();
                 row.set_show_apply_button(true);
                 Widget::Text(row)
@@ -900,7 +950,8 @@ impl Group {
         }
     }
 
-    /// Writes a value chosen elsewhere than in its row.
+    /// Writes a value chosen elsewhere than in its row. No page does so now.
+    #[allow(dead_code)]
     pub fn choose(&self, key: &'static [&'static str], value: Scalar) {
         let bound = self
             .rows
@@ -1053,25 +1104,9 @@ impl Group {
                     });
                     row.add_suffix(&button);
                 }
-                if matches!(bound.setting.kind, Kind::Words { .. }) {
-                    let group = Rc::downgrade(self);
-                    row.connect_apply(move |row| {
-                        match halfling_config::shortcuts::words(&row.text()) {
-                            Ok(words) => changed(Some(Scalar::List(
-                                words.into_iter().map(Scalar::Text).collect(),
-                            ))),
-                            Err(message) => {
-                                if let Some(group) = group.upgrade() {
-                                    group.refuse(&message);
-                                }
-                            }
-                        }
-                    });
-                } else {
-                    row.connect_apply(move |row| {
-                        changed(Some(Scalar::Text(row.text().into())));
-                    });
-                }
+                row.connect_apply(move |row| {
+                    changed(Some(Scalar::Text(row.text().into())));
+                });
             }
         }
     }
@@ -1284,6 +1319,15 @@ fn choices(
                 .map(|family| family.name().to_string())
                 .collect(),
         ),
+        Options::MonospaceFonts => named(
+            widget
+                .pango_context()
+                .list_families()
+                .iter()
+                .filter(|family| family.is_monospace())
+                .map(|family| family.name().to_string())
+                .collect(),
+        ),
         Options::CursorThemes => named(cursor_themes()),
         Options::TimeZones => {
             let mut values = vec![String::new()];
@@ -1471,6 +1515,19 @@ mod tests {
         assert!(!said("layout/gaps", &["appearance", "font"]));
     }
 
+    #[test]
+    fn folders_are_named_from_home() {
+        let home = Some(std::ffi::OsStr::new("/home/ann"));
+        assert_eq!(
+            folder_name("/home/ann/Pictures/Screenshots", home),
+            "Pictures/Screenshots"
+        );
+        assert_eq!(folder_name("/home/ann", home), "Home");
+        assert_eq!(folder_name("/srv/shots", home), "/srv/shots");
+        assert_eq!(folder_name("/home/anna/x", home), "/home/anna/x");
+        assert_eq!(folder_name("/srv/shots", None), "/srv/shots");
+    }
+
     /// Each row reads the key it writes.
     #[test]
     fn every_setting_reads_back_what_it_writes() {
@@ -1550,18 +1607,11 @@ mod tests {
                 Kind::Accent { .. } => {
                     vec![Scalar::Text("teal".into()), Scalar::Text("#102030".into())]
                 }
-                Kind::Words { .. } => vec![Scalar::List(vec![
-                    Scalar::Text("tmux".into()),
-                    Scalar::Text("a b".into()),
-                ])],
                 Kind::Text { .. } => {
                     let text = match setting.key {
-                        // Only a place will do for a directory.
-                        ["capture", "directory" | "video_directory"] => "/srv/shots",
                         ["wallpaper", ..] => "/srv/a.png",
                         [.., "options"] => "caps:escape",
                         [.., "model"] => "pc105",
-                        ["terminal", "output"] => "eDP-1",
                         _ => "%H",
                     };
                     vec![Scalar::Text(text.into())]

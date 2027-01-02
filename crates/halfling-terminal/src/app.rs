@@ -581,14 +581,13 @@ impl App {
                 .iter()
                 .find(|monitor| monitor.connector().is_some_and(|known| known == name))
         };
-        let wanted = &config.terminal.output;
-        let monitor = named(wanted).or_else(|| match self.niri.focused_output() {
+        let monitor = match self.niri.focused_output() {
             Ok(name) => name.as_deref().and_then(named),
             Err(error) => {
                 log::debug!("no focused output from niri: {error}");
                 None
             }
-        });
+        };
         // Left to niri if it is not known which.
         self.window.set_monitor(monitor);
         let Some(monitor) = monitor.or_else(|| monitors.first()) else {

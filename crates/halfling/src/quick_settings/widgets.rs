@@ -260,6 +260,15 @@ impl SliderRow {
         self.scale.set_value(value);
     }
 
+    /// Colors the slider red, for a value that is a warning.
+    pub fn set_loud(&self, loud: bool) {
+        if loud {
+            self.scale.add_css_class("loud");
+        } else {
+            self.scale.remove_css_class("loud");
+        }
+    }
+
     /// Shows a state even under the finger: for what goes in steps, and has
     /// each of them as soon as it is asked for.
     pub fn snap(&self, lower: f64, upper: f64, value: f64) {

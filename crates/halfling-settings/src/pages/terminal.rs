@@ -1,23 +1,90 @@
 //! The dropdown terminal. It reads the config itself and applies it to the
 //! tabs that are open.
 
+use std::collections::HashSet;
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use halfling_config::edit::Scalar;
+use halfling_config::palettes::SCHEMES;
+use halfling_config::terminal::SCROLLBACK_STEPS;
 use halfling_config::{CursorShape, TerminalAnimation};
 use halfling_ipc::Response;
 use halfling_ipc::terminal::{self, TerminalRequest};
 
 use super::View;
-use crate::bind::{Group, Kind, Options, Setting};
+use crate::bind::{Choice, Group, Kind, Options, Setting};
 use crate::shell;
 use crate::store::Store;
+
+/// The shells of a shells file: what it lists as a program that is there, by
+/// the name it is listed under, with each program once. `resolve` gives the
+/// real path of a listed one, or `None` if it cannot be run.
+fn listed_shells(text: &str, resolve: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if !line.starts_with('/') {
+            continue;
+        }
+        let Some(name) = Path::new(line).file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        // Accounts that cannot log in are listed too.
+        if matches!(name, "nologin" | "false" | "true") {
+            continue;
+        }
+        if let Some(real) = resolve(line)
+            && seen.insert(real)
+        {
+            found.push((line.to_owned(), name.to_owned()));
+        }
+    }
+    found
+}
+
+/// Your login shell, and the shells installed.
+fn shells() -> Vec<Choice> {
+    let text = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+    let installed = listed_shells(&text, |path| {
+        let real = Path::new(path).canonicalize().ok()?;
+        let runnable = real.metadata().ok()?.is_file();
+        runnable.then(|| real.to_string_lossy().into_owned())
+    });
+    let mut choices = vec![Choice {
+        value: Scalar::List(Vec::new()),
+        label: "Your login shell".to_owned(),
+    }];
+    choices.extend(installed.into_iter().map(|(path, name)| Choice {
+        value: Scalar::List(vec![Scalar::Text(path)]),
+        label: name,
+    }));
+    choices
+}
+
+fn themes() -> Vec<Choice> {
+    SCHEMES
+        .iter()
+        .map(|scheme| Choice::text(scheme.id, scheme.name))
+        .collect()
+}
+
+fn scrollback_steps() -> Vec<Choice> {
+    SCROLLBACK_STEPS
+        .iter()
+        .map(|&lines| {
+            let label = format!("{},{:03}", lines / 1000, lines % 1000);
+            Choice::number(lines.into(), label)
+        })
+        .collect()
+}
 
 pub const GENERAL: &[Setting] = &[
     Setting {
         key: &["terminal", "enabled"],
         title: "Dropdown terminal",
-        subtitle: "Slides down with Mod+Ctrl+Grave",
+        subtitle: "Opens with Mod+Ctrl+Grave",
         kind: Kind::Switch {
             get: |config| config.terminal.enabled,
         },
@@ -25,25 +92,28 @@ pub const GENERAL: &[Setting] = &[
     Setting {
         key: &["terminal", "caps_lock"],
         title: "Open with Caps Lock",
-        subtitle: "Caps Lock then no longer locks capitals; a Menu key does the same",
+        subtitle: "Caps Lock no longer locks capitals",
         kind: Kind::Switch {
             get: |config| config.terminal.caps_lock,
         },
     },
     Setting {
         key: &["terminal", "command"],
-        title: "Command",
-        subtitle: "Empty runs your login shell; quotes group words, and no shell reads it",
-        kind: Kind::Words {
-            get: |config| config.terminal.command.clone(),
-        },
-    },
-    Setting {
-        key: &["terminal", "output"],
-        title: "Display",
-        subtitle: "`focused`, or a connector such as eDP-1",
-        kind: Kind::Text {
-            get: |config| config.terminal.output.clone(),
+        title: "Shell",
+        subtitle: "",
+        kind: Kind::Computed {
+            choices: shells,
+            get: |config| {
+                Scalar::List(
+                    config
+                        .terminal
+                        .command
+                        .iter()
+                        .cloned()
+                        .map(Scalar::Text)
+                        .collect(),
+                )
+            },
         },
     },
     Setting {
@@ -57,7 +127,7 @@ pub const GENERAL: &[Setting] = &[
     Setting {
         key: &["terminal", "confirm_multiline_paste"],
         title: "Ask before pasting several lines",
-        subtitle: "Where they would run one by one; also stops pasting with a middle click",
+        subtitle: "Also turns off pasting with a middle click",
         kind: Kind::Switch {
             get: |config| config.terminal.confirm_multiline_paste,
         },
@@ -76,29 +146,33 @@ pub const SIZE: &[Setting] = &[
     Setting {
         key: &["terminal", "height"],
         title: "Height",
-        subtitle: "Percent of the display",
-        kind: Kind::Number {
-            min: 20,
-            max: 100,
-            step: 5,
-            get: |config| config.terminal.height,
+        subtitle: "",
+        kind: Kind::Slider {
+            min: 20.0,
+            max: 100.0,
+            step: 5.0,
+            digits: 0,
+            unit: "%",
+            get: |config| f64::from(config.terminal.height),
         },
     },
     Setting {
         key: &["terminal", "width"],
         title: "Width",
-        subtitle: "Percent of the display; less than 100 is centered",
-        kind: Kind::Number {
-            min: 30,
-            max: 100,
-            step: 5,
-            get: |config| config.terminal.width,
+        subtitle: "Under 100% it sits in the middle",
+        kind: Kind::Slider {
+            min: 30.0,
+            max: 100.0,
+            step: 5.0,
+            digits: 0,
+            unit: "%",
+            get: |config| f64::from(config.terminal.width),
         },
     },
     Setting {
         key: &["terminal", "over_bar"],
         title: "Cover the bar",
-        subtitle: "Start at the top edge of the display",
+        subtitle: "",
         kind: Kind::Switch {
             get: |config| config.terminal.over_bar,
         },
@@ -109,7 +183,7 @@ pub const MOTION: &[Setting] = &[
     Setting {
         key: &["terminal", "animation"],
         title: "Animation",
-        subtitle: "With animations off in the system, a slide is a fade",
+        subtitle: "A slide is a fade when animations are off",
         kind: Kind::Choice {
             options: Options::Fixed(&[("slide", "Slide"), ("fade", "Fade"), ("none", "None")]),
             get: |config| {
@@ -124,13 +198,12 @@ pub const MOTION: &[Setting] = &[
     },
     Setting {
         key: &["terminal", "stiffness"],
-        title: "Slide stiffness",
-        subtitle: "Higher is quicker",
-        kind: Kind::Number {
-            min: 100,
-            max: 5000,
-            step: 100,
-            get: |config| config.terminal.stiffness,
+        title: "Speed",
+        subtitle: "",
+        kind: Kind::Marks {
+            marks: &[("Slow", 300.0), ("Normal", 800.0), ("Fast", 2000.0)],
+            digits: 0,
+            get: |config| f64::from(config.terminal.stiffness),
         },
     },
 ];
@@ -141,36 +214,49 @@ pub const LOOK: &[Setting] = &[
         title: "Font",
         subtitle: "",
         kind: Kind::Choice {
-            options: Options::Fonts,
+            options: Options::MonospaceFonts,
             get: |config| config.terminal.font.clone(),
         },
     },
     Setting {
         key: &["terminal", "font_size"],
         title: "Font size",
-        subtitle: "Points",
-        kind: Kind::Number {
-            min: 6,
-            max: 48,
-            step: 1,
-            get: |config| config.terminal.font_size,
+        subtitle: "",
+        kind: Kind::Slider {
+            min: 6.0,
+            max: 32.0,
+            step: 1.0,
+            digits: 0,
+            unit: " pt",
+            get: |config| f64::from(config.terminal.font_size),
+        },
+    },
+    Setting {
+        key: &["terminal", "colors"],
+        title: "Colors",
+        subtitle: "",
+        kind: Kind::Computed {
+            choices: themes,
+            get: |config| Scalar::Text(config.terminal.colors.clone()),
         },
     },
     Setting {
         key: &["terminal", "opacity"],
         title: "Background opacity",
-        subtitle: "Percent; text stays solid, and high contrast keeps it at 100",
-        kind: Kind::Number {
-            min: 30,
-            max: 100,
-            step: 5,
-            get: |config| config.terminal.opacity,
+        subtitle: "High contrast always uses 100%",
+        kind: Kind::Slider {
+            min: 30.0,
+            max: 100.0,
+            step: 5.0,
+            digits: 0,
+            unit: "%",
+            get: |config| f64::from(config.terminal.opacity),
         },
     },
     Setting {
         key: &["terminal", "blur"],
         title: "Blur behind",
-        subtitle: "Where the background is less than fully opaque",
+        subtitle: "Only when the background is see-through",
         kind: Kind::Switch {
             get: |config| config.terminal.blur,
         },
@@ -178,23 +264,27 @@ pub const LOOK: &[Setting] = &[
     Setting {
         key: &["terminal", "blur_strength"],
         title: "Blur strength",
-        subtitle: "Applies to all blur niri draws; 5 is niri's own",
-        kind: Kind::Number {
-            min: 1,
-            max: 10,
-            step: 1,
-            get: |config| config.terminal.blur_strength,
+        subtitle: "Other blurred windows change too",
+        kind: Kind::Slider {
+            min: 1.0,
+            max: 10.0,
+            step: 1.0,
+            digits: 0,
+            unit: "",
+            get: |config| f64::from(config.terminal.blur_strength),
         },
     },
     Setting {
         key: &["terminal", "padding"],
         title: "Padding",
-        subtitle: "Pixels around the text",
-        kind: Kind::Number {
-            min: 0,
-            max: 64,
-            step: 2,
-            get: |config| config.terminal.padding,
+        subtitle: "",
+        kind: Kind::Slider {
+            min: 0.0,
+            max: 64.0,
+            step: 2.0,
+            digits: 0,
+            unit: " px",
+            get: |config| f64::from(config.terminal.padding),
         },
     },
     Setting {
@@ -239,18 +329,16 @@ pub const SCROLLBACK: &[Setting] = &[
     Setting {
         key: &["terminal", "scrollback"],
         title: "Scrollback lines",
-        subtitle: "Kept in each tab",
-        kind: Kind::Number {
-            min: 0,
-            max: 1_000_000,
-            step: 1000,
-            get: |config| config.terminal.scrollback,
+        subtitle: "",
+        kind: Kind::Computed {
+            choices: scrollback_steps,
+            get: |config| Scalar::Int(config.terminal.scrollback.into()),
         },
     },
     Setting {
         key: &["terminal", "scrollback_unlimited"],
         title: "Unlimited scrollback",
-        subtitle: "Warning: a program that prints without end can fill the memory or the disk",
+        subtitle: "A program that never stops printing can fill the memory",
         kind: Kind::Switch {
             get: |config| config.terminal.scrollback_unlimited,
         },
@@ -324,4 +412,49 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     })
     .collect();
     View::groups(&page, groups)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shells_are_listed_once_by_name() {
+        let text = "# shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n/usr/bin/fish\nrelative/zsh\n\
+                    /usr/bin/nologin\n/gone/zsh\n";
+        let real = |path: &str| match path {
+            "/usr/bin/bash" | "/bin/bash" => Some("/store/bash".to_owned()),
+            "/bin/sh" => Some("/store/dash".to_owned()),
+            "/usr/bin/fish" => Some("/store/fish".to_owned()),
+            "/usr/bin/nologin" => Some("/store/nologin".to_owned()),
+            _ => None,
+        };
+        let found = listed_shells(text, real);
+        let names: Vec<_> = found.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names, ["sh", "bash", "fish"]);
+        assert_eq!(found[1].0, "/bin/bash");
+    }
+
+    #[test]
+    fn the_login_shell_comes_first_and_means_no_command() {
+        let choices = shells();
+        assert_eq!(choices[0].label, "Your login shell");
+        assert_eq!(choices[0].value, Scalar::List(Vec::new()));
+    }
+
+    #[test]
+    fn scrollback_steps_are_named_with_a_comma() {
+        let names: Vec<_> = scrollback_steps().into_iter().map(|c| c.label).collect();
+        assert_eq!(names, ["1,000", "5,000", "10,000", "50,000", "100,000"]);
+    }
+
+    #[test]
+    fn the_speeds_are_the_configs() {
+        let Kind::Marks { marks, .. } = MOTION[1].kind else {
+            panic!("speed is marks");
+        };
+        let stops: Vec<u32> = marks.iter().map(|mark| mark.1 as u32).collect();
+        assert_eq!(stops, halfling_config::terminal::SPEEDS);
+        assert!(stops.contains(&halfling_config::Terminal::default().stiffness));
+    }
 }

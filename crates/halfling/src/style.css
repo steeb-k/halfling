@@ -518,3 +518,9 @@ window.halfling-selector {
     min-height: 36px;
     min-width: 200px;
 }
+
+/* Louder than 100%: the volume slider and the popup turn red. */
+scale.loud highlight,
+.halfling-osd progressbar.loud progress {
+    background-color: var(--error-bg-color);
+}

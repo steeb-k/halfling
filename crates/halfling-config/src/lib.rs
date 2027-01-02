@@ -11,6 +11,7 @@ mod load;
 pub mod logo;
 pub mod niri;
 mod origin;
+pub mod palettes;
 mod paths;
 pub mod power;
 pub mod rules;
@@ -34,6 +35,7 @@ pub use schema::{
     Idle, IdleTimes, Launcher, Lock, Module, Notifications, Osd, Part, PopupPosition, Position,
     VideoFormat,
 };
+pub use schema::{HISTORY_SIZES, IMAGE_SIZES, MAX_TEXT_BYTES, RECORDING_LIMITS};
 pub use terminal::{CursorShape, Terminal, TerminalAnimation};
 pub use wallpaper::Wallpaper;
 pub use weather::{Weather, WeatherUnits};

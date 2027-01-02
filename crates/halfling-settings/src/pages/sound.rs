@@ -25,24 +25,28 @@ macro_rules! setting {
 pub const VOLUME_KEYS: &[Setting] = &[
     setting!(
         "Volume step",
-        "Percent for each press",
-        Kind::Number {
-            min: 1,
-            max: 100,
-            step: 1,
-            get: |c| c.audio.step
+        "",
+        Kind::Slider {
+            min: 1.0,
+            max: 25.0,
+            step: 1.0,
+            digits: 0,
+            unit: "%",
+            get: |c| f64::from(c.audio.step)
         },
         "audio",
         "step"
     ),
     setting!(
-        "Loudest the keys go",
-        "Percent; above 100 is louder than the device means to be",
-        Kind::Number {
-            min: 1,
-            max: 150,
-            step: 5,
-            get: |c| c.audio.max
+        "Maximum volume",
+        "Above 100% can sound distorted",
+        Kind::Slider {
+            min: 50.0,
+            max: 150.0,
+            step: 5.0,
+            digits: 0,
+            unit: "%",
+            get: |c| f64::from(c.audio.max)
         },
         "audio",
         "max"
@@ -52,53 +56,43 @@ pub const VOLUME_KEYS: &[Setting] = &[
 pub const BRIGHTNESS: &[Setting] = &[
     setting!(
         "Brightness step",
-        "Percent for each press",
-        Kind::Number {
-            min: 1,
-            max: 100,
-            step: 1,
-            get: |c| c.brightness.step
+        "",
+        Kind::Slider {
+            min: 1.0,
+            max: 25.0,
+            step: 1.0,
+            digits: 0,
+            unit: "%",
+            get: |c| f64::from(c.brightness.step)
         },
         "brightness",
         "step"
     ),
     setting!(
-        "Dimmest",
-        "Percent; halfling never goes below this",
-        Kind::Number {
-            min: 0,
-            max: 100,
-            step: 1,
-            get: |c| c.brightness.min
+        "Minimum brightness",
+        "",
+        Kind::Slider {
+            min: 0.0,
+            max: 50.0,
+            step: 1.0,
+            digits: 0,
+            unit: "%",
+            get: |c| f64::from(c.brightness.min)
         },
         "brightness",
         "min"
     ),
 ];
 
-pub const POPUPS: &[Setting] = &[
-    setting!(
-        "Show a popup",
-        "When the keys change the volume or brightness",
-        Kind::Switch {
-            get: |c| c.osd.enabled
-        },
-        "osd",
-        "enabled"
-    ),
-    setting!(
-        "Popup stays for",
-        "Milliseconds",
-        Kind::Number {
-            min: 100,
-            max: 60_000,
-            step: 250,
-            get: |c| c.osd.timeout_ms
-        },
-        "osd",
-        "timeout_ms"
-    ),
-];
+pub const POPUPS: &[Setting] = &[setting!(
+    "Enable on-screen display",
+    "",
+    Kind::Switch {
+        get: |c| c.osd.enabled
+    },
+    "osd",
+    "enabled"
+)];
 
 pub fn settings() -> impl Iterator<Item = &'static Setting> {
     [VOLUME_KEYS, BRIGHTNESS, POPUPS].into_iter().flatten()
@@ -154,6 +148,8 @@ impl Device {
         row.set_activatable(false);
         row.set_child(Some(&line));
         group.add(&row);
+        // Above 100% is louder than the device is meant to be.
+        crate::bind::warn_above(&row, 100.0);
         let mute = adw::SwitchRow::new();
         mute.set_title(match which {
             Which::Output => "Mute output",
@@ -330,12 +326,17 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let groups: Vec<_> = [
         ("Volume keys", VOLUME_KEYS),
         ("Screen brightness keys", BRIGHTNESS),
-        ("Popups", POPUPS),
+        ("On-screen display", POPUPS),
     ]
     .into_iter()
     .map(|(title, settings)| {
         let group = Group::new(store, title, written.clone());
-        group.add_all(settings);
+        for setting in settings {
+            let row = group.add(*setting);
+            if setting.key == ["audio", "max"] {
+                crate::bind::warn_above(&row, 100.0);
+            }
+        }
         page.add(&group.widget);
         group
     })

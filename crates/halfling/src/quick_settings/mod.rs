@@ -659,6 +659,7 @@ impl QuickSettings {
             f64::from(self.volume_max),
             (state.volume * 100.0).round(),
         );
+        self.volume.set_loud(audio::is_loud(state));
     }
 
     fn show_brightness(&self) {

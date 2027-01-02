@@ -165,7 +165,7 @@ impl Tab {
 
     /// `opacity` is that of the background alone, in percent.
     pub fn color(&self, config: &Config, accent: Accent, dark: bool, opacity: u32) {
-        let palette = if dark { &theme::DARK } else { &theme::LIGHT };
+        let palette = theme::palette(config, dark);
         let foreground = rgba(palette.foreground);
         let mut background = rgba(palette.background);
         background.set_alpha(opacity as f32 / 100.0);
@@ -177,14 +177,18 @@ impl Tab {
         let (accent, over) = (rgba(&accent.hex()), rgba(accent.foreground()));
         // A thin cursor needs a darker shade of a light accent to be seen.
         let thin = config.cursor_shape != CursorShape::Block;
-        let cursor = if thin {
-            let [r, g, b] = mark;
-            rgba(&format!("#{r:02x}{g:02x}{b:02x}"))
-        } else {
-            accent
+        // A theme's own cursor is drawn as its maker chose, over the background.
+        let (cursor, cursor_text) = match palette.cursor {
+            Some(own) => (rgba(own), rgba(palette.background)),
+            None if thin => {
+                let [r, g, b] = mark;
+                (rgba(&format!("#{r:02x}{g:02x}{b:02x}")), over)
+            }
+            None => (accent, over),
         };
         self.terminal.set_color_cursor(Some(&cursor));
-        self.terminal.set_color_cursor_foreground(Some(&over));
+        self.terminal
+            .set_color_cursor_foreground(Some(&cursor_text));
         self.terminal.set_color_highlight(Some(&accent));
         self.terminal.set_color_highlight_foreground(Some(&over));
     }

@@ -3,37 +3,45 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
+use halfling_config::edit::Scalar;
+use halfling_config::{HISTORY_SIZES, IMAGE_SIZES};
 use halfling_ipc::clipboard::ClipboardAction;
 use halfling_ipc::{Request, Response};
 
 use super::View;
-use crate::bind::{Group, Kind, Setting};
+use crate::bind::{Choice, Group, Kind, Setting};
 use crate::shell;
 use crate::store::Store;
+
+fn history_sizes() -> Vec<Choice> {
+    HISTORY_SIZES
+        .iter()
+        .map(|&count| Choice::number(count.into(), format!("{count} entries")))
+        .collect()
+}
+
+fn image_sizes() -> Vec<Choice> {
+    IMAGE_SIZES
+        .iter()
+        .map(|&mb| Choice::number(i64::from(mb) << 20, format!("{mb} MB")))
+        .collect()
+}
 
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["clipboard", "enabled"],
-        title: "Clipboard history",
-        subtitle: "Remember what is copied; passwords marked as such are left out",
+        title: "History",
+        subtitle: "",
         kind: Kind::Switch {
             get: |config| config.clipboard.enabled,
         },
     },
     Setting {
         key: &["clipboard", "persist"],
-        title: "Keep across restarts",
-        subtitle: "Stored on disk, readable by you alone; off removes what is there",
+        title: "Persistent history",
+        subtitle: "Stored in your user profile",
         kind: Kind::Switch {
             get: |config| config.clipboard.persist,
-        },
-    },
-    Setting {
-        key: &["clipboard", "keep_alive"],
-        title: "Keep the last copy",
-        subtitle: "Offer it again when the program it came from closes",
-        kind: Kind::Switch {
-            get: |config| config.clipboard.keep_alive,
         },
     },
     Setting {
@@ -47,35 +55,19 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["clipboard", "max_entries"],
         title: "History size",
-        subtitle: "Entries kept, pinned ones not counted",
-        kind: Kind::Number {
-            // The ranges the config accepts.
-            min: 1,
-            max: 1000,
-            step: 10,
-            get: |config| config.clipboard.max_entries,
-        },
-    },
-    Setting {
-        key: &["clipboard", "max_text_bytes"],
-        title: "Largest text",
-        subtitle: "Bytes; longer text is not remembered",
-        kind: Kind::Number {
-            min: 1024,
-            max: 8 << 20,
-            step: 1 << 18,
-            get: |config| config.clipboard.max_text_bytes,
+        subtitle: "Pinned entries do not count",
+        kind: Kind::Computed {
+            choices: history_sizes,
+            get: |config| Scalar::Int(config.clipboard.max_entries.into()),
         },
     },
     Setting {
         key: &["clipboard", "max_image_bytes"],
         title: "Largest image",
-        subtitle: "Bytes; larger images are not remembered",
-        kind: Kind::Number {
-            min: 1024,
-            max: 100 << 20,
-            step: 1 << 20,
-            get: |config| config.clipboard.max_image_bytes,
+        subtitle: "Bigger images are not remembered",
+        kind: Kind::Computed {
+            choices: image_sizes,
+            get: |config| Scalar::Int(config.clipboard.max_image_bytes.into()),
         },
     },
 ];

@@ -59,6 +59,14 @@ pub const RETIRED_KEYS: &[&str] = &[
     "wallpaper.use_on_lock",
     // The bar is always shown.
     "bar.enabled",
+    // The clipboard always offers the last copy again, and remembers text up to
+    // a fixed length.
+    "clipboard.keep_alive",
+    "clipboard.max_text_bytes",
+    // The dropdown terminal always opens on the focused display.
+    "terminal.output",
+    // The popup stays up for a fixed time.
+    "osd.timeout_ms",
 ];
 
 /// Whether `key` (a dotted path, as in a [`Warning`]) is one of [`RETIRED_KEYS`]
@@ -410,29 +418,37 @@ mod tests {
     #[test]
     fn the_clipboard_settings_default_and_are_checked() {
         let defaults = layers(&[]).config.clipboard;
-        assert!(defaults.enabled && defaults.persist && defaults.images && defaults.keep_alive);
+        assert!(defaults.enabled && defaults.persist && defaults.images);
         assert_eq!(
-            (
-                defaults.max_entries,
-                defaults.max_text_bytes,
-                defaults.max_image_bytes
-            ),
-            (200, 1_048_576, 20_971_520)
+            (defaults.max_entries, defaults.max_image_bytes),
+            (200, 20_971_520)
         );
-        let loaded = layers(&["[clipboard]\nenabled = false\nmax_entries = 5"]);
+        // A number that is not a step is the nearest step; retired keys are
+        // ignored without a word.
+        let loaded = layers(&[
+            "[clipboard]\nenabled = false\nmax_entries = 5\nmax_image_bytes = 7000000\n\
+             keep_alive = false\nmax_text_bytes = 10",
+        ]);
         assert!(loaded.errors.is_empty() && loaded.warnings.is_empty());
-        assert_eq!(loaded.config.clipboard.max_entries, 5);
+        assert_eq!(loaded.config.clipboard.max_entries, 25);
+        assert_eq!(loaded.config.clipboard.max_image_bytes, 5 << 20);
         for line in [
             "max_entries = 0",
             "max_entries = 1001",
-            "max_text_bytes = 10",
-            "max_text_bytes = 9000000",
             "max_image_bytes = 200000000",
             "images = 1",
         ] {
             let loaded = layers(&[&format!("[clipboard]\n{line}")]);
             assert_eq!(loaded.errors.len(), 1, "{line}");
         }
+    }
+
+    #[test]
+    fn the_popup_and_terminal_keys_that_went_are_ignored() {
+        let loaded = layers(&["[osd]\nenabled = false\ntimeout_ms = 5\n[terminal]\noutput = \"\""]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(!loaded.config.osd.enabled);
     }
 
     #[test]
@@ -455,7 +471,7 @@ mod tests {
         assert_eq!((defaults.audio.step, defaults.audio.max), (5, 100));
         assert_eq!((defaults.brightness.step, defaults.brightness.min), (5, 1));
         assert!(defaults.osd.enabled);
-        assert_eq!(defaults.osd.timeout_ms, 1500);
+        assert_eq!(crate::Osd::TIMEOUT.as_millis(), 1500);
         assert_eq!(defaults.bar.end, [Module::Tray, Module::Status]);
         let times = |t: crate::IdleTimes| {
             [
@@ -487,7 +503,6 @@ mod tests {
             ("[audio]\nmax = 151", "audio.max"),
             ("[brightness]\nstep = 101", "brightness.step"),
             ("[brightness]\nmin = 101", "brightness.min"),
-            ("[osd]\ntimeout_ms = 5", "osd.timeout_ms"),
             ("[audio]\nstep = -1", "audio.step"),
             (
                 "[idle.battery]\nlock_after = 1441",

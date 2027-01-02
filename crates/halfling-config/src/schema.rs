@@ -253,16 +253,16 @@ impl Default for Brightness {
 #[serde(default)]
 pub struct Osd {
     pub enabled: bool,
-    #[serde(deserialize_with = "osd_timeout")]
-    pub timeout_ms: u32,
+}
+
+impl Osd {
+    /// How long the popup stays up.
+    pub const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 }
 
 impl Default for Osd {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            timeout_ms: 1500,
-        }
+        Self { enabled: true }
     }
 }
 
@@ -459,17 +459,20 @@ pub struct Clipboard {
     /// The most entries kept, pinned ones not counted.
     #[serde(deserialize_with = "max_entries")]
     pub max_entries: u32,
-    /// Longer text is not remembered.
-    #[serde(deserialize_with = "max_text_bytes")]
-    pub max_text_bytes: u32,
-    /// Larger images are not remembered.
+    /// Larger images are not remembered. One of [`IMAGE_SIZES`] in bytes; any
+    /// other number is taken as the nearest of them.
     #[serde(deserialize_with = "max_image_bytes")]
     pub max_image_bytes: u32,
     /// Whether images are remembered.
     pub images: bool,
-    /// Whether the last copy is offered again when its program closes.
-    pub keep_alive: bool,
 }
+
+/// The sizes of image the history can be told to remember, in megabytes.
+pub const IMAGE_SIZES: [u32; 6] = [1, 2, 5, 10, 20, 50];
+/// How many entries the history can be told to keep.
+pub const HISTORY_SIZES: [u32; 5] = [25, 50, 100, 200, 500];
+/// The longest text the history remembers.
+pub const MAX_TEXT_BYTES: u32 = 1 << 20;
 
 impl Default for Clipboard {
     fn default() -> Self {
@@ -477,10 +480,8 @@ impl Default for Clipboard {
             enabled: true,
             persist: true,
             max_entries: 200,
-            max_text_bytes: 1 << 20,
             max_image_bytes: 20 << 20,
             images: true,
-            keep_alive: true,
         }
     }
 }
@@ -585,20 +586,31 @@ fn frame_rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Erro
     Ok(rate)
 }
 
+/// How long a recording can be stopped after, in minutes; 0 is never.
+pub const RECORDING_LIMITS: [u32; 8] = [0, 5, 10, 15, 30, 60, 120, 240];
+
 fn max_minutes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    number_in(deserializer, "number of minutes", 0..=1440)
+    let minutes = number_in(deserializer, "number of minutes", 0..=1440)?;
+    Ok(nearest(&RECORDING_LIMITS, minutes))
+}
+
+/// The step of `steps` nearest to `value`; the smaller one if halfway.
+pub fn nearest(steps: &[u32], value: u32) -> u32 {
+    steps
+        .iter()
+        .copied()
+        .min_by_key(|step| step.abs_diff(value))
+        .unwrap_or(value)
 }
 
 fn max_entries<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    number_in(deserializer, "number of entries", 1..=1000)
-}
-
-fn max_text_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    number_in(deserializer, "text size", 1024..=8 << 20)
+    let number = number_in(deserializer, "number of entries", 1..=1000)?;
+    Ok(nearest(&HISTORY_SIZES, number))
 }
 
 fn max_image_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    number_in(deserializer, "image size", 1024..=100 << 20)
+    let bytes = number_in(deserializer, "image size", 1024..=100 << 20)?;
+    Ok(nearest(&IMAGE_SIZES.map(|mb| mb << 20), bytes))
 }
 
 fn max_results<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
@@ -660,10 +672,6 @@ fn volume_max<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Erro
 
 fn brightness_min<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     number_in(deserializer, "minimum brightness", 0..=100)
-}
-
-fn osd_timeout<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    number_in(deserializer, "timeout", 100..=60_000)
 }
 
 fn bar_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

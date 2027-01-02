@@ -51,10 +51,10 @@ impl Shell {
             enabled: config.enabled,
             persist: config.persist,
             max_entries: config.max_entries,
-            max_text_bytes: config.max_text_bytes,
+            max_text_bytes: halfling_config::MAX_TEXT_BYTES,
             max_image_bytes: config.max_image_bytes,
             images: config.images,
-            keep_alive: config.keep_alive,
+            keep_alive: true,
         });
     }
 

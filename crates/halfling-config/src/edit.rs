@@ -1431,7 +1431,7 @@ font = \"IBM Plex Sans\"
         let scratch = Scratch::new("values");
         for (key, value) in [
             ("osd.enabled", "false"),
-            ("osd.timeout_ms", "3000"),
+            ("audio.step", "2"),
             ("bar.end", "[\"clock\"]"),
             ("bar.clock.format", "%H:%M"),
             ("appearance.font", "true"),
@@ -1443,7 +1443,7 @@ font = \"IBM Plex Sans\"
         }
         let config = scratch.loaded().config;
         assert!(!config.osd.enabled);
-        assert_eq!(config.osd.timeout_ms, 3000);
+        assert_eq!(config.audio.step, 2);
         assert_eq!(config.bar.end, [Module::Clock]);
         assert_eq!(config.bar.clock.format, "%H:%M");
         assert_eq!(config.appearance.font, "true");

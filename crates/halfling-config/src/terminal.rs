@@ -68,10 +68,17 @@ pub struct Terminal {
     pub confirm_multiline_paste: bool,
     /// Sends a notification for a bell that cannot be seen.
     pub bell_notification: bool,
-    /// `focused`, or a connector such as `eDP-1`.
-    #[serde(deserialize_with = "output")]
-    pub output: String,
+    /// The id of a color theme, from [`crate::palettes::SCHEMES`].
+    #[serde(deserialize_with = "colors")]
+    pub colors: String,
 }
+
+/// The line counts the terminal can be told to keep; any other is taken as the
+/// nearest of them.
+pub const SCROLLBACK_STEPS: [u32; 5] = [1000, 5000, 10_000, 50_000, 100_000];
+
+/// How quickly the slide goes, as stiffness: slow, normal and fast.
+pub const SPEEDS: [u32; 3] = [300, 800, 2000];
 
 impl Default for Terminal {
     fn default() -> Self {
@@ -98,7 +105,7 @@ impl Default for Terminal {
             scrollback_unlimited: false,
             confirm_multiline_paste: true,
             bell_notification: false,
-            output: "focused".into(),
+            colors: crate::palettes::DEFAULT.into(),
         }
     }
 }
@@ -218,7 +225,8 @@ fn padding<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> 
 }
 
 fn scrollback<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    within(deserializer, "number of lines", 0..=1_000_000)
+    let lines = within(deserializer, "number of lines", 0..=1_000_000)?;
+    Ok(crate::schema::nearest(&SCROLLBACK_STEPS, lines))
 }
 
 /// The name goes into a font description, where a comma would end it.
@@ -230,12 +238,12 @@ fn font<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> 
     Ok(font)
 }
 
-fn output<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    let output = String::deserialize(deserializer)?;
-    if output.is_empty() || output.chars().any(char::is_control) {
-        return Err(D::Error::custom("say `focused` or a connector's name"));
+fn colors<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    if crate::palettes::find(&id).is_none() {
+        return Err(D::Error::custom(format!("no color theme {id:?}")));
     }
-    Ok(output)
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -282,10 +290,15 @@ mod tests {
         let loaded = layer(
             "[terminal]\ncommand = [\"zsh\", \"-l\", \"a b\"]\nheight = 70\nwidth = 60\n\
              over_bar = true\nanimation = \"fade\"\ncursor_shape = \"ibeam\"\n\
-             scrollback = 0\nscrollback_unlimited = true\noutput = \"eDP-1\"\n",
+             scrollback = 7000\nscrollback_unlimited = true\ncolors = \"nord\"\noutput = \"eDP-1\"\n",
         );
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         let terminal = &loaded.config.terminal;
+        assert_eq!(
+            (terminal.scrollback, terminal.colors.as_str()),
+            (5000, "nord")
+        );
         assert_eq!(terminal.command, ["zsh", "-l", "a b"]);
         assert_eq!((terminal.height, terminal.width), (70, 60));
         assert_eq!(terminal.animation, TerminalAnimation::Fade);
@@ -333,7 +346,8 @@ mod tests {
             "font = \"a, serif\"",
             "font = \"\"",
             "scrollback = -1",
-            "output = \"\"",
+            "colors = \"\"",
+            "colors = \"neon\"",
             "stiffness = 1",
         ] {
             let loaded = layer(&format!("[terminal]\n{bad}\n"));
