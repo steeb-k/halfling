@@ -13,6 +13,7 @@ use vte::prelude::*;
 
 use crate::child::{self, Account};
 use crate::hold::Held;
+use crate::line::keeping_utf8;
 use crate::logic;
 use crate::theme::{self, rgba};
 
@@ -210,8 +211,19 @@ impl Tab {
         self.started.set(Instant::now());
         let weak = Rc::downgrade(self);
         let program = argv[0].to_owned();
-        self.terminal.spawn_async(
-            vte::PtyFlags::DEFAULT,
+        // VTE turns on UTF-8 input on a line it is given. Left to itself it takes
+        // the line after the program has started, and a shell that was quicker
+        // turns it off again.
+        let pty = match vte::Pty::new_sync(vte::PtyFlags::DEFAULT, gio::Cancellable::NONE) {
+            Ok(pty) => pty,
+            Err(error) => {
+                self.dead.set(true);
+                self.say(&format!("{program} could not be started: {error}"));
+                return;
+            }
+        };
+        self.terminal.set_pty(Some(&pty));
+        pty.spawn_async(
             directory.to_str(),
             &argv,
             &environment,
@@ -223,9 +235,13 @@ impl Tab {
             move |result| {
                 let Some(tab) = weak.upgrade() else { return };
                 match result {
-                    Ok(pid) => tab.child.set(Some(pid.0)),
+                    Ok(pid) => {
+                        tab.child.set(Some(pid.0));
+                        tab.terminal.watch_child(pid);
+                    }
                     Err(error) => {
                         tab.dead.set(true);
+                        tab.terminal.set_pty(None::<&vte::Pty>);
                         tab.say(&format!("{program} could not be started: {error}"));
                     }
                 }
@@ -335,15 +351,17 @@ impl Tab {
         let Ok(nowhere) = vte::Pty::new_sync(vte::PtyFlags::DEFAULT, gio::Cancellable::NONE) else {
             return false;
         };
-        self.terminal.set_pty(Some(&nowhere));
-        let handler = self.terminal.connect_commit(move |_, _, length| {
-            if length > 0 {
-                seen.set(true);
-            }
+        keeping_utf8(pty.fd(), || {
+            self.terminal.set_pty(Some(&nowhere));
+            let handler = self.terminal.connect_commit(move |_, _, length| {
+                if length > 0 {
+                    seen.set(true);
+                }
+            });
+            self.terminal.paste_text("");
+            self.terminal.disconnect(handler);
+            self.terminal.set_pty(Some(&pty));
         });
-        self.terminal.paste_text("");
-        self.terminal.disconnect(handler);
-        self.terminal.set_pty(Some(&pty));
         sent.get()
     }
 }

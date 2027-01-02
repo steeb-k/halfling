@@ -5,6 +5,7 @@ mod anim;
 mod app;
 mod child;
 mod hold;
+mod line;
 mod logic;
 mod server;
 mod slider;
