@@ -11,7 +11,7 @@ halfling-config.workspace = true
 halfling-niri.workspace = true
 halfling-screen.workspace = true
 halfling-services.workspace = true
-adw.workspace = true
+adw = { workspace = true, features = ["v1_2"] }
 env_logger.workspace = true
 futures-channel.workspace = true
 futures-util.workspace = true
