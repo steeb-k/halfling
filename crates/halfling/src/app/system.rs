@@ -222,25 +222,6 @@ fn blocked_question(action: SessionAction, programs: &Summary) -> Question {
     }
 }
 
-/// Holds sleep back in logind for a program, for as long as the descriptor is
-/// open.
-fn take_sleep_block() -> inhibit::TakeBlock {
-    std::rc::Rc::new(|who, why, done| {
-        let (who, why) = (who.to_owned(), why.to_owned());
-        gio::bus_get(
-            gio::BusType::System,
-            gio::Cancellable::NONE,
-            move |bus| match bus {
-                Ok(bus) => logind::block(&bus, "sleep", &who, &why, done),
-                Err(error) => {
-                    log::warn!("cannot reach logind to hold sleep back: {error}");
-                    done(None);
-                }
-            },
-        );
-    })
-}
-
 fn power_question() -> Question {
     Question {
         title: "Power off?".into(),
@@ -280,7 +261,7 @@ impl Shell {
             let _ = input.send(Msg::System(SystemMsg::Power(Box::new(snapshot.clone()))));
         });
         self.system_subscriptions = Some((secrets, pairing, power));
-        let portal = Portal::new(take_sleep_block());
+        let portal = Portal::new();
         let input = self.input.clone();
         let held = portal.subscribe(move |summary| {
             let _ = input.send(Msg::System(SystemMsg::Programs(Box::new(summary.clone()))));

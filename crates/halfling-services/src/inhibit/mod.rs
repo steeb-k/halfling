@@ -6,4 +6,4 @@ mod model;
 mod portal;
 
 pub use model::{Entry, IDLE, LOGOUT, SUSPEND, Summary, USER_SWITCH, describe};
-pub use portal::{NAME, Portal, TakeBlock};
+pub use portal::{NAME, Portal};

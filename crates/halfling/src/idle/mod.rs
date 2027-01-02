@@ -79,7 +79,8 @@ pub struct Policy {
     held: bool,
     /// Programs asked for the screen not to go idle.
     programs_idle: bool,
-    /// Programs asked for the machine not to suspend.
+    /// Programs asked for the machine not to suspend by itself. It holds off
+    /// the automatic suspend; the user can still suspend by hand.
     programs_suspend: bool,
     /// The locked wait is over, whether or not the screen is locked yet.
     locked_wait_over: bool,

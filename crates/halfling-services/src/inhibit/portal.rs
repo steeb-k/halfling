@@ -1,6 +1,8 @@
 //! `org.freedesktop.impl.portal.Inhibit` on the session bus: the backend that
 //! xdg-desktop-portal asks when a sandboxed program wants the session not to
-//! end, the machine not to suspend or the screen not to go idle.
+//! end, the machine not to suspend by itself or the screen not to go idle. A
+//! suspend request holds off automatic sleep only; no logind inhibitor is
+//! taken, so the user can still suspend by hand.
 //!
 //! The request's object lives as long as the request. It ends with `Close` on
 //! that object, or with the program that asked leaving the bus (that is the
@@ -8,13 +10,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::os::fd::OwnedFd;
 use std::rc::{Rc, Weak};
 
 use glib::variant::{ObjectPath, ToVariant};
 use glib::{Variant, VariantTy};
 
-use super::model::{self, Refused, Registry, SUSPEND, Summary};
+use super::model::{self, Refused, Registry, Summary};
 use crate::Subscription;
 use crate::store::Store;
 
@@ -62,11 +63,6 @@ const INTERFACES: &str = r#"<node>
   </interface>
 </node>"#;
 
-/// Takes a logind inhibitor that blocks sleep, for the program named and the
-/// reason given, and hands the descriptor that holds it to the callback; `None`
-/// if it could not be had. Closing the descriptor lets the machine sleep again.
-pub type TakeBlock = Rc<dyn Fn(&str, &str, Box<dyn FnOnce(Option<OwnedFd>)>)>;
-
 struct Monitor {
     sender: String,
     object: gio::RegistrationId,
@@ -74,12 +70,9 @@ struct Monitor {
 
 struct Inner {
     registry: RefCell<Registry>,
-    /// The sleep blocks held for requests, by their numbers.
-    blocks: RefCell<HashMap<u64, OwnedFd>>,
     /// The Request objects on the bus, by the numbers of their requests.
     objects: RefCell<HashMap<u64, gio::RegistrationId>>,
     monitors: RefCell<HashMap<String, Monitor>>,
-    take: TakeBlock,
     connection: RefCell<Option<gio::DBusConnection>>,
     store: Store<Summary>,
     screensaver_active: Cell<bool>,
@@ -90,16 +83,20 @@ struct Inner {
 #[derive(Clone)]
 pub struct Portal(Rc<Inner>);
 
+impl Default for Portal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Portal {
     /// Asks for the name and serves the interface. It lasts as long as the
     /// process, and when another program has the name this one waits.
-    pub fn new(take: TakeBlock) -> Self {
+    pub fn new() -> Self {
         let inner = Rc::new(Inner {
             registry: RefCell::default(),
-            blocks: RefCell::default(),
             objects: RefCell::default(),
             monitors: RefCell::default(),
-            take,
             connection: RefCell::default(),
             store: Store::new(),
             screensaver_active: Cell::new(false),
@@ -179,8 +176,6 @@ impl Inner {
 
     /// Lets go of everything held for the request `number`.
     fn release(&self, number: u64) {
-        // The descriptor closing is what lets the machine sleep.
-        self.blocks.borrow_mut().remove(&number);
         let object = self.objects.borrow_mut().remove(&number);
         if let (Some(object), Some(connection)) = (object, self.connection.borrow().as_ref()) {
             let _ = connection.unregister_object(object);
@@ -367,32 +362,6 @@ fn inhibit_call(
                     inner.registry.borrow_mut().close(&request, sender);
                     return invalid(invocation, &error.to_string());
                 }
-            }
-            if flags & SUSPEND != 0 {
-                let who = if app.is_empty() {
-                    "An application"
-                } else {
-                    &app
-                };
-                let why = if reason.is_empty() {
-                    "it asked for the computer to stay awake"
-                } else {
-                    &reason
-                };
-                let weak = Rc::downgrade(inner);
-                (inner.take)(
-                    who,
-                    why,
-                    Box::new(move |fd| {
-                        let (Some(inner), Some(fd)) = (weak.upgrade(), fd) else {
-                            return;
-                        };
-                        // It may have ended while logind was asked.
-                        if inner.registry.borrow().entry(number).is_some() {
-                            inner.blocks.borrow_mut().insert(number, fd);
-                        }
-                    }),
-                );
             }
             invocation.return_value(None);
             inner.publish();

@@ -40,7 +40,8 @@ impl Entry {
 pub struct Summary {
     /// The screen is not to go idle: no dimming, locking or switching off.
     pub idle: bool,
-    /// The machine is not to suspend.
+    /// The machine is not to suspend by itself. Holds off automatic sleep only;
+    /// the user can still suspend by hand.
     pub suspend: bool,
     /// Who wants the session not to end, and why.
     pub logout: Vec<Entry>,
@@ -98,10 +99,6 @@ impl Registry {
             },
         );
         Ok(self.next)
-    }
-
-    pub fn entry(&self, number: u64) -> Option<&Entry> {
-        self.live.get(&number).map(|live| &live.entry)
     }
 
     /// Ends the request with this handle, if `sender` made it.
@@ -177,7 +174,7 @@ mod tests {
     fn flags_come_to_what_is_held() {
         let mut registry = Registry::default();
         assert_eq!(registry.summary(), Summary::default());
-        let music = registry
+        registry
             .add("/r/1", ":1.5", "org.music", "Playing", SUSPEND)
             .unwrap();
         let summary = registry.summary();
@@ -201,7 +198,7 @@ mod tests {
         assert_eq!(summary.logout[0].app, "org.editor");
         assert_eq!(summary.all.len(), 3);
         assert_eq!(summary.all[2].flags, USER_SWITCH);
-        assert_eq!(registry.entry(music).unwrap().reason, "Playing");
+        assert_eq!(summary.all[0].reason, "Playing");
     }
 
     #[test]

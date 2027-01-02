@@ -1,4 +1,4 @@
-//! Serves the inhibit portal on the session bus with a stand-in for logind, to
+//! Serves the inhibit portal on the session bus, to
 //! be looked at under a private bus:
 //!
 //! ```sh
@@ -9,13 +9,10 @@
 //! seconds given. With `--selftest` it asks itself, and closes what it asked.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::os::fd::OwnedFd;
-use std::rc::Rc;
 use std::time::Duration;
 
 use glib::variant::ToVariant;
-use halfling_services::inhibit::{NAME, Portal, TakeBlock};
+use halfling_services::inhibit::{NAME, Portal};
 
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.impl.portal.Inhibit";
@@ -60,12 +57,7 @@ fn main() {
             Err(_) => selftest = argument == "--selftest",
         }
     }
-    let take: TakeBlock = Rc::new(|who, why, done: Box<dyn FnOnce(Option<OwnedFd>)>| {
-        println!("logind would be asked to block sleep: {who:?}, {why:?}");
-        // Closing this is what lets go of it.
-        done(File::open("/dev/null").ok().map(OwnedFd::from));
-    });
-    let portal = Portal::new(take);
+    let portal = Portal::new();
     let _subscription = portal.subscribe(|summary| {
         println!(
             "held: idle={} suspend={} logout={:?} all={}",
