@@ -35,16 +35,6 @@ type Shown = (Option<bool>, bool, Gestures);
 /// The two ways round.
 const LAYOUTS: [GestureLayout; 2] = [GestureLayout::ThreeWindow, GestureLayout::FourWindow];
 
-/// What the fingers of each count do.
-fn layout_text(layout: GestureLayout) -> String {
-    format!(
-        "{} fingers: columns and workspaces\n\
-         {} fingers: overview (up,\u{a0}down), app (left,\u{a0}right)",
-        layout.window_fingers(),
-        layout.app_fingers()
-    )
-}
-
 /// The fixed swipes, as title and subtitle.
 fn fixed(layout: Option<GestureLayout>) -> Vec<(String, &'static str)> {
     let (window, app) = match layout {
@@ -155,8 +145,7 @@ pub struct Page {
     /// Whether it can also ignore swipes on a locked session.
     locks: Cell<bool>,
     unpatched: adw::PreferencesGroup,
-    layout: adw::PreferencesGroup,
-    layouts: [gtk::ToggleButton; 2],
+    layout: adw::ComboRow,
     fixed: gtk::ListBox,
     options: adw::PreferencesGroup,
     swap: adw::SwitchRow,
@@ -202,26 +191,16 @@ impl Page {
              (programs.halfling.niri.patched). The touchpad settings below work without it.",
         );
 
-        let layout = group("Layout", "");
-        let choices = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let layouts = LAYOUTS.map(|layout| {
-            let label = gtk::Label::new(Some(&layout_text(layout)));
-            label.set_wrap(true);
-            label.set_justify(gtk::Justification::Center);
-            label.set_margin_top(8);
-            label.set_margin_bottom(8);
-            let button = gtk::ToggleButton::new();
-            button.set_child(Some(&label));
-            button.update_property(&[gtk::accessible::Property::Label(&layout_text(layout))]);
-            choices.append(&button);
-            button
-        });
-        layouts[1].set_group(Some(&layouts[0]));
-        layout.add(&choices);
-
-        let fixed_group = group("Swipes", "");
+        let swipes = group("Swipes", "");
         let fixed = boxed();
-        fixed_group.add(&fixed);
+        let layout = adw::ComboRow::new();
+        layout.set_title("Move between windows with");
+        layout.set_model(Some(&gtk::StringList::new(&[
+            "Three fingers",
+            "Four fingers",
+        ])));
+        fixed.append(&layout);
+        swipes.add(&fixed);
 
         let options = group("", "");
         let swap = adw::SwitchRow::new();
@@ -304,7 +283,6 @@ impl Page {
             locks: Cell::default(),
             unpatched,
             layout,
-            layouts,
             fixed,
             options,
             swap,
@@ -330,16 +308,13 @@ impl Page {
     }
 
     fn connect(self: &Rc<Self>, choose: &gtk::Button, list: &gtk::Button, typed: &gtk::Button) {
-        for (button, layout) in self.layouts.iter().zip(LAYOUTS) {
-            let weak = Rc::downgrade(self);
-            button.connect_toggled(move |button| {
-                if let Some(page) = weak.upgrade()
-                    && button.is_active()
-                {
-                    page.set("layout", Scalar::Text(layout.key().into()));
-                }
-            });
-        }
+        let weak = Rc::downgrade(self);
+        self.layout.connect_selected_notify(move |row| {
+            if let Some(page) = weak.upgrade() {
+                let layout = LAYOUTS[usize::from(row.selected() == 1)];
+                page.set("layout", Scalar::Text(layout.key().into()));
+            }
+        });
         for (row, key) in [
             (&self.swap, "swap_directions"),
             (&self.indicator, "indicator"),
@@ -462,16 +437,18 @@ impl Page {
         // Only a niri known to be without the patches hides them.
         let patched = patched != Some(false);
         self.unpatched.set_visible(!patched);
-        for group in [&self.layout, &self.options, &self.apps, &self.test.widget] {
+        for group in [&self.options, &self.apps, &self.test.widget] {
             group.set_visible(patched);
         }
 
+        // The swipes stay listed; only the choice needs the patches.
+        self.layout.set_visible(patched);
         self.lock.set_visible(locks);
         self.lock_distance.set_sensitive(gestures.lock_volume);
 
         self.syncing.set(true);
         let at = usize::from(gestures.layout == GestureLayout::FourWindow);
-        self.layouts[at].set_active(true);
+        self.layout.set_selected(at as u32);
         self.swap.set_active(gestures.swap_directions);
         self.distance.set_value(gestures.distance.into());
         self.indicator.set_active(gestures.indicator);
@@ -481,7 +458,10 @@ impl Page {
         self.syncing.set(false);
         self.test.set_fingers(gestures.layout.app_fingers());
 
-        self.fixed.remove_all();
+        // The first row is the choice; the rest describe it.
+        while let Some(old) = self.fixed.row_at_index(1) {
+            self.fixed.remove(&old);
+        }
         let layout = patched.then_some(gestures.layout);
         for (title, subtitle) in fixed(layout) {
             self.fixed.append(&row(&title, subtitle));
