@@ -1,6 +1,6 @@
 <p align="center">
-  <img src="data/logo/halfling-horizontal-on-light.svg#gh-light-mode-only" width="360" alt="halfling">
-  <img src="data/logo/halfling-horizontal-on-dark.svg#gh-dark-mode-only" width="360" alt="halfling">
+  <img src="data/logo/halfling-horizontal-on-light.svg#gh-light-mode-only" width="480" alt="halfling">
+  <img src="data/logo/halfling-horizontal-on-dark.svg#gh-dark-mode-only" width="480" alt="halfling">
   <br>A desktop shell for niri, in Rust and GTK.
 </p>
 
