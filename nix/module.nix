@@ -783,6 +783,11 @@ in
       programs.niri.enable = lib.mkDefault true;
       security.polkit.enable = true;
 
+      # Sandboxed programs hold back sleep and logout through halfling, which
+      # serves the Inhibit portal itself. Added to what programs.niri routes.
+      xdg.portal.extraPortals = [ cfg.package ];
+      xdg.portal.config.niri."org.freedesktop.impl.portal.Inhibit" = lib.mkDefault "halfling";
+
       # The services halfling is a client of. Each can be turned off; the part
       # of halfling that needs it then says it is unavailable.
       services.pipewire = {

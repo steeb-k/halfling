@@ -71,6 +71,8 @@ package() {
     resources/niri.service resources/niri-shutdown.target
   install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" resources/niri.desktop
   install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" resources/niri-portals.conf
+  # Sleep and logout holds from sandboxed programs go to halfling's backend (halfling.portal).
+  printf '\n%s\n' org.freedesktop.impl.portal.Inhibit=halfling >> "$pkgdir/usr/share/xdg-desktop-portal/niri-portals.conf"
   install -Dm644 -t "$pkgdir/usr/share/applications" resources/rs.bxt.niri.desktop
   install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/256x256/apps" resources/niri.png
   install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" resources/niri.svg

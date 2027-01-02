@@ -140,6 +140,10 @@ rustPlatform.buildRustPackage {
     substituteInPlace $out/lib/systemd/system/halfling-greeter-recover.service \
       --replace-fail @libexecdir@ $out/libexec
 
+    # The backend for the Inhibit portal, which the shell serves itself; this
+    # is how xdg-desktop-portal finds it.
+    install -Dm644 data/halfling.portal $out/share/xdg-desktop-portal/portals/halfling.portal
+
     # The application icon, and the logo files.
     mkdir -p $out/share/icons
     cp -r data/icons/hicolor $out/share/icons/
