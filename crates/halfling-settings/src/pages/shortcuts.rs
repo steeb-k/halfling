@@ -119,8 +119,10 @@ type Shown = (Binds, Vec<(String, String)>);
 fn capture(parent: &gtk::Widget, take: Rc<Take>) {
     let dialog = adw::Dialog::new();
     dialog.set_title("Press the keys");
-    dialog.set_content_width(420);
+    // Grows when it says why it will not have the keys.
+    dialog.set_follows_content_size(true);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.set_width_request(396);
     body.set_margin_top(12);
     body.set_margin_bottom(18);
     body.set_margin_start(12);
@@ -128,9 +130,11 @@ fn capture(parent: &gtk::Widget, take: Rc<Take>) {
     let press = gtk::Label::new(Some("Press Mod and another key"));
     press.add_css_class("title-3");
     press.set_wrap(true);
+    press.set_max_width_chars(30);
     let why = gtk::Label::new(None);
     why.add_css_class("error");
     why.set_wrap(true);
+    why.set_max_width_chars(40);
     why.set_visible(false);
     body.append(&press);
     body.append(&why);
