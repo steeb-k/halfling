@@ -304,7 +304,8 @@ const BROWSERS: &str = "^(firefox|firefox-beta|firefox-devedition|firefox-esr|fi
 |org\\.mozilla\\.firefox|librewolf|mullvad-browser|Mullvad Browser|tor-browser|Tor Browser\
 |chromium|chromium-browser|org\\.chromium\\.Chromium|google-chrome(-beta|-unstable)?\
 |com\\.google\\.Chrome|brave-browser|brave-origin|com\\.brave\\.Browser|vivaldi-stable\
-|microsoft-edge|com\\.microsoft\\.Edge|org\\.gnome\\.Epiphany)$";
+|microsoft-edge|com\\.microsoft\\.Edge|org\\.gnome\\.Epiphany\
+|io\\.github\\.steeb_k\\.Ephemera)$";
 
 /// A name no entry in `apps` has.
 pub fn unique_name(apps: &[GestureApp], base: &str) -> String {
@@ -412,6 +413,7 @@ mod tests {
             "brave-browser",
             "vivaldi-stable",
             "org.gnome.Epiphany",
+            "io.github.steeb_k.Ephemera",
         ] {
             assert_eq!(matched(id), Some("Web Browsers"), "{id}");
         }
