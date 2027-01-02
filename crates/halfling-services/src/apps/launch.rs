@@ -599,6 +599,54 @@ mod tests {
             let command = spawned(plan(&app("app"), None, &environment, "kitty", Some(token)));
             assert_eq!(command, [bin("app")], "{token:?}");
         }
+        // Flatpak's markers, a terminal and a folder to start in keep their
+        // arguments as they were; the token only goes in front.
+        let tokens = |mut rest: Vec<String>| {
+            let mut all = vec![
+                bin("env"),
+                "XDG_ACTIVATION_TOKEN=t0k".to_owned(),
+                "DESKTOP_STARTUP_ID=t0k".to_owned(),
+            ];
+            all.append(&mut rest);
+            all
+        };
+        program(&dir.join("bin/flatpak"));
+        let command = spawned(plan(
+            &app("flatpak run --branch=stable --command=x --file-forwarding org.x.Y @@u %U @@"),
+            None,
+            &environment,
+            "kitty",
+            Some("t0k"),
+        ));
+        assert_eq!(
+            command,
+            tokens(vec![
+                bin("flatpak"),
+                "run".into(),
+                "--branch=stable".into(),
+                "--command=x".into(),
+                "--file-forwarding".into(),
+                "org.x.Y".into(),
+                // What flatpak takes out itself, around the files.
+                "@@u".into(),
+                "@@".into()
+            ])
+        );
+        let mut entry = app("app -e 'a b'");
+        entry.terminal = true;
+        entry.directory = Some(dir.display().to_string());
+        let command = spawned(plan(&entry, None, &environment, "kitty", Some("t0k")));
+        assert_eq!(
+            command,
+            tokens(vec![
+                bin("env"),
+                format!("--chdir={}", dir.display()),
+                bin("kitty"),
+                bin("app"),
+                "-e".into(),
+                "a b".into()
+            ])
+        );
         // Where there is no `env`, the program still starts.
         fs::remove_file(dir.join("bin/env")).unwrap();
         let command = spawned(plan(&app("app"), None, &environment, "kitty", Some("t")));
