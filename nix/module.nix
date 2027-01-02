@@ -887,7 +887,11 @@ in
       programs.fish.enable = lib.mkDefault true;
 
       # kitty starts fish, or the login shell where there is none.
-      environment.etc."xdg/kitty/kitty.conf".source = "${cfg.package}/share/halfling/kitty.conf";
+      environment.etc."xdg/kitty/kitty.conf" =
+        if config.programs.fish.enable then
+          { source = "${cfg.package}/share/halfling/kitty.conf"; }
+        else
+          { text = "include ${cfg.package}/share/halfling/kitty.conf\nshell .\n"; };
 
       # Where the color scheme is written for other programs to follow.
       programs.dconf.enable = lib.mkDefault true;

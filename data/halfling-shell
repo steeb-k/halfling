@@ -1,7 +1,0 @@
-#!/bin/sh
-# The shell for terminals that halfling does not run itself (kitty): fish if it
-# is installed, else the login shell. The login shell itself is never changed.
-if command -v fish >/dev/null 2>&1; then
-    exec fish "$@"
-fi
-exec "${SHELL:-/bin/sh}" "$@"

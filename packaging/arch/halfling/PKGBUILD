@@ -103,7 +103,7 @@ package() {
     install -Dm755 "target/release/$program" "$pkgdir/usr/bin/$program"
   done
 
-  install -Dm755 -t "$pkgdir/usr/bin" data/halfling-session data/halfling-greeter-session data/halfling-shell
+  install -Dm755 -t "$pkgdir/usr/bin" data/halfling-session data/halfling-greeter-session
   # The prompt for fish, and what starts fish in kitty.
   install -Dm644 data/fish/halfling.fish "$pkgdir/usr/share/fish/vendor_conf.d/halfling.fish"
   install -Dm644 data/kitty.conf "$pkgdir/etc/xdg/kitty/kitty.conf"

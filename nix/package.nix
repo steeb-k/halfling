@@ -118,7 +118,6 @@ rustPlatform.buildRustPackage {
 
     # The prompt for fish, and what starts fish in kitty.
     install -Dm644 data/fish/halfling.fish $out/share/fish/vendor_conf.d/halfling.fish
-    install -Dm755 data/halfling-shell $out/bin/halfling-shell
     install -Dm644 data/kitty.conf $out/share/halfling/kitty.conf
 
     install -Dm755 data/halfling-session $out/bin/halfling-session

@@ -106,6 +106,13 @@ let
         && lib.any (p: lib.hasPrefix "starship" (p.name or "")) config.environment.systemPackages
         && lib.elem "/share/fish/vendor_conf.d" config.environment.pathsToLink
         && lib.elem "/run/current-system/sw/bin/fish" config.environment.shells;
+      "kitty starts fish" =
+        let
+          conf = config.environment.etc."xdg/kitty/kitty.conf";
+          without = (evaluate [ { programs.fish.enable = false; } ]).environment.etc."xdg/kitty/kitty.conf";
+        in
+        lib.hasSuffix "/share/halfling/kitty.conf" (toString conf.source)
+        && lib.hasInfix "\nshell .\n" without.text;
       "no fonts mount without Flatpak" = !(config.fileSystems ? "/usr/share/fonts");
       "fonts mount with Flatpak" =
         let
