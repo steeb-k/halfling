@@ -97,6 +97,8 @@ pub struct App {
     waiting: Cell<Option<Instant>>,
     /// When the surface was last asked to appear.
     presented: Cell<Instant>,
+    /// The screen is being captured; the keyboard is elsewhere for that.
+    hold: RefCell<logic::Hold>,
     /// Bumped by each open and close, so that old timers do nothing.
     turn: Cell<u64>,
     lock_timer: RefCell<Option<glib::SourceId>>,
@@ -193,6 +195,7 @@ impl App {
             showing: Cell::default(),
             waiting: Cell::default(),
             presented: Cell::new(Instant::now()),
+            hold: RefCell::default(),
             turn: Cell::default(),
             lock_timer: RefCell::default(),
             lock_watch: RefCell::default(),
@@ -258,6 +261,8 @@ impl App {
             Do::Close => self.close(),
             Do::Refocus { new_tab } => self.refocus(new_tab),
             Do::Preview => self.preview(),
+            Do::Hold => self.hold.borrow_mut().hold(Instant::now()),
+            Do::Release => self.hold.borrow_mut().release(),
             // After the answer is on its way.
             Do::Quit => self.later(Duration::from_millis(100), |app| app.main_loop.quit()),
             Do::Refuse(why) => {
@@ -635,9 +640,12 @@ impl App {
             if had.replace(active) && !active {
                 let Some(app) = weak.upgrade() else { return };
                 if app.config.borrow().terminal.hide_on_focus_loss {
-                    // Not for a passing loss.
+                    // Not for a passing loss, nor while the screen is captured
+                    // and the capture panel has the keyboard.
                     app.later(Duration::from_millis(150), |app| {
-                        if !app.window.is_active() {
+                        let held = app.hold.borrow().holds(Instant::now());
+                        let setting = app.config.borrow().terminal.hide_on_focus_loss;
+                        if logic::hides_on_focus_loss(setting, app.window.is_active(), held) {
                             app.close();
                         }
                     });

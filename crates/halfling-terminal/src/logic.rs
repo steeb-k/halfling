@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use gtk::{gdk, glib};
 use halfling_config::{Position, Terminal, TerminalAnimation};
-use halfling_ipc::terminal::TerminalRequest;
+use std::time::{Duration, Instant};
+
+use halfling_ipc::terminal::{HOLD_SECONDS, TerminalRequest};
 
 use crate::anim::Style;
 
@@ -31,6 +33,9 @@ pub enum Do {
     },
     Preview,
     Quit,
+    /// Start or renew the hold.
+    Hold,
+    Release,
     Refuse(&'static str),
     Unavailable(&'static str),
 }
@@ -62,7 +67,36 @@ pub fn decide(
         R::Hide => Do::Close,
         R::Preview => Do::Preview,
         R::Quit => Do::Quit,
+        R::Hold => Do::Hold,
+        R::Release => Do::Release,
     }
+}
+
+/// While the screen is captured the capture panel has the keyboard, and the
+/// terminal must not take that for the user going elsewhere. The shell says so
+/// and keeps saying it; what it said runs out, so a shell that dies or forgets
+/// to say it is over cannot leave the terminal stuck.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hold(Option<Instant>);
+
+impl Hold {
+    pub fn hold(&mut self, now: Instant) {
+        self.0 = Some(now + Duration::from_secs(HOLD_SECONDS));
+    }
+
+    pub fn release(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn holds(&self, now: Instant) -> bool {
+        self.0.is_some_and(|until| now < until)
+    }
+}
+
+/// Whether losing the keyboard closes the terminal: it is asked for, it is
+/// really lost, and nothing is holding it still.
+pub fn hides_on_focus_loss(setting: bool, active: bool, held: bool) -> bool {
+    setting && !active && !held
 }
 
 /// The animation to use. Reduced motion turns a slide into a fade.
@@ -275,6 +309,41 @@ mod tests {
         assert!(!copies_selection(false, true, true));
         assert!(!copies_selection(true, false, true));
         assert!(!copies_selection(true, true, false));
+    }
+
+    #[test]
+    fn a_hold_runs_out_and_can_be_ended() {
+        let start = Instant::now();
+        let mut hold = Hold::default();
+        assert!(!hold.holds(start));
+        hold.hold(start);
+        assert!(hold.holds(start + Duration::from_secs(HOLD_SECONDS - 1)));
+        // The shell went away and said nothing more.
+        assert!(!hold.holds(start + Duration::from_secs(HOLD_SECONDS)));
+        // Said again, it goes on.
+        hold.hold(start + Duration::from_secs(4));
+        assert!(hold.holds(start + Duration::from_secs(HOLD_SECONDS + 1)));
+        hold.release();
+        assert!(!hold.holds(start + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_held_terminal_does_not_hide() {
+        assert!(hides_on_focus_loss(true, false, false));
+        assert!(!hides_on_focus_loss(true, false, true));
+        assert!(!hides_on_focus_loss(true, true, false));
+        assert!(!hides_on_focus_loss(false, false, false));
+    }
+
+    #[test]
+    fn holding_is_allowed_unless_locked() {
+        use TerminalRequest as R;
+        assert_eq!(decide(R::Hold, true, false, true, false), Do::Hold);
+        assert_eq!(decide(R::Release, true, true, true, false), Do::Release);
+        assert!(matches!(
+            decide(R::Hold, true, true, true, false),
+            Do::Refuse(_)
+        ));
     }
 
     #[test]

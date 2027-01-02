@@ -40,6 +40,8 @@ struct Last {
 pub(super) struct Capture {
     machine: Machine,
     pub(super) toolbar: Toolbar,
+    /// Tells the dropdown terminal not to hide while the panel has the keyboard.
+    pub(super) hold: crate::capture::hold::Hold,
     countdown: Countdown,
     /// The window and the output as they were when the toolbar was opened.
     window: Option<u64>,
@@ -60,6 +62,7 @@ impl Capture {
         Self {
             machine: Machine::default(),
             toolbar: Toolbar::new(shell),
+            hold: Default::default(),
             countdown: Countdown::new(shell, "Capture", || {
                 Msg::Capture(CaptureMsg::CancelCountdown)
             }),

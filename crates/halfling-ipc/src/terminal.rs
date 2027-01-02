@@ -32,17 +32,26 @@ pub enum TerminalRequest {
     Preview,
     /// End the terminal and what runs in it.
     Quit,
+    /// The screen is being captured: do not hide for losing the keyboard.
+    /// Good for [`HOLD_SECONDS`] only, so the sender says it again.
+    Hold,
+    /// The capture is over; hiding on a lost keyboard goes on as before.
+    Release,
 }
+
+/// How long one `Hold` lasts. Should the shell die, the terminal is free
+/// again after this.
+pub const HOLD_SECONDS: u64 = 6;
 
 impl TerminalRequest {
     /// Whether it is worth starting a terminal that is not running for this.
     pub fn starts(self) -> bool {
-        !matches!(self, Self::Hide | Self::Quit)
+        !matches!(self, Self::Hide | Self::Quit | Self::Hold | Self::Release)
     }
 
     /// Whether it may be done while the session is locked.
     pub fn allowed_locked(self) -> bool {
-        matches!(self, Self::Hide | Self::Quit)
+        matches!(self, Self::Hide | Self::Quit | Self::Release)
     }
 }
 
@@ -129,6 +138,8 @@ mod tests {
             (TerminalRequest::Toggle, "\"toggle\""),
             (TerminalRequest::NewTab, "\"new-tab\""),
             (TerminalRequest::Quit, "\"quit\""),
+            (TerminalRequest::Hold, "\"hold\""),
+            (TerminalRequest::Release, "\"release\""),
         ] {
             assert_eq!(serde_json::to_string(&request).unwrap(), text);
             assert_eq!(

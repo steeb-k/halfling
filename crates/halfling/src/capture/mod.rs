@@ -5,6 +5,7 @@
 
 mod countdown;
 pub mod files;
+pub mod hold;
 pub mod machine;
 pub mod options;
 pub mod record;

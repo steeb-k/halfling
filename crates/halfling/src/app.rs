@@ -1109,6 +1109,9 @@ impl Shell {
         let notifications = &self.services.notifications;
         notifications.set_list_open(self.center.lists());
         notifications.set_held(open.is_some() || self.session_lock.locked);
+        // The panel has the keyboard; the dropdown terminal must not take
+        // that for the user leaving.
+        self.capture.hold.sync(open == Some(Panel::Capture));
     }
 
     fn configure_launcher(&self) {
