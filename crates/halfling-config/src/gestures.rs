@@ -20,7 +20,10 @@ const DISTANCE: u32 = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Gestures {
-    /// Only counts where the running niri has the patches.
+    /// Always on: the gesture settings are halfling's, not the user's. Not read
+    /// from the file (`gestures.enabled` is a retired key), and kept for the
+    /// code that still asks.
+    #[serde(skip)]
     pub enabled: bool,
     pub layout: GestureLayout,
     pub swap_directions: bool,
@@ -503,19 +506,20 @@ mod tests {
     }
 
     #[test]
-    fn touchpad_settings_are_three_way() {
-        use crate::niri::{ScrollMethod, Toggle};
+    fn touchpad_settings_have_values_of_ours() {
+        use crate::niri::ScrollMethod;
         let text = "[niri.input.touchpad]\ntap = false\ndrag = \"default\"\nleft_handed = true\n\
-                    accel_speed = -0.5\nscroll_method = \"two-finger\"\n";
+                    accel_speed = -0.5\nscroll_method = \"edge\"\n";
         let loaded = layers(&[text]);
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         let touchpad = loaded.config.niri.input.touchpad;
-        assert_eq!(touchpad.tap, Toggle::Off);
-        assert_eq!(touchpad.natural_scroll, Toggle::On);
-        assert_eq!(touchpad.drag, Toggle::Default);
-        assert_eq!(touchpad.left_handed, Toggle::On);
-        assert_eq!(touchpad.accel_speed, Some(-0.5));
-        assert_eq!(touchpad.scroll_method, ScrollMethod::TwoFinger);
+        assert!(!touchpad.tap);
+        assert!(touchpad.natural_scroll);
+        // An old "default" is ours.
+        assert!(touchpad.drag);
+        assert!(touchpad.left_handed);
+        assert_eq!(touchpad.accel_speed, -0.5);
+        assert_eq!(touchpad.scroll_method, ScrollMethod::Edge);
         for bad in ["tap = \"yes\"", "accel_speed = 2", "scroll_factor = 0"] {
             let text = format!("[niri.input.touchpad]\n{bad}");
             assert!(!layers(&[&text]).errors.is_empty(), "{bad}");

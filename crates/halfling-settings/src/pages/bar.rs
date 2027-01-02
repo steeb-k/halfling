@@ -37,7 +37,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["bar", "size"],
         title: "Size",
-        subtitle: "Thickness in logical pixels",
+        subtitle: "In pixels",
         kind: Kind::Number {
             // The range the config accepts.
             min: 16,

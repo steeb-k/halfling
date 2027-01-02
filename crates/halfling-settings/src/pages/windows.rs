@@ -8,7 +8,9 @@ use adw::prelude::*;
 use gtk::glib;
 use halfling_config::Config;
 use halfling_config::edit::{Edit, Scalar};
-use halfling_config::niri::{CenterFocusedColumn, ColumnDisplay, DefaultWidth, PresetWidth};
+use halfling_config::niri::{
+    CenterFocusedColumn, ColumnDisplay, DefaultWidth, PresetWidth, Toggle,
+};
 use halfling_niri::Niri;
 
 use super::View;
@@ -31,7 +33,7 @@ macro_rules! setting {
 pub const SPACE: &[Setting] = &[
     setting!(
         "Gaps",
-        "Space around windows, in logical pixels",
+        "Space around windows, in pixels",
         Kind::Number {
             min: 0,
             max: 200,
@@ -140,11 +142,7 @@ pub const COLUMNS: &[Setting] = &[
         "New columns show windows",
         "",
         Kind::Choice {
-            options: Options::Fixed(&[
-                ("default", "niri's default"),
-                ("normal", "Stacked"),
-                ("tabbed", "As tabs"),
-            ]),
+            options: Options::Fixed(&[("normal", "Stacked"), ("tabbed", "As tabs"),]),
             get: display,
         },
         "niri",
@@ -241,8 +239,8 @@ pub const SHADOW: &[Setting] = &[
     setting!(
         "Window shadows",
         "",
-        Kind::Toggle {
-            get: |c| c.niri.layout.shadow.enabled
+        Kind::Switch {
+            get: |c| c.niri.layout.shadow.enabled == Toggle::On
         },
         "niri",
         "layout",
@@ -472,7 +470,6 @@ fn center(config: &Config) -> String {
 
 fn display(config: &Config) -> String {
     match config.niri.layout.default_column_display {
-        ColumnDisplay::Default => "default",
         ColumnDisplay::Normal => "normal",
         ColumnDisplay::Tabbed => "tabbed",
     }

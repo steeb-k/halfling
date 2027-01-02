@@ -1,5 +1,5 @@
 //! Gestures: what three and four fingers do, the per-app sideways swipes of a
-//! patched niri, and niri's touchpad settings.
+//! patched niri, and the touchpad settings.
 
 mod editor;
 mod test_area;
@@ -30,7 +30,7 @@ use crate::store::Store;
 
 /// What the page was last drawn from: the patches, the lock group and whether
 /// it works with gestures off.
-type Shown = (Option<bool>, bool, bool, Gestures);
+type Shown = (Option<bool>, bool, Gestures);
 
 /// The two ways round.
 const LAYOUTS: [GestureLayout; 2] = [GestureLayout::ThreeWindow, GestureLayout::FourWindow];
@@ -132,7 +132,6 @@ fn boxed() -> gtk::ListBox {
 /// The keys with a control on this page.
 pub fn keys() -> Vec<Vec<&'static str>> {
     let own = [
-        "enabled",
         "layout",
         "distance",
         "swap_directions",
@@ -155,14 +154,11 @@ pub struct Page {
     patched: Cell<Option<bool>>,
     /// Whether it can also ignore swipes on a locked session.
     locks: Cell<bool>,
-    /// And keeps the lock screen's while gesture settings are off.
-    lock_only: Cell<bool>,
     unpatched: adw::PreferencesGroup,
     layout: adw::PreferencesGroup,
     layouts: [gtk::ToggleButton; 2],
     fixed: gtk::ListBox,
     options: adw::PreferencesGroup,
-    enabled: adw::SwitchRow,
     swap: adw::SwitchRow,
     distance: adw::SpinRow,
     indicator: adw::SwitchRow,
@@ -173,7 +169,7 @@ pub struct Page {
     buttons: gtk::Box,
     own: gtk::ListBox,
     test: Rc<TestArea>,
-    touchpad: Rc<touchpad::Group>,
+    touchpad: Rc<crate::bind::Group>,
     /// What the lists were made from.
     shown: RefCell<Option<Shown>>,
     syncing: Cell<bool>,
@@ -201,7 +197,7 @@ impl Page {
         };
 
         let unpatched = group(
-            "niri's own gestures",
+            "Gestures are not available",
             "Choosing what fingers do, and swipes for apps, need halfling's patched niri \
              (programs.halfling.niri.patched). The touchpad settings below work without it.",
         );
@@ -228,9 +224,6 @@ impl Page {
         fixed_group.add(&fixed);
 
         let options = group("", "");
-        let enabled = adw::SwitchRow::new();
-        enabled.set_title("Gesture settings");
-        enabled.set_subtitle("Off, niri's own gestures");
         let swap = adw::SwitchRow::new();
         swap.set_title("Swap left and right");
         swap.set_subtitle("For the app swipes only");
@@ -241,7 +234,6 @@ impl Page {
         distance.adjustment().set_step_increment(10.0);
         distance.set_title("Swipe length");
         distance.set_subtitle("Travel before an app swipe triggers");
-        options.add(&enabled);
         options.add(&swap);
         options.add(&distance);
         let indicator = adw::SwitchRow::new();
@@ -293,7 +285,7 @@ impl Page {
 
         let test = TestArea::new();
         body.append(&test.widget);
-        let touchpad = touchpad::Group::new(store, written.clone());
+        let touchpad = touchpad::group(store, written.clone());
         body.append(&touchpad.widget);
 
         let clamp = adw::Clamp::new();
@@ -310,13 +302,11 @@ impl Page {
             written,
             patched: Cell::default(),
             locks: Cell::default(),
-            lock_only: Cell::default(),
             unpatched,
             layout,
             layouts,
             fixed,
             options,
-            enabled,
             swap,
             distance,
             indicator,
@@ -351,7 +341,6 @@ impl Page {
             });
         }
         for (row, key) in [
-            (&self.enabled, "enabled"),
             (&self.swap, "swap_directions"),
             (&self.indicator, "indicator"),
             (&self.lock_volume, "lock_volume"),
@@ -440,14 +429,13 @@ impl Page {
             || {
                 Niri::from_env()
                     .features()
-                    .map(|f| (f.swipes, f.swipe_progress, f.swipe_lock, f.swipe_lock_only))
+                    .map(|f| (f.swipes, f.swipe_progress, f.swipe_lock))
                     .ok()
             },
             move |features| {
                 let Some(page) = weak.upgrade() else { return };
                 page.patched.set(features.map(|f| f.0));
                 page.locks.set(features.is_some_and(|f| f.2));
-                page.lock_only.set(features.is_some_and(|f| f.3));
                 if features.is_some_and(|f| f.1) {
                     page.test.watch();
                 }
@@ -465,7 +453,7 @@ impl Page {
         let patched = self.patched.get();
         let gestures = self.gestures();
         let locks = self.locks.get();
-        let now = (patched, locks, self.lock_only.get(), gestures.clone());
+        let now = (patched, locks, gestures.clone());
         if self.shown.borrow().as_ref() == Some(&now) {
             return;
         }
@@ -479,16 +467,11 @@ impl Page {
         }
 
         self.lock.set_visible(locks);
-        // Without `locked-only`, the section that holds the lock screen's
-        // swipes back goes with the gesture settings.
-        self.lock
-            .set_sensitive(gestures.enabled || self.lock_only.get());
         self.lock_distance.set_sensitive(gestures.lock_volume);
 
         self.syncing.set(true);
         let at = usize::from(gestures.layout == GestureLayout::FourWindow);
         self.layouts[at].set_active(true);
-        self.enabled.set_active(gestures.enabled);
         self.swap.set_active(gestures.swap_directions);
         self.distance.set_value(gestures.distance.into());
         self.indicator.set_active(gestures.indicator);
@@ -496,11 +479,10 @@ impl Page {
         self.lock_distance
             .set_value(gestures.lock_repeat_distance.into());
         self.syncing.set(false);
-        self.layout.set_sensitive(gestures.enabled);
         self.test.set_fingers(gestures.layout.app_fingers());
 
         self.fixed.remove_all();
-        let layout = (patched && gestures.enabled).then_some(gestures.layout);
+        let layout = patched.then_some(gestures.layout);
         for (title, subtitle) in fixed(layout) {
             self.fixed.append(&row(&title, subtitle));
         }

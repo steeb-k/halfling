@@ -847,32 +847,6 @@ fn gestures_are_written_only_for_a_niri_that_knows_them() {
     let text = dir.read("halfling/gestures.kdl");
     assert!(text.contains("locked {"), "{text}");
 
-    // Gesture settings off: the lock still holds swipes back, and nothing else
-    // is said about them.
-    let off = "[gestures]\nenabled = false\n";
-    dir.run(off, locks, &accept);
-    let text = dir.read("halfling/gestures.kdl");
-    assert!(!text.contains("swipes"), "{text}");
-    let only = Request {
-        swipe_lock_only: true,
-        maximize_request: true,
-        window_memory: true,
-        ..locks
-    };
-    dir.run(off, only, &accept);
-    let text = dir.read("halfling/gestures.kdl");
-    assert!(text.contains("locked-only"), "{text}");
-    assert!(text.contains("locked {"), "{text}");
-    assert!(!text.contains("window-fingers"), "{text}");
-    dir.run(
-        "[gestures]\nenabled = false\nlock_volume = false\n",
-        only,
-        &accept,
-    );
-    let text = dir.read("halfling/gestures.kdl");
-    assert!(text.contains("locked-only"), "{text}");
-    assert!(!text.contains("locked {"), "{text}");
-
     // An entry niri refuses is left out, and named.
     let refuse = |file: &Path| {
         let text = std::fs::read_to_string(file.with_file_name("halfling/gestures.kdl"))

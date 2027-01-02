@@ -249,7 +249,7 @@ pub fn natural_scroll(config: &halfling_config::Config, dir: Option<&Path>) -> b
             .iter()
             .any(|line| line == "natural-scroll" || line == "natural-scroll true"),
         // niri's own default is not to.
-        None => config.niri.input.touchpad.natural_scroll == halfling_config::niri::Toggle::On,
+        None => config.niri.input.touchpad.natural_scroll,
     }
 }
 

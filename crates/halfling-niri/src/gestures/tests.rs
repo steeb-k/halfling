@@ -232,7 +232,7 @@ fn a_touchpad_section_of_the_users_is_found() {
         user_touchpad(&dir).unwrap(),
         ["tap", "accel-speed 0.5", "scroll-method edge"]
     );
-    // The user's section replaces halfling's, and niri's default is off.
+    // The user's section replaces halfling's, and one without the flag is off.
     let config = halfling_config::Config::default();
     assert!(natural_scroll(&config, None));
     assert!(!natural_scroll(&config, Some(&dir)));

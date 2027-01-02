@@ -25,13 +25,13 @@ macro_rules! setting {
 pub const MOUSE: &[Setting] = &[
     setting!(
         "Pointer speed",
-        "-1 is slowest, 1 fastest",
-        Kind::Optional {
+        "",
+        Kind::Slider {
             min: -1.0,
             max: 1.0,
             step: 0.1,
-            digits: 2,
-            rest: 0.0,
+            digits: 1,
+            unit: "",
             get: |c| c.niri.input.mouse.accel_speed,
         },
         "niri",
@@ -41,13 +41,9 @@ pub const MOUSE: &[Setting] = &[
     ),
     setting!(
         "Acceleration",
-        "",
+        "Adaptive moves the pointer farther when you move it faster",
         Kind::Choice {
-            options: Options::Fixed(&[
-                ("default", "niri's default"),
-                ("adaptive", "Adaptive"),
-                ("flat", "Flat"),
-            ]),
+            options: Options::Fixed(&[("adaptive", "Adaptive"), ("flat", "Flat"),]),
             get: profile,
         },
         "niri",
@@ -68,13 +64,13 @@ pub const MOUSE: &[Setting] = &[
     ),
     setting!(
         "Scroll speed",
-        "1 is as the mouse sends it",
-        Kind::Optional {
+        "",
+        Kind::Slider {
             min: 0.1,
             max: 5.0,
             step: 0.1,
-            digits: 2,
-            rest: 1.0,
+            digits: 1,
+            unit: "\u{d7}",
             get: |c| c.niri.input.mouse.scroll_factor,
         },
         "niri",
@@ -143,7 +139,7 @@ pub const POINTER: &[Setting] = &[
     ),
     setting!(
         "Cursor size",
-        "In logical pixels",
+        "In pixels",
         Kind::Number {
             min: 1,
             max: 255,
@@ -166,14 +162,15 @@ pub const POINTER: &[Setting] = &[
     ),
     setting!(
         "Hide when idle after",
-        "Milliseconds without movement",
-        Kind::Optional {
-            min: 100.0,
-            max: 600_000.0,
-            step: 500.0,
+        "In seconds; 0 never hides it",
+        Kind::Scaled {
+            min: 0.0,
+            max: 600.0,
+            step: 1.0,
             digits: 0,
-            rest: 5000.0,
-            get: |c| c.niri.cursor.hide_after_inactive_ms.map(f64::from),
+            factor: 1000.0,
+            unit: "s",
+            get: |c| u64::from(c.niri.cursor.hide_after_inactive_ms),
         },
         "niri",
         "cursor",
@@ -183,7 +180,6 @@ pub const POINTER: &[Setting] = &[
 
 fn profile(config: &Config) -> String {
     match config.niri.input.mouse.accel_profile {
-        AccelProfile::Default => "default",
         AccelProfile::Adaptive => "adaptive",
         AccelProfile::Flat => "flat",
     }

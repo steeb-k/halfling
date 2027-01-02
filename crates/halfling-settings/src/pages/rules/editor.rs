@@ -298,7 +298,7 @@ fn size_rows(title: &str, note: &str, value: Option<&Value>, set: Set) -> Vec<gt
     let to = set.clone();
     let fixed = NumberRow::new(
         &format!("{title}, Pixels"),
-        "Logical pixels",
+        "In pixels",
         (1.0, 65535.0, 10.0, 0, 600.0),
         Some(pixels.unwrap_or(600.0)),
         Rc::new(move |v| to(v.map(|v| Value::String(format!("{}px", v.round()))))),

@@ -91,107 +91,137 @@ pub struct Input {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Keyboard {
-    /// XKB layout. Empty leaves the keymap to the system (localectl).
+    /// XKB layout. Empty uses the computer's own layout (localectl), which is
+    /// the default: it is used until the user adds layouts of their own.
     #[serde(deserialize_with = "text")]
     pub layout: String,
     #[serde(deserialize_with = "text")]
     pub variant: String,
     #[serde(deserialize_with = "text")]
     pub options: String,
+    /// Num Lock is on when the session starts. Off: most laptops have no
+    /// number pad.
     pub numlock: bool,
-    /// XKB keyboard model. Empty is niri's.
+    /// XKB keyboard model. Empty is the computer's.
     #[serde(deserialize_with = "text")]
     pub model: String,
     /// Milliseconds a key is held before it repeats.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "delay")]
-    pub repeat_delay: Option<u32>,
+    #[serde(deserialize_with = "delay")]
+    pub repeat_delay: u32,
     /// Repeats a second; 0 is none.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "rate")]
-    pub repeat_rate: Option<u32>,
-    /// Which windows a layout switch applies to.
-    pub track_layout: TrackLayout,
+    #[serde(deserialize_with = "rate")]
+    pub repeat_rate: u32,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TrackLayout {
-    #[default]
-    Default,
-    Global,
-    Window,
-}
+/// How long a key is held before it repeats, unless the user says otherwise.
+pub const REPEAT_DELAY: u32 = 600;
+/// How many times a second a held key repeats, unless the user says otherwise.
+pub const REPEAT_RATE: u32 = 25;
 
 impl Default for Keyboard {
     fn default() -> Self {
         Self {
-            layout: "us".into(),
+            layout: String::new(),
             variant: String::new(),
             options: String::new(),
-            numlock: true,
+            numlock: false,
             model: String::new(),
-            repeat_delay: None,
-            repeat_rate: None,
-            track_layout: TrackLayout::Default,
+            repeat_delay: REPEAT_DELAY,
+            repeat_rate: REPEAT_RATE,
         }
     }
 }
 
-/// niri's `input.touchpad`. Every setting can be left to niri (`"default"`, or
-/// absent for the numbers); halfling's own defaults are what a laptop user
-/// expects. A `touchpad` section in `user.kdl` replaces all of this.
+/// niri's `input.touchpad`. Every setting has a value halfling chose, and
+/// halfling writes all of them. A `"default"` in an old config file reads as
+/// that value. A `touchpad` section in `user.kdl` replaces all of this.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Touchpad {
-    /// Tap to click.
-    pub tap: Toggle,
-    pub natural_scroll: Toggle,
+    /// Tap to click. On.
+    #[serde(deserialize_with = "on_by_default")]
+    pub tap: bool,
+    /// On.
+    #[serde(deserialize_with = "on_by_default")]
+    pub natural_scroll: bool,
+    /// Two fingers for a right click.
     pub click_method: ClickMethod,
-    /// Disable while typing.
-    pub dwt: Toggle,
-    /// Disable while using the pointing stick.
-    pub dwtp: Toggle,
-    /// Tap and drag.
-    pub drag: Toggle,
-    pub drag_lock: Toggle,
-    /// -1 (slowest) to 1.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "speed")]
-    pub accel_speed: Option<f64>,
+    /// Disable while typing. On.
+    #[serde(deserialize_with = "on_by_default")]
+    pub dwt: bool,
+    /// Disable while using the pointing stick. On.
+    #[serde(deserialize_with = "on_by_default")]
+    pub dwtp: bool,
+    /// Tap and drag. On.
+    #[serde(deserialize_with = "on_by_default")]
+    pub drag: bool,
+    /// Off.
+    #[serde(deserialize_with = "off_by_default")]
+    pub drag_lock: bool,
+    /// -1 (slowest) to 1. 0.
+    #[serde(deserialize_with = "speed")]
+    pub accel_speed: f64,
     pub accel_profile: AccelProfile,
     pub scroll_method: ScrollMethod,
-    /// Multiplies the distance scrolled.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "factor")]
-    pub scroll_factor: Option<f64>,
+    /// Multiplies the distance scrolled. 1.
+    #[serde(deserialize_with = "factor")]
+    pub scroll_factor: f64,
     pub tap_button_map: TapButtonMap,
-    pub left_handed: Toggle,
-    pub disabled_on_external_mouse: Toggle,
-    /// Both buttons at once are the middle one.
-    pub middle_emulation: Toggle,
+    /// Off.
+    #[serde(deserialize_with = "off_by_default")]
+    pub left_handed: bool,
+    /// Off.
+    #[serde(deserialize_with = "off_by_default")]
+    pub disabled_on_external_mouse: bool,
+    /// Both buttons at once are the middle one. Off.
+    #[serde(deserialize_with = "off_by_default")]
+    pub middle_emulation: bool,
 }
 
 impl Default for Touchpad {
     fn default() -> Self {
         Self {
-            tap: Toggle::On,
-            natural_scroll: Toggle::On,
-            // A press with two fingers is a right click, without tapping.
+            tap: true,
+            natural_scroll: true,
             click_method: ClickMethod::Clickfinger,
-            dwt: Toggle::On,
-            dwtp: Toggle::Default,
-            drag: Toggle::Default,
-            drag_lock: Toggle::Default,
-            accel_speed: None,
-            accel_profile: AccelProfile::Default,
-            scroll_method: ScrollMethod::Default,
-            scroll_factor: None,
-            tap_button_map: TapButtonMap::Default,
-            left_handed: Toggle::Default,
-            disabled_on_external_mouse: Toggle::Default,
-            middle_emulation: Toggle::Default,
+            dwt: true,
+            dwtp: true,
+            drag: true,
+            drag_lock: false,
+            accel_speed: 0.0,
+            accel_profile: AccelProfile::Adaptive,
+            scroll_method: ScrollMethod::TwoFinger,
+            scroll_factor: 1.0,
+            tap_button_map: TapButtonMap::LeftRightMiddle,
+            left_handed: false,
+            disabled_on_external_mouse: false,
+            middle_emulation: false,
         }
     }
 }
 
-/// On, off, or not said: niri decides.
+/// A switch whose old `"default"` reads as on.
+fn on_by_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    switch(deserializer, true)
+}
+
+/// A switch whose old `"default"` reads as off.
+fn off_by_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    switch(deserializer, false)
+}
+
+fn switch<'de, D: Deserializer<'de>>(deserializer: D, default: bool) -> Result<bool, D::Error> {
+    match toml::Value::deserialize(deserializer)? {
+        toml::Value::Boolean(on) => Ok(on),
+        toml::Value::String(s) if s == "default" => Ok(default),
+        other => Err(D::Error::custom(format!(
+            "invalid value {other}: use true or false"
+        ))),
+    }
+}
+
+/// On or off. `Default` is only for what has no value of ours yet (window
+/// shadows); it reads as off.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Toggle {
     #[default]
@@ -227,7 +257,7 @@ impl Serialize for Toggle {
 #[serde(rename_all = "kebab-case")]
 pub enum AccelProfile {
     #[default]
-    Default,
+    #[serde(alias = "default")]
     Adaptive,
     Flat,
 }
@@ -236,7 +266,7 @@ pub enum AccelProfile {
 #[serde(rename_all = "kebab-case")]
 pub enum ScrollMethod {
     #[default]
-    Default,
+    #[serde(alias = "default")]
     TwoFinger,
     Edge,
     NoScroll,
@@ -245,9 +275,9 @@ pub enum ScrollMethod {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TapButtonMap {
-    #[default]
-    Default,
     /// Two fingers right, three middle.
+    #[default]
+    #[serde(alias = "default")]
     LeftRightMiddle,
     LeftMiddleRight,
 }
@@ -307,49 +337,64 @@ fn strut<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
     Ok(value)
 }
 
-fn delay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
-    in_range(deserializer, "repeat_delay", 100..=5000).map(Some)
+fn delay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    in_range(deserializer, "repeat_delay", 100..=5000)
 }
 
-fn rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
-    in_range(deserializer, "repeat_rate", 0..=200).map(Some)
+fn rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    in_range(deserializer, "repeat_rate", 0..=200)
 }
 
-fn hide_after<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
-    in_range(deserializer, "hide_after_inactive_ms", 100..=3_600_000).map(Some)
+fn hide_after<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    in_range(deserializer, "hide_after_inactive_ms", 0..=3_600_000)
 }
 
-fn speed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    number_in(deserializer, "accel_speed", -1.0..=1.0)
+fn speed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    number_in(deserializer, "accel_speed", -1.0..=1.0).map(|value| value.unwrap_or(0.0))
 }
 
-fn factor<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    number_in(deserializer, "scroll_factor", 0.05..=10.0)
+fn factor<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    number_in(deserializer, "scroll_factor", 0.05..=10.0).map(|value| value.unwrap_or(1.0))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClickMethod {
-    /// Whatever the device does by default.
-    Default,
     ButtonAreas,
+    /// Two fingers anywhere.
+    #[serde(alias = "default")]
     Clickfinger,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mouse {
+    /// Off.
     pub natural_scroll: bool,
-    /// -1 (slowest) to 1.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "speed")]
-    pub accel_speed: Option<f64>,
+    /// -1 (slowest) to 1. 0.
+    #[serde(deserialize_with = "speed")]
+    pub accel_speed: f64,
+    /// Adaptive.
     pub accel_profile: AccelProfile,
     pub left_handed: bool,
     /// Both buttons at once are the middle one.
     pub middle_emulation: bool,
-    /// Multiplies the distance scrolled.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "factor")]
-    pub scroll_factor: Option<f64>,
+    /// Multiplies the distance scrolled. 1.
+    #[serde(deserialize_with = "factor")]
+    pub scroll_factor: f64,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self {
+            natural_scroll: false,
+            accel_speed: 0.0,
+            accel_profile: AccelProfile::Adaptive,
+            left_handed: false,
+            middle_emulation: false,
+            scroll_factor: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -381,8 +426,9 @@ pub struct Layout {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ColumnDisplay {
+    /// Windows one above the other.
     #[default]
-    Default,
+    #[serde(alias = "default")]
     Normal,
     Tabbed,
 }
@@ -470,7 +516,7 @@ impl Default for Layout {
             preset_window_heights: Vec::new(),
             always_center_single_column: false,
             empty_workspace_above_first: false,
-            default_column_display: ColumnDisplay::Default,
+            default_column_display: ColumnDisplay::Normal,
             struts: Struts::default(),
             follow_accent: None,
         }
@@ -648,11 +694,9 @@ pub struct Cursor {
     #[serde(deserialize_with = "cursor_size")]
     pub size: u32,
     pub hide_when_typing: bool,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "hide_after"
-    )]
-    pub hide_after_inactive_ms: Option<u32>,
+    /// The pointer hides after this long without moving; 0 never hides it.
+    #[serde(deserialize_with = "hide_after")]
+    pub hide_after_inactive_ms: u32,
 }
 
 impl Default for Cursor {
@@ -661,7 +705,7 @@ impl Default for Cursor {
             theme: "Adwaita".into(),
             size: 24,
             hide_when_typing: false,
-            hide_after_inactive_ms: None,
+            hide_after_inactive_ms: 0,
         }
     }
 }

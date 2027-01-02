@@ -1,371 +1,214 @@
-//! The Touchpad group: niri's own touchpad settings, which need no patches.
-//! Every one can be left to niri, and a `touchpad` section in `user.kdl`
-//! replaces them all.
+//! The Touchpad group: the touchpad's own settings, which need no patches.
+//! Every one has a value halfling chose, and a `touchpad` section in
+//! `user.kdl` replaces them all.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
-use adw::prelude::*;
-use gtk::glib;
 use halfling_config::Config;
-use halfling_config::edit::{Edit, Scalar};
-use halfling_config::niri::Touchpad;
-use halfling_niri::gestures::user_touchpad;
+use halfling_config::niri::{AccelProfile, ClickMethod, ScrollMethod, TapButtonMap};
 
-use crate::settle::Settle;
+use crate::bind::{Group, Kind, Options, Setting};
 use crate::store::Store;
 
-/// A value in the file and what the list calls it.
-type Choices = &'static [(&'static str, &'static str)];
+macro_rules! setting {
+    ($name:literal, $title:expr, $subtitle:expr, $kind:expr) => {
+        Setting {
+            key: &["niri", "input", "touchpad", $name],
+            title: $title,
+            subtitle: $subtitle,
+            kind: $kind,
+        }
+    };
+}
 
-const SWITCH: Choices = &[
-    ("default", "niri's default"),
-    ("true", "On"),
-    ("false", "Off"),
-];
-
-const CHOICES: &[(&str, &str, &str, Choices)] = &[
-    ("tap", "Tap to click", "", SWITCH),
-    (
+pub const SETTINGS: &[Setting] = &[
+    setting!(
+        "accel_speed",
+        "Pointer speed",
+        "",
+        Kind::Slider {
+            min: -1.0,
+            max: 1.0,
+            step: 0.1,
+            digits: 1,
+            unit: "",
+            get: |c| c.niri.input.touchpad.accel_speed,
+        }
+    ),
+    setting!(
+        "scroll_factor",
+        "Scroll speed",
+        "",
+        Kind::Slider {
+            min: 0.1,
+            max: 3.0,
+            step: 0.1,
+            digits: 1,
+            unit: "\u{d7}",
+            get: |c| c.niri.input.touchpad.scroll_factor,
+        }
+    ),
+    setting!(
+        "tap",
+        "Tap to click",
+        "Tap the touchpad instead of pressing it",
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.tap
+        }
+    ),
+    setting!(
         "natural_scroll",
         "Natural scrolling",
-        "Content follows the fingers",
-        SWITCH,
+        "Content follows your fingers",
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.natural_scroll
+        }
     ),
-    (
+    setting!(
         "click_method",
-        "Right click when pressed",
-        "With two fingers anywhere, or in the bottom right corner",
-        &[
-            ("default", "niri's default"),
-            ("button-areas", "Bottom corner"),
-            ("clickfinger", "Two fingers"),
-        ],
+        "Right click",
+        "Press with two fingers, or in the bottom right corner",
+        Kind::Choice {
+            options: Options::Fixed(&[
+                ("clickfinger", "Two fingers"),
+                ("button-areas", "Bottom right corner"),
+            ]),
+            get: click_method,
+        }
     ),
-    ("dwt", "Off while typing", "", SWITCH),
-    ("dwtp", "Off while using the pointing stick", "", SWITCH),
-    ("drag", "Tap and drag", "", SWITCH),
-    (
+    setting!(
+        "dwt",
+        "Ignore while typing",
+        "Keeps a palm from moving the pointer",
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.dwt
+        }
+    ),
+    setting!(
+        "dwtp",
+        "Ignore while using the pointing stick",
+        "",
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.dwtp
+        }
+    ),
+    setting!(
+        "drag",
+        "Tap and drag",
+        "Tap, then drag with the same finger",
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.drag
+        }
+    ),
+    setting!(
         "drag_lock",
         "Drag lock",
-        "A drag survives lifting the finger briefly",
-        SWITCH,
+        "Keeps dragging when you lift your finger for a moment",
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.drag_lock
+        }
     ),
-    (
+    setting!(
         "accel_profile",
         "Acceleration",
-        "",
-        &[
-            ("default", "niri's default"),
-            ("adaptive", "Adaptive"),
-            ("flat", "Flat"),
-        ],
+        "Adaptive moves the pointer farther when you move it faster",
+        Kind::Choice {
+            options: Options::Fixed(&[("adaptive", "Adaptive"), ("flat", "Flat")]),
+            get: accel_profile,
+        }
     ),
-    (
+    setting!(
         "scroll_method",
-        "Scroll method",
+        "Scroll with",
         "",
-        &[
-            ("default", "niri's default"),
-            ("two-finger", "Two fingers"),
-            ("edge", "Edge"),
-            ("no-scroll", "No scrolling"),
-        ],
+        Kind::Choice {
+            options: Options::Fixed(&[
+                ("two-finger", "Two fingers"),
+                ("edge", "The edge"),
+                ("no-scroll", "Nothing"),
+            ]),
+            get: scroll_method,
+        }
     ),
-    (
+    setting!(
         "tap_button_map",
-        "Two and three finger tap",
+        "Tap with two and three fingers",
         "",
-        &[
-            ("default", "niri's default"),
-            ("left-right-middle", "Right, Middle"),
-            ("left-middle-right", "Middle, Right"),
-        ],
+        Kind::Choice {
+            options: Options::Fixed(&[
+                ("left-right-middle", "Right click, then middle click"),
+                ("left-middle-right", "Middle click, then right click"),
+            ]),
+            get: tap_button_map,
+        }
     ),
-    ("left_handed", "Left handed", "Swaps the buttons", SWITCH),
-    (
+    setting!(
+        "left_handed",
+        "Left handed",
+        "Swaps the buttons",
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.left_handed
+        }
+    ),
+    setting!(
         "disabled_on_external_mouse",
-        "Off with a mouse plugged in",
+        "Ignore when a mouse is plugged in",
         "",
-        SWITCH,
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.disabled_on_external_mouse
+        }
     ),
-    (
+    setting!(
         "middle_emulation",
         "Both buttons for middle click",
         "",
-        SWITCH,
+        Kind::Switch {
+            get: |c| c.niri.input.touchpad.middle_emulation
+        }
     ),
 ];
 
-/// Key, title, range, and where an unset slider rests.
-const SCALES: &[(&str, &str, f64, f64, f64)] = &[
-    ("accel_speed", "Pointer speed", -1.0, 1.0, 0.0),
-    ("scroll_factor", "Scroll speed", 0.1, 3.0, 1.0),
-];
-
-/// The value of `key` as a choice list spells it, or as a number.
-fn current(touchpad: &Touchpad, key: &str) -> Option<String> {
-    let table = toml::Value::try_from(touchpad).ok()?;
-    match table.get(key)? {
-        toml::Value::String(text) => Some(text.clone()),
-        value => Some(value.to_string()),
+fn click_method(config: &Config) -> String {
+    match config.niri.input.touchpad.click_method {
+        ClickMethod::ButtonAreas => "button-areas",
+        ClickMethod::Clickfinger => "clickfinger",
     }
+    .into()
 }
 
-fn scalar(choice: &str) -> Scalar {
-    match choice {
-        "true" => Scalar::Bool(true),
-        "false" => Scalar::Bool(false),
-        text => Scalar::Text(text.into()),
+fn accel_profile(config: &Config) -> String {
+    match config.niri.input.touchpad.accel_profile {
+        AccelProfile::Adaptive => "adaptive",
+        AccelProfile::Flat => "flat",
     }
+    .into()
 }
 
-struct Scale {
-    scale: gtk::Scale,
-    reset: gtk::Button,
-    state: gtk::Label,
-    /// The value is still changing, and is written once it stops.
-    waiting: Settle,
+fn scroll_method(config: &Config) -> String {
+    match config.niri.input.touchpad.scroll_method {
+        ScrollMethod::TwoFinger => "two-finger",
+        ScrollMethod::Edge => "edge",
+        ScrollMethod::NoScroll => "no-scroll",
+    }
+    .into()
+}
+
+fn tap_button_map(config: &Config) -> String {
+    match config.niri.input.touchpad.tap_button_map {
+        TapButtonMap::LeftRightMiddle => "left-right-middle",
+        TapButtonMap::LeftMiddleRight => "left-middle-right",
+    }
+    .into()
 }
 
 /// The keys of `niri.input.touchpad` with a control here.
 pub fn keys() -> impl Iterator<Item = &'static str> {
-    CHOICES
-        .iter()
-        .map(|choice| choice.0)
-        .chain(SCALES.iter().map(|scale| scale.0))
+    SETTINGS.iter().map(|setting| setting.key[3])
 }
 
-pub struct Group {
-    pub widget: adw::PreferencesGroup,
-    store: Rc<Store>,
-    written: Rc<dyn Fn()>,
-    combos: Vec<adw::ComboRow>,
-    scales: Vec<Scale>,
-    overridden: adw::ActionRow,
-    syncing: Cell<bool>,
-}
-
-impl Group {
-    pub fn new(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Rc<Self> {
-        let widget = adw::PreferencesGroup::new();
-        widget.set_title("Touchpad");
-
-        let overridden = adw::ActionRow::new();
-        overridden.set_use_markup(false);
-        overridden.set_title("Set in user.kdl");
-        overridden.add_css_class("property");
-        widget.add(&overridden);
-
-        let scales: Vec<_> = SCALES
-            .iter()
-            .map(|&(_, title, min, max, rest)| {
-                let line = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                line.set_margin_top(8);
-                line.set_margin_bottom(8);
-                line.set_margin_start(12);
-                line.set_margin_end(12);
-                let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                let name = gtk::Label::new(Some(title));
-                name.set_xalign(0.0);
-                name.set_hexpand(true);
-                name.set_wrap(true);
-                let state = gtk::Label::new(None);
-                state.add_css_class("dim-label");
-                let reset = gtk::Button::with_label("niri's default");
-                reset.add_css_class("flat");
-                reset.set_height_request(44);
-                crate::bind::named(&reset, &format!("Use niri's default for {title}"));
-                head.append(&name);
-                head.append(&state);
-                head.append(&reset);
-                let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, 0.05);
-                crate::bind::let_scroll_past(&scale);
-                scale.set_draw_value(false);
-                scale.add_mark(rest, gtk::PositionType::Bottom, None);
-                scale.set_height_request(44);
-                scale.update_property(&[gtk::accessible::Property::Label(title)]);
-                line.append(&head);
-                line.append(&scale);
-                let row = adw::PreferencesRow::new();
-                row.set_title(title);
-                row.set_activatable(false);
-                row.set_child(Some(&line));
-                widget.add(&row);
-                Scale {
-                    scale,
-                    reset,
-                    state,
-                    waiting: Settle::default(),
-                }
-            })
-            .collect();
-
-        let combos: Vec<_> = CHOICES
-            .iter()
-            .map(|&(_, title, subtitle, choices)| {
-                let row = adw::ComboRow::new();
-                row.set_title(title);
-                row.set_subtitle(subtitle);
-                let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
-                row.set_model(Some(&gtk::StringList::new(&labels)));
-                widget.add(&row);
-                row
-            })
-            .collect();
-
-        let group = Rc::new(Self {
-            widget,
-            store: store.clone(),
-            written,
-            combos,
-            scales,
-            overridden,
-            syncing: Cell::default(),
-        });
-        group.refresh();
-        group.connect();
-        group
-    }
-
-    fn connect(self: &Rc<Self>) {
-        for (row, &(key, _, _, choices)) in self.combos.iter().zip(CHOICES) {
-            let weak = Rc::downgrade(self);
-            row.connect_selected_notify(move |row| {
-                if let Some(group) = weak.upgrade()
-                    && !group.syncing.get()
-                    && let Some((value, _)) = choices.get(row.selected() as usize)
-                {
-                    group.write(key, Some(scalar(value)));
-                }
-            });
-        }
-        for (part, &(key, ..)) in self.scales.iter().zip(SCALES) {
-            let weak = Rc::downgrade(self);
-            let waiting = part.waiting.clone();
-            part.scale.connect_value_changed(move |scale| {
-                let Some(group) = weak.upgrade() else { return };
-                if group.syncing.get() {
-                    return;
-                }
-                let value = (scale.value() * 100.0).round() / 100.0;
-                let weak = weak.clone();
-                waiting.put(move || {
-                    if let Some(group) = weak.upgrade() {
-                        group.write(key, Some(Scalar::Float(value)));
-                    }
-                });
-            });
-            let weak = Rc::downgrade(self);
-            let waiting = part.waiting.clone();
-            part.reset.connect_clicked(move |_| {
-                if let Some(group) = weak.upgrade() {
-                    waiting.cancel();
-                    group.write(key, None);
-                }
-            });
-        }
-    }
-
-    fn write(&self, key: &str, value: Option<Scalar>) {
-        let path = ["niri", "input", "touchpad", key];
-        let change = match value {
-            Some(value) => Edit::set(path, value),
-            None => Edit::unset(path),
-        };
-        match self.store.change(&[change]) {
-            Ok(()) => {
-                self.widget.set_description(None);
-                (self.written)();
-            }
-            Err(error) => self
-                .widget
-                .set_description(Some(&glib::markup_escape_text(&error))),
-        }
-        self.refresh();
-    }
-
-    pub fn refresh(&self) {
-        let config: Config = self.store.loaded().config.clone();
-        let touchpad = &config.niri.input.touchpad;
-        let user = self.store.paths().niri.as_deref().and_then(user_touchpad);
-        self.syncing.set(true);
-        for (row, &(key, _, _, choices)) in self.combos.iter().zip(CHOICES) {
-            let value = current(touchpad, key);
-            let at = choices
-                .iter()
-                .position(|(known, _)| Some(*known) == value.as_deref());
-            row.set_selected(at.unwrap_or(0) as u32);
-            row.set_sensitive(user.is_none());
-        }
-        for (part, &(key, _, _, _, rest)) in self.scales.iter().zip(SCALES) {
-            let value = current(touchpad, key).and_then(|text| text.parse::<f64>().ok());
-            // Not while it is being dragged.
-            if !part.waiting.is_waiting() {
-                part.scale.set_value(value.unwrap_or(rest));
-            }
-            part.state.set_label(&match value {
-                Some(value) => format!("{value:.2}"),
-                None => "niri's default".into(),
-            });
-            part.reset.set_visible(value.is_some() && user.is_none());
-            part.scale.set_sensitive(user.is_none());
-        }
-        self.syncing.set(false);
-        self.overridden.set_visible(user.is_some());
-        if let Some(lines) = user {
-            let lines = if lines.is_empty() {
-                "An empty section".to_owned()
-            } else {
-                lines.join("\n")
-            };
-            self.overridden.set_subtitle(&format!(
-                "Its touchpad section replaces everything below.\n{lines}"
-            ));
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_choice_is_one_the_config_takes() {
-        for &(key, _, _, choices) in CHOICES {
-            for &(value, _) in choices {
-                let value = match scalar(value) {
-                    Scalar::Bool(on) => toml::Value::Boolean(on),
-                    Scalar::Text(text) => toml::Value::String(text),
-                    other => panic!("{other:?}"),
-                };
-                let mut table = toml::Table::new();
-                table.insert(key.into(), value.clone());
-                let touchpad: Touchpad = toml::Value::Table(table)
-                    .try_into()
-                    .unwrap_or_else(|error| panic!("{key} = {value}: {error}"));
-                let back = current(&touchpad, key).unwrap();
-                assert_eq!(
-                    scalar(&back),
-                    scalar(
-                        &value
-                            .as_str()
-                            .map_or_else(|| value.to_string(), str::to_owned)
-                    )
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_sliders_stay_within_what_the_config_takes() {
-        for &(key, _, min, max, rest) in SCALES {
-            for value in [min, max, rest] {
-                let mut table = toml::Table::new();
-                table.insert(key.into(), value.into());
-                let touchpad: Result<Touchpad, _> = toml::Value::Table(table).try_into();
-                assert!(touchpad.is_ok(), "{key} = {value}");
-            }
-        }
-    }
+/// The group, with a row for each of [`SETTINGS`].
+pub fn group(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Rc<Group> {
+    let group = Group::new(store, "Touchpad", written);
+    group.add_all(SETTINGS);
+    group
 }

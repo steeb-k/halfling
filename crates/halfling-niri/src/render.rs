@@ -5,8 +5,7 @@ use std::fmt::Write as _;
 
 use halfling_config::niri::{
     AccelProfile, Arg, Bind, CenterFocusedColumn, ClickMethod, ColumnDisplay, DefaultWidth, Mouse,
-    Niri, PresetWidth, ScrollMethod, Shadow, Struts, TapButtonMap, Toggle, Touchpad, TrackLayout,
-    Vrr,
+    Niri, PresetWidth, ScrollMethod, Shadow, Struts, TapButtonMap, Toggle, Touchpad, Vrr,
 };
 
 use halfling_config::terminal;
@@ -163,17 +162,10 @@ fn input(niri: &Niri) -> String {
     if !xkb.is_empty() {
         body.push(block("xkb", &xkb));
     }
-    if let Some(delay) = keyboard.repeat_delay {
-        body.push(format!("repeat-delay {delay}"));
-    }
-    if let Some(rate) = keyboard.repeat_rate {
-        body.push(format!("repeat-rate {rate}"));
-    }
-    match keyboard.track_layout {
-        TrackLayout::Default => {}
-        TrackLayout::Global => body.push("track-layout \"global\"".into()),
-        TrackLayout::Window => body.push("track-layout \"window\"".into()),
-    }
+    body.push(format!("repeat-delay {}", keyboard.repeat_delay));
+    body.push(format!("repeat-rate {}", keyboard.repeat_rate));
+    // A layout switch applies to all windows.
+    body.push("track-layout \"global\"".into());
     flag(&mut body, keyboard.numlock, "numlock");
     let keyboard = block("keyboard", &body);
 
@@ -207,71 +199,69 @@ fn input(niri: &Niri) -> String {
 fn mouse(mouse: &Mouse) -> Vec<String> {
     let mut body = Vec::new();
     flag(&mut body, mouse.natural_scroll, "natural-scroll");
-    if let Some(speed) = mouse.accel_speed {
-        body.push(format!("accel-speed {speed:?}"));
-    }
-    match mouse.accel_profile {
-        AccelProfile::Default => {}
-        AccelProfile::Adaptive => body.push("accel-profile \"adaptive\"".into()),
-        AccelProfile::Flat => body.push("accel-profile \"flat\"".into()),
-    }
+    body.push(format!("accel-speed {:?}", mouse.accel_speed));
+    body.push(format!(
+        "accel-profile {}",
+        quote(accel_profile(mouse.accel_profile))
+    ));
     flag(&mut body, mouse.left_handed, "left-handed");
     flag(&mut body, mouse.middle_emulation, "middle-emulation");
-    if let Some(factor) = mouse.scroll_factor {
-        body.push(format!("scroll-factor {factor:?}"));
-    }
+    body.push(format!("scroll-factor {:?}", mouse.scroll_factor));
     body
 }
 
-/// What is left unsaid stays niri's own.
+fn accel_profile(profile: AccelProfile) -> &'static str {
+    match profile {
+        AccelProfile::Adaptive => "adaptive",
+        AccelProfile::Flat => "flat",
+    }
+}
+
+/// Every setting is said, so that nothing is left to niri: what niri takes as
+/// a flag is there or not, and the rest is written with its value.
 fn touchpad(touchpad: &Touchpad) -> Vec<String> {
     let mut body = Vec::new();
-    let on = |value: Toggle| value == Toggle::On;
-    // Flags of niri's: absent is off.
-    flag(&mut body, on(touchpad.tap), "tap");
-    flag(&mut body, on(touchpad.natural_scroll), "natural-scroll");
-    flag(&mut body, on(touchpad.dwt), "dwt");
-    flag(&mut body, on(touchpad.dwtp), "dwtp");
-    match touchpad.drag {
-        Toggle::Default => {}
-        Toggle::On => body.push("drag true".into()),
-        Toggle::Off => body.push("drag false".into()),
-    }
-    flag(&mut body, on(touchpad.drag_lock), "drag-lock");
-    match touchpad.click_method {
-        ClickMethod::Default => {}
-        ClickMethod::ButtonAreas => body.push("click-method \"button-areas\"".into()),
-        ClickMethod::Clickfinger => body.push("click-method \"clickfinger\"".into()),
-    }
-    if let Some(speed) = touchpad.accel_speed {
-        body.push(format!("accel-speed {speed:?}"));
-    }
-    match touchpad.accel_profile {
-        AccelProfile::Default => {}
-        AccelProfile::Adaptive => body.push("accel-profile \"adaptive\"".into()),
-        AccelProfile::Flat => body.push("accel-profile \"flat\"".into()),
-    }
-    match touchpad.scroll_method {
-        ScrollMethod::Default => {}
-        ScrollMethod::TwoFinger => body.push("scroll-method \"two-finger\"".into()),
-        ScrollMethod::Edge => body.push("scroll-method \"edge\"".into()),
-        ScrollMethod::NoScroll => body.push("scroll-method \"no-scroll\"".into()),
-    }
-    if let Some(factor) = touchpad.scroll_factor {
-        body.push(format!("scroll-factor {factor:?}"));
-    }
-    match touchpad.tap_button_map {
-        TapButtonMap::Default => {}
-        TapButtonMap::LeftRightMiddle => body.push("tap-button-map \"left-right-middle\"".into()),
-        TapButtonMap::LeftMiddleRight => body.push("tap-button-map \"left-middle-right\"".into()),
-    }
-    flag(&mut body, on(touchpad.left_handed), "left-handed");
+    flag(&mut body, touchpad.tap, "tap");
+    flag(&mut body, touchpad.natural_scroll, "natural-scroll");
+    flag(&mut body, touchpad.dwt, "dwt");
+    flag(&mut body, touchpad.dwtp, "dwtp");
+    body.push(format!("drag {}", touchpad.drag));
+    flag(&mut body, touchpad.drag_lock, "drag-lock");
+    body.push(
+        match touchpad.click_method {
+            ClickMethod::ButtonAreas => "click-method \"button-areas\"",
+            ClickMethod::Clickfinger => "click-method \"clickfinger\"",
+        }
+        .into(),
+    );
+    body.push(format!("accel-speed {:?}", touchpad.accel_speed));
+    body.push(format!(
+        "accel-profile {}",
+        quote(accel_profile(touchpad.accel_profile))
+    ));
+    body.push(
+        match touchpad.scroll_method {
+            ScrollMethod::TwoFinger => "scroll-method \"two-finger\"",
+            ScrollMethod::Edge => "scroll-method \"edge\"",
+            ScrollMethod::NoScroll => "scroll-method \"no-scroll\"",
+        }
+        .into(),
+    );
+    body.push(format!("scroll-factor {:?}", touchpad.scroll_factor));
+    body.push(
+        match touchpad.tap_button_map {
+            TapButtonMap::LeftRightMiddle => "tap-button-map \"left-right-middle\"",
+            TapButtonMap::LeftMiddleRight => "tap-button-map \"left-middle-right\"",
+        }
+        .into(),
+    );
+    flag(&mut body, touchpad.left_handed, "left-handed");
     flag(
         &mut body,
-        on(touchpad.disabled_on_external_mouse),
+        touchpad.disabled_on_external_mouse,
         "disabled-on-external-mouse",
     );
-    flag(&mut body, on(touchpad.middle_emulation), "middle-emulation");
+    flag(&mut body, touchpad.middle_emulation, "middle-emulation");
     body
 }
 
@@ -347,7 +337,6 @@ fn layout(niri: &Niri) -> String {
         body.push("empty-workspace-above-first".into());
     }
     match layout.default_column_display {
-        ColumnDisplay::Default => {}
         ColumnDisplay::Normal => body.push("default-column-display \"normal\"".into()),
         ColumnDisplay::Tabbed => body.push("default-column-display \"tabbed\"".into()),
     }
@@ -489,8 +478,11 @@ fn misc(niri: &Niri, screenshot_path: Option<&str>) -> String {
         niri.cursor.hide_when_typing,
         "hide-when-typing",
     );
-    if let Some(ms) = niri.cursor.hide_after_inactive_ms {
-        cursor.push(format!("hide-after-inactive-ms {ms}"));
+    if niri.cursor.hide_after_inactive_ms > 0 {
+        cursor.push(format!(
+            "hide-after-inactive-ms {}",
+            niri.cursor.hide_after_inactive_ms
+        ));
     }
     text.push_str(&block("cursor", &cursor));
     if !niri.misc.hot_corners {
@@ -654,6 +646,35 @@ pub(crate) mod tests {
             knuffel::ast::Literal::String(s) => s.to_string(),
             other => panic!("not a string: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_input_settings_are_all_said() {
+        let files = render(&Niri::default(), None, false).unwrap();
+        let text = &files["halfling/input.kdl"];
+        for line in [
+            "tap",
+            "natural-scroll",
+            "dwt",
+            "dwtp",
+            "drag true",
+            "click-method \"clickfinger\"",
+            "accel-speed 0.0",
+            "accel-profile \"adaptive\"",
+            "scroll-method \"two-finger\"",
+            "scroll-factor 1.0",
+            "tap-button-map \"left-right-middle\"",
+            "repeat-delay 600",
+            "repeat-rate 25",
+            "track-layout \"global\"",
+        ] {
+            assert!(
+                text.lines().any(|l| l.trim() == line),
+                "missing {line}:\n{text}"
+            );
+        }
+        // The computer's layout and no number pad by default.
+        assert!(!text.contains("xkb") && !text.contains("numlock"), "{text}");
     }
 
     #[test]
@@ -889,15 +910,14 @@ pub(crate) mod tests {
         niri.input.keyboard.options = "caps:menu".into();
         niri.input.touchpad.click_method = ClickMethod::ButtonAreas;
         niri.input.mouse.natural_scroll = true;
-        niri.input.mouse.accel_speed = Some(0.5);
+        niri.input.mouse.accel_speed = 0.5;
         niri.input.mouse.accel_profile = AccelProfile::Flat;
         niri.input.mouse.left_handed = true;
         niri.input.mouse.middle_emulation = true;
-        niri.input.mouse.scroll_factor = Some(2.0);
+        niri.input.mouse.scroll_factor = 2.0;
         niri.input.keyboard.model = "pc105".into();
-        niri.input.keyboard.repeat_delay = Some(300);
-        niri.input.keyboard.repeat_rate = Some(40);
-        niri.input.keyboard.track_layout = TrackLayout::Window;
+        niri.input.keyboard.repeat_delay = 300;
+        niri.input.keyboard.repeat_rate = 40;
         niri.input.focus_follows_mouse = true;
         niri.input.warp_mouse_to_focus = true;
         niri.input.workspace_auto_back_and_forth = true;
@@ -925,20 +945,20 @@ pub(crate) mod tests {
         niri.animations.slowdown = Some(2.0);
         niri.overview.zoom = Some(0.4);
         niri.cursor.hide_when_typing = true;
-        niri.cursor.hide_after_inactive_ms = Some(5000);
+        niri.cursor.hide_after_inactive_ms = 5000;
         niri.misc.hot_corners = false;
         let touchpad = &mut niri.input.touchpad;
-        touchpad.dwtp = Toggle::On;
-        touchpad.drag = Toggle::Off;
-        touchpad.drag_lock = Toggle::On;
-        touchpad.accel_speed = Some(-1.0);
+        touchpad.dwtp = false;
+        touchpad.drag = false;
+        touchpad.drag_lock = true;
+        touchpad.accel_speed = -1.0;
         touchpad.accel_profile = AccelProfile::Flat;
         touchpad.scroll_method = ScrollMethod::Edge;
-        touchpad.scroll_factor = Some(0.5);
+        touchpad.scroll_factor = 0.5;
         touchpad.tap_button_map = TapButtonMap::LeftMiddleRight;
-        touchpad.left_handed = Toggle::On;
-        touchpad.disabled_on_external_mouse = Toggle::On;
-        touchpad.middle_emulation = Toggle::On;
+        touchpad.left_handed = true;
+        touchpad.disabled_on_external_mouse = true;
+        touchpad.middle_emulation = true;
         niri.layout.center_focused_column = CenterFocusedColumn::OnOverflow;
         niri.layout.default_column_width = DefaultWidth::Auto;
         niri.layout.preset_column_widths =

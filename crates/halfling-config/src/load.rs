@@ -9,6 +9,22 @@ use serde::Deserialize;
 use crate::niri::canonical_key;
 use crate::{Config, Paths};
 
+/// Keys that halfling used to read and no longer does, as dotted paths. A config
+/// file that still has one loads without a warning and the key is ignored. When
+/// a setting is removed from the settings app, add its key here; removing it
+/// from the schema is not enough, or the file would warn about it.
+pub const RETIRED_KEYS: &[&str] = &[
+    // Which windows a layout switch applies to: always all of them.
+    "niri.input.keyboard.track_layout",
+    // Whether halfling's gestures are on: they always are.
+    "gestures.enabled",
+];
+
+/// Whether `key` (a dotted path, as in a [`Warning`]) is one of [`RETIRED_KEYS`].
+pub fn is_retired(key: &str) -> bool {
+    RETIRED_KEYS.contains(&key)
+}
+
 /// The result of loading every layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
@@ -147,7 +163,12 @@ fn check(file: &Path, text: &str) -> Result<(toml::Table, Vec<String>), ConfigEr
     let table: toml::Table = toml::from_str(text).map_err(syntax)?;
 
     let mut unknown = Vec::new();
-    let mut record = |path: serde_ignored::Path<'_>| unknown.push(path.to_string());
+    let mut record = |path: serde_ignored::Path<'_>| {
+        let key = path.to_string();
+        if !is_retired(&key) {
+            unknown.push(key);
+        }
+    };
     let deserializer = toml::Deserializer::parse(text).map_err(syntax)?;
     let ignoring = serde_ignored::Deserializer::new(deserializer, &mut record);
     serde_path_to_error::deserialize::<_, Config>(ignoring).map_err(|error| {
@@ -425,6 +446,30 @@ mod tests {
     }
 
     #[test]
+    fn retired_keys_load_without_a_warning() {
+        let loaded = layers(&[
+            "[niri.input.keyboard]\ntrack_layout = \"window\"\nnumlock = true\nwobble = 1\n[gestures]\nenabled = false",
+        ]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.config.niri.input.keyboard.numlock);
+        assert!(loaded.config.gestures.enabled);
+        let keys: Vec<_> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["niri.input.keyboard.wobble"]);
+    }
+
+    #[test]
+    fn an_old_default_is_our_default() {
+        let loaded = layers(&[
+            "[niri.input.touchpad]\ntap = \"default\"\ndrag_lock = \"default\"\n\
+             accel_profile = \"default\"\nscroll_method = \"default\"\n\
+             tap_button_map = \"default\"\nclick_method = \"default\"\n\
+             [niri.input.mouse]\naccel_profile = \"default\"",
+        ]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert_eq!(loaded.config, Config::default());
+    }
+
+    #[test]
     fn wrong_type_names_key_and_line() {
         let error = rejected("[bar]\nenabled = true\nsize = \"big\"\n");
         assert_eq!(error.key.as_deref(), Some("bar.size"));
@@ -548,7 +593,7 @@ mod tests {
         assert_eq!(output.position, Some(Point { x: 10, y: 0 }));
         assert!(niri.outputs["DP-1"].off);
         assert_eq!(niri.input.keyboard.options, "caps:menu");
-        assert_eq!(niri.input.keyboard.layout, "us");
+        assert_eq!(niri.input.keyboard.layout, "");
     }
 
     #[test]

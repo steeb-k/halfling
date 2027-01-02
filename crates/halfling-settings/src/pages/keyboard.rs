@@ -6,13 +6,11 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use halfling_config::Config;
 use halfling_config::edit::{Edit, Scalar};
-use halfling_config::niri::TrackLayout;
 use halfling_config::xkb::{self, Chosen, Rules};
 
 use super::View;
-use crate::bind::{Group, Kind, Options, Setting, overridden};
+use crate::bind::{Group, Kind, Setting, overridden};
 use crate::store::Store;
 
 macro_rules! setting {
@@ -28,15 +26,13 @@ macro_rules! setting {
 
 pub const TYPING: &[Setting] = &[
     setting!(
-        "Delay before repeating",
-        "Milliseconds a key is held",
-        Kind::Optional {
-            min: 100.0,
-            max: 5000.0,
-            step: 50.0,
-            digits: 0,
-            rest: 600.0,
-            get: |c| c.niri.input.keyboard.repeat_delay.map(f64::from),
+        "Delay before keys repeat",
+        "In milliseconds",
+        Kind::Number {
+            min: 100,
+            max: 5000,
+            step: 50,
+            get: |c| c.niri.input.keyboard.repeat_delay,
         },
         "niri",
         "input",
@@ -44,15 +40,13 @@ pub const TYPING: &[Setting] = &[
         "repeat_delay"
     ),
     setting!(
-        "Repeat rate",
-        "Characters a second; 0 is no repeating",
-        Kind::Optional {
-            min: 0.0,
-            max: 200.0,
-            step: 1.0,
-            digits: 0,
-            rest: 25.0,
-            get: |c| c.niri.input.keyboard.repeat_rate.map(f64::from),
+        "Repeats per second",
+        "How fast a held key repeats; 0 turns repeating off",
+        Kind::Number {
+            min: 0,
+            max: 200,
+            step: 1,
+            get: |c| c.niri.input.keyboard.repeat_rate,
         },
         "niri",
         "input",
@@ -60,8 +54,8 @@ pub const TYPING: &[Setting] = &[
         "repeat_rate"
     ),
     setting!(
-        "Num Lock on at startup",
-        "",
+        "Start with Num Lock on",
+        "For keyboards with a number pad",
         Kind::Switch {
             get: |c| c.niri.input.keyboard.numlock
         },
@@ -70,28 +64,12 @@ pub const TYPING: &[Setting] = &[
         "keyboard",
         "numlock"
     ),
-    setting!(
-        "Switching the layout applies to",
-        "",
-        Kind::Choice {
-            options: Options::Fixed(&[
-                ("default", "niri's default"),
-                ("global", "All windows"),
-                ("window", "Each window alone"),
-            ]),
-            get: track,
-        },
-        "niri",
-        "input",
-        "keyboard",
-        "track_layout"
-    ),
 ];
 
 pub const ADVANCED: &[Setting] = &[
     setting!(
-        "Options",
-        "As xkb writes them, separated by commas",
+        "Key option codes",
+        "Codes from the list of key options, separated by commas",
         Kind::Text {
             get: |c| c.niri.input.keyboard.options.clone()
         },
@@ -102,7 +80,7 @@ pub const ADVANCED: &[Setting] = &[
     ),
     setting!(
         "Keyboard model",
-        "Such as pc105; empty is niri's",
+        "Leave empty unless some keys type the wrong thing",
         Kind::Text {
             get: |c| c.niri.input.keyboard.model.clone()
         },
@@ -117,14 +95,26 @@ pub const LAYOUT: &[&str] = &["niri", "input", "keyboard", "layout"];
 pub const VARIANT: &[&str] = &["niri", "input", "keyboard", "variant"];
 const OPTIONS: &[&str] = &["niri", "input", "keyboard", "options"];
 
-/// The option groups with a row of their own.
-const CHOICES: &[(&str, &str, &str)] = &[
-    ("grp", "Switch layouts with", ""),
-    ("caps", "Caps Lock key", ""),
+/// The option groups with a row of their own: the group, its title, what it
+/// is for, and what the row says when none is chosen.
+const CHOICES: &[(&str, &str, &str, &str)] = &[
+    (
+        "grp",
+        "Switch layouts with",
+        "Only matters with more than one layout",
+        "Nothing",
+    ),
+    (
+        "caps",
+        "Caps Lock key",
+        "What pressing it does instead",
+        "Works as usual",
+    ),
     (
         "compose",
         "Compose key",
-        "For accents and symbols typed as two keys",
+        "Press it, then two other keys, to type an accent or a symbol",
+        "Nothing",
     ),
 ];
 
@@ -135,13 +125,11 @@ fn no_rules(rules: &Rules) -> Option<&'static str> {
         .then_some("The list of layouts was not found, so layouts cannot be added here.")
 }
 
-fn track(config: &Config) -> String {
-    match config.niri.input.keyboard.track_layout {
-        TrackLayout::Default => "default",
-        TrackLayout::Global => "global",
-        TrackLayout::Window => "window",
-    }
-    .into()
+/// The layouts the computer is set to, as far as it says.
+fn computer_layouts() -> Vec<Chosen> {
+    halfling_niri::computer_keyboard()
+        .map(|computer| xkb::chosen(&computer.layout, &computer.variant))
+        .unwrap_or_default()
 }
 
 pub fn settings() -> impl Iterator<Item = &'static Setting> {
@@ -158,7 +146,8 @@ struct Page {
     rules: Rc<Rules>,
     layouts: adw::PreferencesGroup,
     special: adw::PreferencesGroup,
-    system: adw::SwitchRow,
+    /// The computer's layouts, shown until the user has their own.
+    computer: Vec<Chosen>,
     rows: RefCell<Vec<gtk::Widget>>,
     choices: Vec<adw::ComboRow>,
     shown: RefCell<Option<Shown>>,
@@ -242,12 +231,25 @@ impl Page {
             self.layouts.remove(&row);
         }
         let mut rows: Vec<gtk::Widget> = Vec::new();
-        self.system.set_active(chosen.is_empty());
-        self.system.set_sensitive(theirs.is_none());
-        self.system.set_subtitle(&match &theirs {
-            Some(line) => glib::markup_escape_text(&format!("user.kdl sets the layout: {line}")),
-            None => "As set for the whole computer, with localectl".into(),
-        });
+        // Without layouts of their own, the computer's are used; it says so.
+        let own = !chosen.is_empty();
+        if !own {
+            let row = adw::ActionRow::new();
+            row.set_use_markup(false);
+            row.set_title("The computer\u{2019}s layout");
+            row.set_subtitle(&match (&theirs, self.computer.is_empty()) {
+                (Some(line), _) => format!("user.kdl sets the layout: {line}"),
+                (None, true) => "Add a layout to use your own".to_owned(),
+                (None, false) => self
+                    .computer
+                    .iter()
+                    .map(|one| self.name(one).0)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            });
+            self.layouts.add(&row);
+            rows.push(row.upcast());
+        }
         for (at, one) in chosen.iter().enumerate() {
             let row = adw::ActionRow::new();
             row.set_use_markup(false);
@@ -268,11 +270,7 @@ impl Page {
                 let button = gtk::Button::from_icon_name(icon);
                 button.set_valign(gtk::Align::Center);
                 button.add_css_class("flat");
-                button.set_sensitive(if remove {
-                    chosen.len() > 1
-                } else {
-                    to.is_some()
-                });
+                button.set_sensitive(remove || to.is_some());
                 let label = format!("{verb} {title}");
                 button.update_property(&[gtk::accessible::Property::Label(&label)]);
                 let weak = Rc::downgrade(self);
@@ -309,7 +307,7 @@ impl Page {
         self.rows.replace(rows);
 
         let set = xkb::split_options(&options);
-        for (row, &(group, _, _)) in self.choices.iter().zip(CHOICES) {
+        for (row, &(group, _, _, none)) in self.choices.iter().zip(CHOICES) {
             let names: Vec<_> = self.rules.options_of(group).collect();
             let chosen: Vec<&String> = set
                 .iter()
@@ -321,9 +319,9 @@ impl Page {
             // Several of one group, or one unknown here: shown, not guessed.
             let mixed = chosen.len() > 1 || (!chosen.is_empty() && at.is_none());
             let mut labels = vec![if mixed {
-                "Several, see below"
+                "Several, see More key options"
             } else {
-                "Default"
+                none
             }];
             labels.extend(names.iter().map(|entry| entry.label.as_str()));
             let taken = terminal && group == "caps";
@@ -337,7 +335,7 @@ impl Page {
             if group == "grp" {
                 let taken = chosen.iter().any(|o| *o == "grp:win_space_toggle");
                 self.special.set_description(
-                    taken.then_some("Mod+Space opens the launcher, so it does not switch layouts"),
+                    taken.then_some("Mod+Space opens the launcher, so it cannot switch layouts"),
                 );
             }
         }
@@ -375,6 +373,10 @@ impl Page {
             let Some(page) = weak.upgrade() else { return };
             let (layout, variant, _) = page.config();
             let mut chosen = xkb::chosen(&layout, &variant);
+            // Adding to the computer's layout keeps it.
+            if chosen.is_empty() {
+                chosen = page.computer.clone();
+            }
             if let Some((_, _, one)) = items.get(at)
                 && !chosen.contains(one)
             {
@@ -387,7 +389,7 @@ impl Page {
     /// Every option of every group, each with a switch.
     fn all_options(self: &Rc<Self>, parent: &impl IsA<gtk::Widget>) {
         let dialog = adw::Dialog::new();
-        dialog.set_title("Keyboard options");
+        dialog.set_title("More key options");
         dialog.set_content_width(520);
         dialog.set_content_height(600);
         let page = adw::PreferencesPage::new();
@@ -402,13 +404,12 @@ impl Page {
             expander.set_title(&group.label);
             let on = names.iter().filter(|o| set.contains(&o.name)).count();
             if on > 0 {
-                expander.set_subtitle(&format!("{on} on"));
+                expander.set_subtitle(&format!("{on} turned on"));
             }
             for option in names {
                 let row = adw::SwitchRow::new();
                 row.set_use_markup(false);
                 row.set_title(&option.label);
-                row.set_subtitle(&option.name);
                 row.set_active(set.contains(&option.name));
                 let weak = Rc::downgrade(self);
                 let name = option.name.clone();
@@ -423,7 +424,7 @@ impl Page {
                     let options = xkb::with_option(&set, &name, on);
                     let edit = Edit::set(OPTIONS.iter().copied(), Scalar::Text(options));
                     match page.write(&[edit]) {
-                        Ok(()) => row.set_subtitle(&name),
+                        Ok(()) => row.set_subtitle(""),
                         Err(error) => {
                             row.set_subtitle(&format!("Not changed: {error}"));
                             row.set_active(!on);
@@ -451,18 +452,17 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let layouts = adw::PreferencesGroup::new();
     layouts.set_title("Layouts");
     layouts.set_description(no_rules(&rules));
-    let system = adw::SwitchRow::new();
-    system.set_title("Use the computer's layout");
-    layouts.add(&system);
     page.add(&layouts);
 
     let special = adw::PreferencesGroup::new();
     special.set_title("Special keys");
+    special.set_description(Some("Change what some keys do"));
     let choices: Vec<_> = CHOICES
         .iter()
-        .map(|&(_, title, _)| {
+        .map(|&(_, title, subtitle, _)| {
             let row = adw::ComboRow::new();
             row.set_title(title);
+            row.set_subtitle(subtitle);
             // The names are long.
             row.set_use_subtitle(true);
             super::whole_names(&row);
@@ -471,7 +471,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         })
         .collect();
     let all = adw::ButtonRow::new();
-    all.set_title("All keyboard options");
+    all.set_title("More key options");
     all.set_end_icon_name(Some("go-next-symbolic"));
     all.set_sensitive(!rules.groups.is_empty());
     special.add(&all);
@@ -480,7 +480,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let typing = Group::new(store, "Typing", written.clone());
     typing.add_all(TYPING);
     page.add(&typing.widget);
-    let advanced = Group::new(store, "By hand", written.clone());
+    let advanced = Group::new(store, "Advanced", written.clone());
     advanced.add_all(ADVANCED);
     page.add(&advanced.widget);
 
@@ -490,23 +490,14 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         rules,
         layouts,
         special,
-        system,
+        computer: computer_layouts(),
         rows: RefCell::default(),
         choices,
         shown: RefCell::default(),
         syncing: Cell::default(),
     });
 
-    let weak = Rc::downgrade(&keyboard);
-    keyboard.system.connect_active_notify(move |row| {
-        let Some(page) = weak.upgrade() else { return };
-        if page.syncing.get() {
-            return;
-        }
-        let layout = if row.is_active() { "" } else { "us" };
-        page.write_layouts(&xkb::chosen(layout, ""));
-    });
-    for (row, &(group, _, _)) in keyboard.choices.iter().zip(CHOICES) {
+    for (row, &(group, _, _, _)) in keyboard.choices.iter().zip(CHOICES) {
         let weak = Rc::downgrade(&keyboard);
         row.connect_selected_notify(move |row| {
             let Some(page) = weak.upgrade() else { return };

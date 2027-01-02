@@ -102,7 +102,7 @@ mod tests {
         );
         assert!(!text.contains("swipes"), "{text}");
         assert!(!text.contains("layout \"us\""), "{text}");
-        assert!(text.contains("numlock"));
+        assert!(!text.contains("numlock"));
         assert!(text.contains(r"then systemd-cat -t halfling-greeter '/x/bin/it'\\''s'; else"));
         validate(&text);
         validate(BASE);

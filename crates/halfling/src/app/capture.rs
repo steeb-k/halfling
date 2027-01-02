@@ -130,7 +130,7 @@ impl Shell {
         self.capture.toolbar.show(
             Options::load(self.paths.state.as_deref()),
             monitor.as_ref(),
-            self.config.niri.input.touchpad.natural_scroll == halfling_config::niri::Toggle::On,
+            self.config.niri.input.touchpad.natural_scroll,
             self.config.capture.frame_rate,
             self.niri_features
                 .copy_option
