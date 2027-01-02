@@ -230,6 +230,8 @@ pub struct Shell {
     search_ready: bool,
     /// Whether it may, since the overview was opened.
     overview_arm: crate::launcher::arm::Arm,
+    /// Whether the overview has just opened over an open launcher.
+    launcher_cover: crate::launcher::arm::Cover,
     /// The launcher has been on screen once, so that waiting starts quickly.
     launcher_warmed: bool,
     picker: Picker,
@@ -351,6 +353,7 @@ impl SimpleComponent for Shell {
             standby_output: None,
             search_ready: false,
             overview_arm: Default::default(),
+            launcher_cover: Default::default(),
             launcher_warmed: false,
             picker: Picker::new(&input),
             rule_picker: RulePicker::new(&input),

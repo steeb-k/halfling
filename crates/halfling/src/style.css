@@ -193,12 +193,12 @@ window.halfling-notification-center {
 }
 
 .halfling-notifications .notification {
-    margin: 8px;
-    padding: 10px 12px 12px;
-    border-radius: 18px;
+    margin: 5px;
+    padding: 6px 8px 8px;
+    border-radius: 14px;
     background-color: var(--popover-bg-color);
     color: var(--popover-fg-color);
-    box-shadow: 0 1px 5px 1px rgb(0 0 0 / 15%);
+    box-shadow: 0 1px 3px 1px rgb(0 0 0 / 15%);
 }
 
 .halfling-notification-center .nc-content {
@@ -307,12 +307,25 @@ window.halfling-notification-center {
 }
 
 .halfling-notification-center .notification {
-    padding: 8px 10px 10px;
+    padding: 6px 8px 8px;
+    border-radius: 14px;
 }
 
 .notification button.notification-main {
-    padding: 4px;
+    padding: 2px 4px;
     font-weight: normal;
+}
+
+/* The dismiss button need not be a full tap target; the header is. */
+.notification button.notification-close {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+}
+
+.notification .notification-actions button {
+    min-height: 0;
+    padding: 3px 8px;
 }
 
 .notification .notification-links {

@@ -18,7 +18,7 @@ const NAMESPACE: &str = "halfling-notifications";
 /// Between the surface and the screen edges or bar; the cards have their own
 /// margin for their shadows.
 const MARGIN: i32 = 4;
-const WIDTH: i32 = 360;
+const WIDTH: i32 = 320;
 
 /// Where the surface sits and which way the cards run. It takes no space of its
 /// own and keeps clear of other surfaces' space, so niri puts it beside a bar

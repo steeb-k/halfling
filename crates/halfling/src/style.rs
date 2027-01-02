@@ -32,7 +32,8 @@ fn outline(layout: &halfling_config::niri::Layout) -> String {
     let color = gdk::RGBA::parse(color).map_or("var(--accent-bg-color)".into(), |c| c.to_string());
     let width = width.min(WIDEST);
     format!(
-        ".halfling-quick-settings .qs-card, .halfling-notification-center .nc-content {{ \
+        ".halfling-quick-settings .qs-card, .halfling-notification-center .nc-content, \
+         .halfling-launcher .launcher-content {{ \
          box-shadow: 0 0 0 {width}px {color}, 0 1px 5px {width}px rgb(0 0 0 / 15%); }}\n"
     )
 }
@@ -85,7 +86,7 @@ impl Styles {
         self.built_in.load_from_string(&css);
     }
 
-    /// The control panel and the clock's get the focused window's outline, to
+    /// The control panel, the clock's and the launcher's get the focused window's outline, to
     /// stand out from windows of their own gray.
     pub fn set_outline(&self, layout: &halfling_config::niri::Layout) {
         self.outline.load_from_string(&outline(layout));
@@ -115,6 +116,7 @@ mod tests {
         layout.focus_ring.active_color = "#102030".into();
         layout.focus_ring.width = 3;
         assert!(outline(&layout).contains("0 0 0 3px rgb(16,32,48),"));
+        assert!(outline(&layout).contains(".halfling-launcher .launcher-content"));
         layout.focus_ring.enabled = false;
         layout.border.enabled = true;
         layout.border.width = 50;

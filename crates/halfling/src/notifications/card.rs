@@ -14,8 +14,13 @@ use super::{NotificationMsg, send};
 use crate::app::Msg;
 
 /// Keeps a long line from widening the card.
-const CHARS: i32 = 30;
-const BODY_LINES: i32 = 4;
+const CHARS: i32 = 26;
+/// A popup is a glance; the list keeps more of the text.
+const POPUP_BODY_LINES: i32 = 2;
+const LIST_BODY_LINES: i32 = 3;
+/// The picture beside the words, and the application's icon in the header.
+const PICTURE: i32 = 32;
+const APP_ICON: i32 = 14;
 /// More letters than this do not fit a button when three share a row.
 const LONG_LABEL: usize = 9;
 const BUTTONS_IN_A_ROW: i32 = 3;
@@ -59,7 +64,7 @@ impl Card {
     pub fn new(id: u32, in_list: bool, shell: &relm4::Sender<Msg>) -> Rc<Self> {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
+            .spacing(2)
             .accessible_role(gtk::AccessibleRole::Group)
             .build();
         root.add_css_class("notification");
@@ -116,9 +121,9 @@ impl Card {
         self.root
             .update_property(&[Property::Label(&format!("{app}: {}", n.summary))]);
 
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let app_icon = gtk::Image::new();
-        app_icon.set_pixel_size(16);
+        app_icon.set_pixel_size(APP_ICON);
         app_icon.set_visible(!self.in_list);
         if !self.in_list {
             const UNKNOWN: &str = "application-x-executable-symbolic";
@@ -150,6 +155,7 @@ impl Card {
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("circular");
         close.add_css_class("flat");
+        close.add_css_class("notification-close");
         close.set_tooltip_text(Some("Dismiss"));
         close.update_property(&[Property::Label(&format!("Dismiss {}", n.summary))]);
         let to_shell = shell.clone();
@@ -157,9 +163,9 @@ impl Card {
         header.append(&close);
         self.root.append(&header);
 
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let image = gtk::Image::new();
-        image.set_pixel_size(48);
+        image.set_pixel_size(PICTURE);
         image.set_valign(gtk::Align::Start);
         let pictured = match &n.image {
             Some(data) => {
@@ -174,7 +180,7 @@ impl Card {
         };
         image.set_visible(pictured);
         content.append(&image);
-        let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
         words.set_hexpand(true);
         words.set_valign(gtk::Align::Center);
         let summary = label(Some("heading"));
@@ -184,7 +190,11 @@ impl Card {
         let body = label(None);
         body.set_wrap(true);
         body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        body.set_lines(BODY_LINES);
+        body.set_lines(if self.in_list {
+            LIST_BODY_LINES
+        } else {
+            POPUP_BODY_LINES
+        });
         body.set_markup(&one_line(&n.body.markup));
         body.set_visible(!n.body.text.is_empty());
         // Not GTK's own way of opening it: that names the window as the parent
@@ -233,8 +243,9 @@ impl Card {
                 _ => BUTTONS_IN_A_ROW,
             };
             grid.set_column_homogeneous(true);
-            grid.set_row_spacing(6);
-            grid.set_column_spacing(6);
+            grid.set_row_spacing(4);
+            grid.set_column_spacing(4);
+            grid.add_css_class("notification-actions");
             for (index, action) in (0_i32..).zip(actions) {
                 let text = if action.label.is_empty() {
                     glib::GString::from(action.key.as_str())

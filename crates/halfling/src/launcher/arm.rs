@@ -34,6 +34,25 @@ impl Arm {
     }
 }
 
+/// Whether an open launcher is to go when the overview opens. The launcher holds
+/// the keyboard, so that what is typed over the overview would go into a
+/// surface that the overview hides. Gone, it is waited for again as any
+/// closed launcher is, and the first character typed opens it.
+#[derive(Debug, Default)]
+pub struct Cover {
+    overview: bool,
+}
+
+impl Cover {
+    /// Takes in how things are now. Only the moment the overview opens counts:
+    /// a launcher opened after that, by the user or by typing, stays.
+    pub fn see(&mut self, overview: bool, launcher_open: bool) -> bool {
+        let opened = overview && !self.overview;
+        self.overview = overview;
+        opened && launcher_open
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +114,29 @@ mod tests {
             ..barred
         });
         assert!(arm.see(OPEN));
+    }
+
+    #[test]
+    fn an_open_launcher_goes_when_the_overview_opens() {
+        let mut cover = Cover::default();
+        assert!(!cover.see(false, true));
+        assert!(cover.see(true, true));
+        // Not again while it stays open, nor when the launcher is shown or typed
+        // into being over it.
+        assert!(!cover.see(true, true));
+        assert!(!cover.see(true, false));
+        assert!(!cover.see(true, true));
+    }
+
+    #[test]
+    fn nothing_is_closed_that_is_not_there_and_closing_the_overview_opens_nothing() {
+        let mut cover = Cover::default();
+        assert!(!cover.see(true, false));
+        assert!(!cover.see(false, false));
+        assert!(!cover.see(false, true));
+        // Opened again with the launcher open: it goes again.
+        assert!(cover.see(true, true));
+        assert!(!cover.see(false, true));
     }
 
     /// With niri's word as patch `0013` gives it, nothing is waited for after a

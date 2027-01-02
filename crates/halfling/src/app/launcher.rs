@@ -67,6 +67,16 @@ impl Shell {
     pub(super) fn sync_standby(&mut self) {
         // Only the patched niri keeps a password out of the search.
         let set = self.config.launcher.overview_search && self.niri_features.overview_guard;
+        // An open launcher would take what is typed over the overview and stay
+        // hidden by it. It goes, with what was typed, and the typing that follows
+        // opens it again as for any closed launcher. Before the rest, which then
+        // sees it closed.
+        if self
+            .launcher_cover
+            .see(self.snapshot.overview, self.launcher.visible())
+        {
+            self.launcher.hide();
+        }
         let open = self.open_panel();
         let locked = self.session_lock.locked;
         let armed = self.overview_arm.see(Facts {
