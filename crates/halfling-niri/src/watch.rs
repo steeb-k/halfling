@@ -71,8 +71,11 @@ fn follow(path: &Path, on_seen: &mut impl FnMut(Snapshot) -> bool) -> io::Result
         Ok(Response::Handled) => {}
         other => return Err(io::Error::other(format!("unexpected reply: {other:?}"))),
     }
-    // Once on each connection: niri may have been replaced.
-    screenshot::verify(path)?;
+    // Once on each connection: niri may have been replaced. Only a line in the
+    // log; a question that goes unanswered must not end the stream.
+    if let Err(error) = screenshot::verify(path) {
+        log::debug!("cannot ask niri what it offers: {error}");
+    }
     let mut read_event = socket.read_events();
     let mut tracker = Tracker::default();
     loop {
