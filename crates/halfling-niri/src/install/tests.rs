@@ -289,7 +289,10 @@ fn a_first_run_that_fails_installs_the_defaults() {
     // Rejects whatever has 16 pixel gaps.
     let picky = |config: &Path| {
         let layout = config.with_file_name("halfling").join("layout.kdl");
-        if fs::read_to_string(layout).unwrap().contains("gaps 16") {
+        if fs::read_to_string(layout)
+            .unwrap_or_default()
+            .contains("gaps 16")
+        {
             Validation::Invalid("gaps".into())
         } else {
             Validation::Valid
@@ -617,9 +620,9 @@ mod niri {
     use crate::render::tests::everything;
 
     fn available() -> bool {
-        let found = Command::new("niri").arg("--version").output().is_ok();
+        let found = crate::gestures::patched_niri_on_path();
         if !found {
-            eprintln!("skipped: niri is not on PATH");
+            eprintln!("skipped: no patched niri on PATH");
         }
         found
     }
@@ -776,6 +779,10 @@ fn a_user_screenshot_path_wins_over_the_generated_one() {
 
 #[test]
 fn a_rejected_window_rule_costs_only_itself() {
+    if !crate::gestures::patched_niri_on_path() {
+        eprintln!("skipped: no patched niri on PATH");
+        return;
+    }
     let dir = Dir::new("bad-rule");
     let config = "[[niri.window_rules]]\nname = \"good\"\nopacity = 0.5\n\
                   [[niri.window_rules]]\nname = \"bad\"\nscroll_factor = 500\n";
@@ -827,24 +834,11 @@ fn an_edit_made_while_generating_is_not_lost() {
 }
 
 #[test]
-fn gestures_are_written_only_for_a_niri_that_knows_them() {
+fn gestures_are_written_and_a_refused_entry_is_left_out() {
     let dir = Dir::new("gestures");
     dir.generate("");
-    assert_eq!(dir.read("halfling/gestures.kdl"), crate::render::HEADER);
-    let patched = Request {
-        swipes: true,
-        ..Request::default()
-    };
-    dir.run("", patched, &accept);
     let text = dir.read("halfling/gestures.kdl");
     assert!(text.contains("window-fingers 3"), "{text}");
-    assert!(!text.contains("locked"), "{text}");
-    let locks = Request {
-        swipe_lock: true,
-        ..patched
-    };
-    dir.run("", locks, &accept);
-    let text = dir.read("halfling/gestures.kdl");
     assert!(text.contains("locked {"), "{text}");
 
     // An entry niri refuses is left out, and named.
@@ -860,7 +854,7 @@ fn gestures_are_written_only_for_a_niri_that_knows_them() {
     };
     let report = dir.run(
         "[[gestures.apps]]\nname = \"Bad\"\nleft = \"Ctrl+Nope\"\n[[gestures.apps]]\nname = \"Good\"\nleft = \"none\"",
-        patched,
+        Request::default(),
         &refuse,
     );
     let Outcome::RulesRejected { rejected, .. } = &report.outcome else {
@@ -873,8 +867,4 @@ fn gestures_are_written_only_for_a_niri_that_knows_them() {
         text.contains("Good") && !text.contains("Ctrl+Nope"),
         "{text}"
     );
-
-    // Back on a niri without the patches, the section goes.
-    dir.generate("");
-    assert_eq!(dir.read("halfling/gestures.kdl"), crate::render::HEADER);
 }

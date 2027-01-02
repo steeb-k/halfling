@@ -33,18 +33,6 @@ fn niri(name: &str, replies: &[&str]) -> (Niri, JoinHandle<Vec<String>>) {
     (Niri { socket: Some(path) }, server)
 }
 
-const ALL: Features = Features {
-    copy_option: true,
-    result: true,
-    swipes: false,
-    swipe_lock: false,
-    swipe_lock_only: false,
-    maximize_request: false,
-    overview_guard: false,
-    window_memory: false,
-    swipe_progress: false,
-};
-
 fn region() -> Screenshot {
     Screenshot {
         shot: Shot::Region,
@@ -55,75 +43,40 @@ fn region() -> Screenshot {
 }
 
 #[test]
-fn a_patched_niri_says_what_it_offers() {
+fn a_patched_niri_lacks_nothing() {
+    let all = REQUIRED.map(|name| format!("\"{name}\"")).join(",");
     let (niri, server) = niri(
         "patched",
-        &[
-            r#"{"Ok":{"Features":["screenshot-copy-option","screenshot-result","something-newer"]}}"#,
-            r#"{"Ok":{"Features":["screenshot-result"]}}"#,
-        ],
+        &[&format!(
+            r#"{{"Ok":{{"Features":[{all},"something-newer"]}}}}"#
+        )],
     );
-    assert_eq!(niri.features().unwrap(), ALL);
-    let only = Features {
-        result: true,
-        ..Features::default()
-    };
-    assert_eq!(niri.features().unwrap(), only);
-    assert_eq!(server.join().unwrap(), ["\"Features\"", "\"Features\""]);
+    assert!(missing(niri.path().unwrap()).unwrap().is_empty());
+    assert_eq!(server.join().unwrap(), ["\"Features\""]);
 }
 
 #[test]
-fn an_unpatched_niri_offers_nothing() {
-    let (niri, server) = niri("unpatched", &[r#"{"Err":"error parsing request"}"#]);
-    assert_eq!(niri.features().unwrap(), Features::default());
+fn a_niri_with_some_patches_is_told_what_it_lacks() {
+    let (niri, server) = niri(
+        "some",
+        &[r#"{"Ok":{"Features":["screenshot-result","window-memory"]}}"#],
+    );
+    let lacks = missing(niri.path().unwrap()).unwrap();
+    assert_eq!(lacks.len(), REQUIRED.len() - 2);
+    assert!(lacks.contains(&"swipe-gestures"));
+    assert!(!lacks.contains(&"window-memory"));
     server.join().unwrap();
 }
 
 #[test]
-fn an_unpatched_niri_is_sent_what_it_always_was() {
-    let shots = [Shot::Region, Shot::Screen, Shot::Window(7)];
-    let (niri, server) = niri("plain", &[r#"{"Ok":"Handled"}"#; 3]);
-    for shot in shots {
-        let screenshot = Screenshot { shot, ..region() };
-        let result = niri.screenshot(&screenshot, Features::default()).unwrap();
-        assert_eq!(result, None);
-    }
-    let typed = |action| serde_json::to_string(&niri_ipc::Request::Action(action)).unwrap();
-    let expected = [
-        typed(niri_ipc::Action::Screenshot {
-            show_pointer: false,
-            send_notification: false,
-            path: Some("/a.png".into()),
-        }),
-        typed(niri_ipc::Action::ScreenshotScreen {
-            write_to_disk: true,
-            show_pointer: false,
-            send_notification: false,
-            path: Some("/a.png".into()),
-        }),
-        typed(niri_ipc::Action::ScreenshotWindow {
-            id: Some(7),
-            write_to_disk: true,
-            show_pointer: false,
-            send_notification: false,
-            path: Some("/a.png".into()),
-        }),
-    ];
-    let sent: Vec<Value> = server
-        .join()
-        .unwrap()
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let expected: Vec<Value> = expected
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(sent, expected);
+fn an_unpatched_niri_lacks_everything() {
+    let (niri, server) = niri("unpatched", &[r#"{"Err":"error parsing request"}"#]);
+    assert_eq!(missing(niri.path().unwrap()).unwrap(), REQUIRED);
+    server.join().unwrap();
 }
 
 #[test]
-fn a_patched_niri_is_asked_for_the_result() {
+fn niri_is_asked_for_the_result() {
     let (niri, server) = niri(
         "result",
         &[
@@ -134,7 +87,7 @@ fn a_patched_niri_is_asked_for_the_result() {
         ],
     );
     let results: Vec<_> = (0..4)
-        .map(|_| niri.screenshot(&region(), ALL).unwrap().unwrap())
+        .map(|_| niri.screenshot(&region()).unwrap())
         .collect();
     assert_eq!(
         results,

@@ -1,5 +1,5 @@
 # niri with halfling's patches (nix/niri/patches), in place of the distribution's
-# niri. The recommended install; halfling also works on niri without them.
+# niri. halfling depends on it by name: only the patched niri is supported.
 #
 # The patches are written for niri 26.12. Where the distribution has a newer
 # niri, installing this goes back to the older release. Building takes about 9

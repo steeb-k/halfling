@@ -168,20 +168,6 @@ pub struct Request {
     pub dry_run: bool,
     /// Generate even if `niri.manage` is false (`--out`).
     pub ignore_manage: bool,
-    /// The niri that reads the files has the gesture patches
-    /// ([`crate::gestures::supported`]). [`crate::apply`] finds out itself.
-    pub swipes: bool,
-    /// And the patch for swipes on a locked session
-    /// ([`crate::gestures::lock_supported`]).
-    pub swipe_lock: bool,
-    /// And the one that lets the lock be all the section says
-    /// ([`crate::gestures::lock_only_supported`]).
-    pub swipe_lock_only: bool,
-    /// The niri that reads the files can fill the column on a window's maximize
-    /// request ([`crate::maximize::supported`]).
-    pub maximize_request: bool,
-    /// And remember the sizes of windows ([`crate::memory::supported`]).
-    pub window_memory: bool,
     /// The desktop is in the light style. Only matters where the config
     /// follows it (`appearance.color_scheme = "system"`); the shell knows, and
     /// without it the style is dark.
@@ -295,7 +281,7 @@ pub fn generate(
     let screenshot_path = loaded.config.capture.niri_path(&Dirs::from_env());
     let screenshot_path = screenshot_path.as_deref();
     let backdrop = true;
-    let gestures = request.swipes.then_some(&loaded.config.gestures);
+    let gestures = &loaded.config.gestures;
     let failed = match generator.run(niri, gestures, screenshot_path, backdrop) {
         Ok(done) => return done,
         Err(error) => error,
@@ -310,7 +296,12 @@ pub fn generate(
         && entry_owner(dir) == Entry::Missing
         && *niri != Niri::default()
         && matches!(
-            generator.run(&Niri::default(), None, screenshot_path, backdrop),
+            generator.run(
+                &Niri::default(),
+                &Gestures::default(),
+                screenshot_path,
+                backdrop
+            ),
             Ok(Report {
                 outcome: Outcome::Installed { .. } | Outcome::UserError { .. },
                 ..
@@ -326,14 +317,12 @@ pub fn generate(
 fn without_rejected(
     generator: &Generator,
     niri: &Niri,
-    gestures: Option<&Gestures>,
+    gestures: &Gestures,
     screenshot_path: Option<&str>,
     backdrop: bool,
 ) -> Option<Report> {
     let bad = rules::rejected(&niri.window_rules, generator.validate);
-    let bad_apps = gestures.map_or_else(Vec::new, |gestures| {
-        crate::gestures::rejected(gestures, generator.validate)
-    });
+    let bad_apps = crate::gestures::rejected(gestures, generator.validate);
     if bad.is_empty() && bad_apps.is_empty() {
         return None;
     }
@@ -348,9 +337,9 @@ fn without_rejected(
             }
         })
         .collect();
-    let mut apps = gestures.cloned();
+    let mut apps = gestures.clone();
     for (at, error) in bad_apps {
-        let app = &mut apps.as_mut()?.apps[at];
+        let app = &mut apps.apps[at];
         app.enabled = false;
         rejected.push(RejectedRule {
             name: format!("swipes: {}", app.title()),
@@ -358,7 +347,7 @@ fn without_rejected(
         });
     }
     let report = generator
-        .run(&rest, apps.as_ref(), screenshot_path, backdrop)
+        .run(&rest, &apps, screenshot_path, backdrop)
         .ok()?;
     let (changed, user_error) = match report.outcome {
         Outcome::Installed { changed, .. } => (changed, None),
@@ -446,23 +435,12 @@ impl Generator<'_> {
     fn run(
         &self,
         niri: &Niri,
-        gestures: Option<&Gestures>,
+        gestures: &Gestures,
         screenshot_path: Option<&str>,
         backdrop: bool,
     ) -> Result<Report, String> {
-        let mut niri = niri.clone();
-        niri.maximize_request = self.request.maximize_request;
-        niri.window_memory = self.request.window_memory;
-        let mut files =
-            render::render(&niri, screenshot_path, backdrop).map_err(|error| error.0)?;
-        if let Some(gestures) = gestures {
-            let text = crate::gestures::file(
-                gestures,
-                self.request.swipe_lock,
-                self.request.swipe_lock_only,
-            );
-            files.insert(crate::gestures::FILE, text);
-        }
+        let mut files = render::render(niri, screenshot_path, backdrop).map_err(|error| error.0)?;
+        files.insert(crate::gestures::FILE, crate::gestures::file(gestures));
         let io = |error: io::Error| format!("{}: {error}", self.dir.display());
 
         // Beside the targets, so that installing is a rename.

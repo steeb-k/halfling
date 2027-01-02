@@ -6,7 +6,6 @@ mod computer;
 mod displays;
 pub mod gestures;
 mod install;
-pub mod maximize;
 pub mod memory;
 mod overview_search;
 mod render;
@@ -34,12 +33,11 @@ pub use install::{
     user_skipped, validate_with_niri,
 };
 pub use render::{ENTRY, Files, MARKER, RenderError, USER, render};
-pub use screenshot::{Features, Screenshot, Shot, ShotResult};
+pub use screenshot::{Screenshot, Shot, ShotResult};
 pub use socket::PATIENCE;
 pub use state::{OutputState, Snapshot, Workspace};
 pub use status::{Record, last_record, record};
 pub use user::{UserKdl, check_config, check_config_with_niri};
-pub use watch::Seen;
 pub use windows::{Desktop, OpenWindow, PICK_PATIENCE, Place};
 
 /// How often to start over because the config changed while it was applied.
@@ -52,15 +50,6 @@ const ROUNDS: usize = 5;
 /// Whoever writes last may have read the config first, and would leave an
 /// older state behind for good. So the config is read again afterwards.
 pub fn apply(loaded: &Loaded, paths: &Paths, source: &str, request: Request) -> Report {
-    // Unpatched niri rejects the section, and with it the whole config.
-    let request = Request {
-        swipes: request.swipes || gestures::supported(),
-        swipe_lock: request.swipe_lock || gestures::lock_supported(),
-        swipe_lock_only: request.swipe_lock_only || gestures::lock_only_supported(),
-        maximize_request: request.maximize_request || maximize::supported(),
-        window_memory: request.window_memory || memory::supported(),
-        ..request
-    };
     let report = match &paths.niri {
         Some(dir) => generate_latest(
             loaded,
@@ -181,7 +170,7 @@ impl Niri {
     /// that thread whenever the snapshot changes or a screenshot is taken. If niri cannot be reached or
     /// the stream drops, the snapshot becomes empty and it retries, until
     /// `on_change` returns false.
-    pub fn watch(&self, on_change: impl FnMut(Seen) -> bool + Send + 'static) {
+    pub fn watch(&self, on_change: impl FnMut(Snapshot) -> bool + Send + 'static) {
         watch::spawn(self.socket.clone(), on_change);
     }
 

@@ -31,8 +31,7 @@ There is no `0003`: niri 26.12 does what it did (`send_notification` /
 ## Building
 
 `nix build .#niri-halfling`; a NixOS configuration gets it with
-`programs.halfling.enable = true`. `.#niri-stock` is the unpatched release, for comparison
-only. The first build takes about 9 minutes and 5 GiB of memory. From
+`programs.halfling.enable = true`. The first build takes about 9 minutes and 5 GiB of memory. From
 a source tree of the matching release:
 
 ```sh

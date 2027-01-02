@@ -19,8 +19,7 @@
             programs.halfling.enable = true;
 
             # niri is built from source with halfling's patches, which on the first
-            # install takes about 9 minutes and 5 GiB of memory. Without them:
-            # programs.halfling.niri.patched = false;
+            # install takes about 9 minutes and 5 GiB of memory.
 
             # Turn these on later, one at a time.
 

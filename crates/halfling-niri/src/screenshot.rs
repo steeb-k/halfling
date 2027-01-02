@@ -1,6 +1,6 @@
-//! niri's screenshot actions, and what a patched niri (`nix/niri`) adds to
-//! them. `niri_ipc` does not know the additions, so they are spoken as plain
-//! JSON beside it; an unpatched niri is sent only what `niri_ipc` knows.
+//! niri's screenshot actions, and what halfling's patched niri (`nix/niri`)
+//! adds to them. `niri_ipc` does not know the additions, so they are spoken as
+//! plain JSON beside it.
 
 use std::io;
 use std::time::Duration;
@@ -18,49 +18,19 @@ const MARGIN: Duration = Duration::from_secs(5);
 /// [`MARGIN`].
 const AT_ONCE: Duration = Duration::from_secs(15);
 
-/// What the running niri offers beyond an unpatched one. The default is none.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Features {
-    /// A screenshot can be left off the clipboard.
-    pub copy_option: bool,
-    /// A screenshot action can be answered with what came of it.
-    pub result: bool,
-    /// The gesture settings ([`crate::gestures`]).
-    pub swipes: bool,
-    /// The progress of a swipe can be followed.
-    pub swipe_progress: bool,
-    /// Swipes can be ignored while locked (patch `0008`).
-    pub swipe_lock: bool,
-    /// And the section can say that unlocked swipes stay as upstream (patch
-    /// `0009`).
-    pub swipe_lock_only: bool,
-    /// A window's maximize request can fill its column (patch `0012`).
-    pub maximize_request: bool,
-    /// Typing in the overview reaches a surface only while nothing has asked
-    /// for the keyboard since the user opened it, and niri says when that is
-    /// so (patch `0013`).
-    pub overview_guard: bool,
-    /// Windows can open at the size they were last given (patch
-    /// `0016`).
-    pub window_memory: bool,
-}
-
-impl Features {
-    fn named(names: &[String]) -> Self {
-        let has = |wanted: &str| names.iter().any(|name| name == wanted);
-        Self {
-            copy_option: has("screenshot-copy-option"),
-            result: has("screenshot-result"),
-            swipes: has("swipe-gestures"),
-            swipe_lock: has("swipe-lock"),
-            swipe_lock_only: has("swipe-lock-only"),
-            swipe_progress: has("swipe-progress"),
-            maximize_request: has("maximize-request-column"),
-            overview_guard: has("overview-search-state"),
-            window_memory: has("window-memory"),
-        }
-    }
-}
+/// What the patched niri names in its answer to `Features`, for everything
+/// halfling uses of it.
+const REQUIRED: [&str; 9] = [
+    "screenshot-copy-option",
+    "screenshot-result",
+    "swipe-gestures",
+    "swipe-lock",
+    "swipe-lock-only",
+    "swipe-progress",
+    "maximize-request-column",
+    "overview-search-state",
+    "window-memory",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shot {
@@ -79,12 +49,11 @@ pub struct Screenshot {
     pub pointer: bool,
     /// Where niri is to write it.
     pub path: Option<String>,
-    /// Offer it as the clipboard selection. Only a niri with
-    /// [`Features::copy_option`] can be told not to.
+    /// Offer it as the clipboard selection.
     pub copy: bool,
 }
 
-/// What came of a screenshot, as a niri with [`Features::result`] tells it.
+/// What came of a screenshot, as niri tells it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub enum ShotResult {
     Saved {
@@ -110,7 +79,7 @@ impl ShotResult {
 impl Screenshot {
     /// The action as niri reads it. niri's own notification is left out:
     /// halfling says what came of a capture itself.
-    fn action(&self, features: Features) -> io::Result<Value> {
+    fn action(&self) -> io::Result<Value> {
         let (pointer, path) = (self.pointer, self.path.clone());
         let action = match self.shot {
             Shot::Region => niri_ipc::Action::Screenshot {
@@ -138,60 +107,64 @@ impl Screenshot {
             .and_then(|variant| variant.values_mut().next())
             .and_then(Value::as_object_mut)
             .ok_or_else(|| io::Error::other("unexpected form of a niri action"))?;
-        if features.copy_option {
-            fields.insert("copy_to_clipboard".into(), self.copy.into());
-        }
+        fields.insert("copy_to_clipboard".into(), self.copy.into());
         Ok(action)
     }
 }
 
-/// What niri at `socket` offers. An unpatched one does not know the question.
-pub(crate) fn features(socket: &std::path::Path) -> io::Result<Features> {
-    Ok(
-        match socket::send::<Value>(socket, &json!("Features"), PATIENCE)? {
-            Ok(mut reply) => {
-                let names = serde_json::from_value::<Vec<String>>(reply["Features"].take())?;
-                log::info!("niri offers: {}", names.join(", "));
-                Features::named(&names)
-            }
-            Err(refusal) => {
-                log::debug!("niri offers nothing of its own: {refusal}");
-                Features::default()
-            }
-        },
-    )
+/// What of halfling's additions the niri at `socket` lacks. An unpatched one
+/// does not know the question, and lacks all.
+pub(crate) fn missing(socket: &std::path::Path) -> io::Result<Vec<&'static str>> {
+    let names = match socket::send::<Value>(socket, &json!("Features"), PATIENCE)? {
+        Ok(mut reply) => serde_json::from_value::<Vec<String>>(reply["Features"].take())?,
+        Err(refusal) => {
+            log::debug!("niri does not answer Features: {refusal}");
+            Vec::new()
+        }
+    };
+    log::info!("niri offers: {}", names.join(", "));
+    Ok(REQUIRED
+        .into_iter()
+        .filter(|wanted| !names.iter().any(|name| name == wanted))
+        .collect())
+}
+
+/// Logs an error if the niri at `socket` lacks what halfling needs of it.
+/// Nothing else changes: halfling carries on.
+pub(crate) fn verify(socket: &std::path::Path) -> io::Result<()> {
+    let missing = missing(socket)?;
+    if !missing.is_empty() {
+        log::error!(
+            "this niri lacks halfling's patches (missing: {}); only the patched niri is supported",
+            missing.join(", ")
+        );
+    }
+    Ok(())
 }
 
 impl Niri {
-    /// What the running niri offers. Blocks.
-    pub fn features(&self) -> io::Result<Features> {
-        features(self.path()?)
+    /// [`verify`] for the running niri. Blocks. A niri that is not there says
+    /// nothing, since there is nothing to blame.
+    pub fn verify_patched(&self) {
+        if let Ok(path) = self.path()
+            && let Err(error) = verify(path)
+        {
+            log::debug!("cannot ask niri what it offers: {error}");
+        }
     }
 
-    /// Asks for `screenshot`. With [`Features::result`] this blocks until niri
-    /// says what came of it, which for the picker is when it has gone.
-    /// Without, `None` once niri has the request: the picker is then up, or
-    /// will not be.
-    pub fn screenshot(
-        &self,
-        screenshot: &Screenshot,
-        features: Features,
-    ) -> io::Result<Option<ShotResult>> {
-        let action = screenshot.action(features)?;
-        let (request, patience) = match (features.result, screenshot.shot) {
-            (false, _) => (json!({ "Action": action }), PATIENCE),
-            (true, Shot::Region) => (
-                json!({ "ScreenshotWithResult": action }),
-                CAPTURE_PATIENCE + MARGIN,
-            ),
-            (true, _) => (json!({ "ScreenshotWithResult": action }), AT_ONCE),
+    /// Asks for `screenshot` and blocks until niri says what came of it, which
+    /// for the picker is when it has gone.
+    pub fn screenshot(&self, screenshot: &Screenshot) -> io::Result<ShotResult> {
+        let action = screenshot.action()?;
+        let patience = match screenshot.shot {
+            Shot::Region => CAPTURE_PATIENCE + MARGIN,
+            _ => AT_ONCE,
         };
+        let request = json!({ "ScreenshotWithResult": action });
         let mut reply: Value =
             socket::send(self.path()?, &request, patience)?.map_err(io::Error::other)?;
-        if !features.result {
-            return Ok(None);
-        }
-        Ok(Some(serde_json::from_value(reply["Screenshot"].take())?))
+        Ok(serde_json::from_value(reply["Screenshot"].take())?)
     }
 }
 

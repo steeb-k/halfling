@@ -21,7 +21,7 @@ use crate::capture::files::{self, Picture, Places};
 use crate::capture::machine::{Effect, Job, Machine, Outcome, Target};
 use crate::capture::options::Options;
 use crate::capture::record::machine::Reason;
-use crate::capture::{CaptureMsg, Countdown, Sentinel, Toolbar};
+use crate::capture::{CaptureMsg, Countdown, Toolbar};
 use crate::panels::Panel;
 use crate::session;
 
@@ -41,7 +41,6 @@ pub(super) struct Capture {
     machine: Machine,
     pub(super) toolbar: Toolbar,
     countdown: Countdown,
-    sentinel: Sentinel,
     /// The window and the output as they were when the toolbar was opened.
     window: Option<u64>,
     output: Option<String>,
@@ -64,7 +63,6 @@ impl Capture {
             countdown: Countdown::new(shell, "Capture", || {
                 Msg::Capture(CaptureMsg::CancelCountdown)
             }),
-            sentinel: Sentinel::new(shell),
             window: None,
             output: None,
             counting_on: None,
@@ -132,9 +130,7 @@ impl Shell {
             monitor.as_ref(),
             self.config.niri.input.touchpad.natural_scroll,
             self.config.capture.frame_rate,
-            self.niri_features
-                .copy_option
-                .then_some(self.config.capture.copy_to_clipboard),
+            self.config.capture.copy_to_clipboard,
             self.record.indicator.is_some(),
         );
         Response::Ok
@@ -150,12 +146,6 @@ impl Shell {
             CaptureAction::Toolbar => answer(Some(reply), self.capture_toolbar()),
             CaptureAction::Take(_) if self.session_lock.is_locked() => {
                 answer(Some(reply), refusal(LOCKED));
-            }
-            CaptureAction::Take(take)
-                if take.copy == Some(false) && !self.niri_features.copy_option =>
-            {
-                let why = "this niri cannot leave a screenshot off the clipboard";
-                answer(Some(reply), refusal(why));
             }
             CaptureAction::Take(take) => self.capture_start(take, None, None, Some(reply)),
             CaptureAction::Record(action) => self.record_requested(action, reply),
@@ -188,16 +178,6 @@ impl Shell {
     pub(super) fn capture_stop(&mut self) {
         self.capture.toolbar.hide();
         let effects = self.capture.machine.cancel_all();
-        self.capture_effects(effects);
-    }
-
-    pub(super) fn captured(&mut self, path: Option<&str>) {
-        let effects = self.capture.machine.captured(path, Instant::now());
-        // A niri that answers its requests says there what came late; this
-        // event may be about a picture that is still being read.
-        if let (Some(path), true, false) = (path, effects.is_empty(), self.niri_features.result) {
-            files::remove_late(runtime().as_deref(), Path::new(path));
-        }
         self.capture_effects(effects);
     }
 
@@ -237,15 +217,6 @@ impl Shell {
                 self.capture_effects(effects);
             }
             CaptureMsg::Result(ticket, result) => self.capture_result(ticket, &result),
-            CaptureMsg::PickerUp(ticket) => {
-                if self.capture.machine.choosing(ticket) {
-                    self.capture.sentinel.watch();
-                }
-            }
-            CaptureMsg::PickerGone => {
-                self.capture.machine.picker_gone(Instant::now());
-                self.capture_effects(Vec::new());
-            }
             CaptureMsg::Tick => {
                 // The source is gone once it has run.
                 self.capture.timer = None;
@@ -257,7 +228,7 @@ impl Shell {
         }
     }
 
-    /// A patched niri's answer.
+    /// niri's answer.
     fn capture_result(&mut self, ticket: u64, result: &ShotResult) {
         log::debug!("screen capture {ticket}: niri answers {result:?}");
         if matches!(result, ShotResult::Failed { .. }) {
@@ -284,9 +255,6 @@ impl Shell {
                 Effect::Shoot(job) => self.capture_clear(job),
                 Effect::Done(job, target, outcome) => self.capture_done(job, target, outcome),
             }
-        }
-        if !self.capture.machine.picker_up() {
-            self.capture.sentinel.hide();
         }
         if let Some(timer) = self.capture.timer.take() {
             timer.remove();
@@ -371,20 +339,14 @@ impl Shell {
                 return;
             }
         };
-        let features = self.niri_features;
-        let copy = !features.copy_option
-            || job
-                .take
-                .copy
-                .unwrap_or(self.config.capture.copy_to_clipboard);
+        let copy = job
+            .take
+            .copy
+            .unwrap_or(self.config.capture.copy_to_clipboard);
         job.take.copy = Some(copy);
-        let effects = self.capture.machine.shooting(
-            job.clone(),
-            target.clone(),
-            features.result,
-            Instant::now(),
-        );
-        self.capture_effects(effects);
+        self.capture
+            .machine
+            .shooting(job.clone(), target.clone(), Instant::now());
 
         let (niri, input) = (self.niri.clone(), self.input.clone());
         let elsewhere = job.output.clone().filter(|output| {
@@ -409,12 +371,9 @@ impl Shell {
                 };
                 let asked = elsewhere
                     .map_or(Ok(()), |output| niri.focus_output(&output))
-                    .and_then(|()| niri.screenshot(&screenshot, features));
+                    .and_then(|()| niri.screenshot(&screenshot));
                 let message = match asked {
-                    Ok(Some(result)) => CaptureMsg::Result(job.ticket, result),
-                    // niri answers once its picker is up, or will not be.
-                    Ok(None) if mode == CaptureMode::Region => CaptureMsg::PickerUp(job.ticket),
-                    Ok(None) => return,
+                    Ok(result) => CaptureMsg::Result(job.ticket, result),
                     Err(error) => CaptureMsg::Refused(job.ticket, format!("niri: {error}")),
                 };
                 let _ = input.send(Msg::Capture(message));
@@ -449,15 +408,8 @@ impl Shell {
 
     /// niri took the picture and wrote no file.
     fn capture_unwritten(&mut self, job: &Job, target: &Target) {
-        let path = Path::new(&target.path);
-        let partial = files::remove_partial(path);
-        let writable = path
-            .parent()
-            .is_some_and(|dir| files::writable(dir).is_ok());
-        // Ctrl+C in the picker copies without saving. A failed write reads the
-        // same, unless the disk shows it or niri tells them apart.
-        let failed = !self.niri_features.result && (partial || !writable);
-        if job.take.mode != CaptureMode::Region || failed {
+        files::remove_partial(Path::new(&target.path));
+        if job.take.mode != CaptureMode::Region {
             let why = if job.take.copy == Some(false) {
                 "the picture could not be saved"
             } else {

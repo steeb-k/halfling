@@ -43,7 +43,7 @@ jobs:
           keep="${XDG_STATE_HOME:-$HOME/.local/state}/halfling-builds"
           mkdir -p "$keep/$COMMIT"
           nix build --print-build-logs --out-link "$keep/$COMMIT/result" \
-            .#halfling .#niri-halfling .#niri-stock \
+            .#halfling .#niri-halfling \
             .#plymouth-theme .#plymouth-theme-light \
             .#nixosConfigurations.vm.config.system.build.toplevel
           touch "$keep/$COMMIT"

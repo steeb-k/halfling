@@ -146,6 +146,15 @@ let
   };
 in
 {
+  imports = [
+    (lib.mkRemovedOptionModule [
+      "programs"
+      "halfling"
+      "niri"
+      "patched"
+    ] "Only halfling's patched niri is supported; remove this line.")
+  ];
+
   options.programs.halfling = {
     enable = lib.mkEnableOption "halfling, a desktop shell for niri";
 
@@ -170,22 +179,9 @@ in
       '';
     };
 
-    niri.patched = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        Whether the session and the login screen run niri with halfling's
-        patches (see {file}`nix/niri`), which add what some screen capture and
-        touchpad gesture options need. niri is then built from source, which on
-        the first install takes about 9 minutes and 5 GiB of memory. With
-        `false` it is niri without them, of the same release; halfling works
-        on that too.
-      '';
-    };
-
     niri.package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage (if cfg.niri.patched then ./niri/package.nix else ./niri/stock.nix) { };
+      default = pkgs.callPackage ./niri/package.nix { };
       defaultText = lib.literalExpression "niri, as halfling's flake builds it";
       description = ''
         The niri that {option}`programs.niri.package` defaults to. From

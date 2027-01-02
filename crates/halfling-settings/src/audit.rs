@@ -277,8 +277,6 @@ fn sample() -> Config {
             window_rules: d.niri.window_rules,
             terminal_blur: None,
             overview_search: false,
-            maximize_request: false,
-            window_memory: false,
         },
     }
 }

@@ -14,11 +14,12 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      inherit (import ./nix/packages.nix pkgs) niri-stock halfling niri-halfling;
+      inherit (import ./nix/packages.nix pkgs) halfling niri-halfling;
+      # For `niri validate`, in the dev shell.
+      niri-stock = pkgs.callPackage ./nix/niri/stock.nix { };
       # The NixOS module, with this flake's builds as the default packages.
       halflingModule =
         {
-          config,
           lib,
           pkgs,
           ...
@@ -29,9 +30,7 @@
         {
           imports = [ ./nix/module.nix ];
           programs.halfling.package = lib.mkDefault built.halfling;
-          programs.halfling.niri.package = lib.mkDefault (
-            if config.programs.halfling.niri.patched then built.niri-halfling else built.niri-stock
-          );
+          programs.halfling.niri.package = lib.mkDefault built.niri-halfling;
         };
       # The host's fontconfig setup plus IBM Plex, which the host may not have.
       devFonts = pkgs.writeText "halfling-fonts.conf" ''
@@ -58,7 +57,7 @@
       };
 
       packages.${system} = {
-        inherit halfling niri-halfling niri-stock;
+        inherit halfling niri-halfling;
         default = halfling;
         # The boot splash with the default accent, as the module builds it.
         plymouth-theme = pkgs.callPackage ./nix/plymouth/theme.nix { inherit halfling; };
@@ -81,7 +80,6 @@
             pkgs
             halflingModule
             niri-halfling
-            niri-stock
             ;
           inherit (nixpkgs) lib;
           inherit (nixpkgs.lib) nixosSystem;
@@ -109,7 +107,7 @@
             same = name: plain.${name}.outPath == self.packages.${system}.${name}.outPath;
           in
           assert nixpkgs.lib.assertMsg (
-            same "halfling" && same "niri-halfling" && same "niri-stock"
+            same "halfling" && same "niri-halfling"
           ) "default.nix builds something else than the flake does";
           pkgs.emptyFile;
         # The tests again, with the patched niri validating what only it takes.

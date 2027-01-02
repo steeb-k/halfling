@@ -114,6 +114,8 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|_| {
         gtk::Window::set_default_icon_name(halfling_config::logo::ICON_NAME);
+        // One line in the log if this niri lacks the patches; nothing else changes.
+        std::thread::spawn(|| halfling_niri::Niri::from_env().verify_patched());
     });
     app.connect_command_line(
         |app, command_line| match requested(&command_line.arguments()) {

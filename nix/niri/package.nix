@@ -10,8 +10,7 @@ let
 in
 assert lib.assertMsg (stock.version == release) ''
   halfling's niri patches are written for niri ${release}, but nixpkgs ships niri
-  ${stock.version}. Carry nix/niri/patches forward and change nix/niri/release.nix,
-  or set programs.halfling.niri.patched = false to run niri without them.
+  ${stock.version}. Carry nix/niri/patches forward and change nix/niri/release.nix.
 '';
 stock.overrideAttrs (old: {
   patches =

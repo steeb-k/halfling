@@ -40,7 +40,7 @@ fn everything() -> Gestures {
 #[test]
 fn every_entry_is_written_and_escaped() {
     let gestures = everything();
-    let text = file(&gestures, false, false);
+    let text = file(&gestures);
     let document = knuffel::parse_ast::<knuffel::span::Span>("t.kdl", &text)
         .unwrap_or_else(|error| panic!("{error:?}\n{text}"));
     let swipes = document.nodes[0].children().next().unwrap();
@@ -88,11 +88,17 @@ fn off_is_empty_and_bad_entries_are_left_out() {
         enabled: false,
         ..Gestures::default()
     };
-    assert_eq!(file(&gestures, false, false), HEADER);
+    // Off, swipes are still held back on a locked session.
+    let text = file(&gestures);
+    assert!(
+        text.starts_with(HEADER) && text.contains("locked-only"),
+        "{text}"
+    );
+    assert!(!text.contains("app "), "{text}");
     gestures.enabled = true;
     gestures.apps[0].enabled = false;
     gestures.apps[1].app_id = Some(TextMatch::new(TextKind::Regex, "("));
-    let text = file(&gestures, false, false);
+    let text = file(&gestures);
     assert!(
         !text.contains("Web Browsers") && !text.contains("Files"),
         "{text}"
@@ -101,14 +107,14 @@ fn off_is_empty_and_bad_entries_are_left_out() {
 }
 
 #[test]
-fn locked_swipes_are_the_volume_keys_where_niri_can() {
+fn locked_swipes_are_the_volume_keys() {
     let gestures = Gestures {
         layout: GestureLayout::FourWindow,
         distance: 120,
         lock_repeat_distance: 60,
         ..Gestures::default()
     };
-    let text = file(&gestures, true, false);
+    let text = file(&gestures);
     let locked = &text[text.find("locked {").expect("a locked block")..];
     let lines: Vec<_> = locked.lines().take(5).map(str::trim).collect();
     assert_eq!(
@@ -120,25 +126,23 @@ fn locked_swipes_are_the_volume_keys_where_niri_can() {
             "repeat-distance 60",
         ]
     );
-    // A niri without the patch would refuse the whole section.
-    assert!(!file(&gestures, false, false).contains("locked"));
     let off = Gestures {
         lock_volume: false,
         ..gestures
     };
-    assert!(!file(&off, true, false).contains("locked"));
+    assert!(!file(&off).contains("locked"));
 }
 
 /// Needs a patched niri on `PATH`, as in the flake's `halfling-patched-niri`
 /// check; passes without looking otherwise.
 #[test]
 fn the_patched_niri_takes_what_is_written() {
-    if !understood(&validate_with_niri) {
+    if !patched_niri_on_path() {
         eprintln!("no patched niri; not validated");
         return;
     }
     let scratch = Scratch::new().unwrap();
-    let text = file(&everything(), lock_understood(&validate_with_niri), false);
+    let text = file(&everything());
     assert_eq!(
         scratch.ask(&text, &validate_with_niri),
         Some(Validation::Valid),

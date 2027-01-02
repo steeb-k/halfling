@@ -174,9 +174,6 @@ fn list(config: &Config, json: bool) -> ExitCode {
     for (at, app) in gestures.apps.iter().enumerate() {
         println!("{}", line(at + 1, app));
     }
-    if !halfling_niri::gestures::supported() {
-        eprintln!("note: this niri has no gesture patches, so none of this applies");
-    }
     ExitCode::SUCCESS
 }
 

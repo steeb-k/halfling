@@ -61,9 +61,8 @@ Add the line to `configuration.nix` with `= true;`, and rebuild.
 | `programs.halfling.greeter.enable` | halfling's login screen, in place of yours; do this last, and turn GDM (or SDDM, LightDM) off |
 | `programs.halfling.plymouth.enable` | the boot splash; see below |
 
-niri has halfling's patches by default, which the touchpad gestures and some
-screen capture options need. `programs.halfling.niri.patched = false;` gives niri
-without them, of the same release.
+niri is always built with halfling's patches, which the touchpad gestures and some
+screen capture options need. Only the patched niri is supported.
 
 The login screen's settings can be changed in the settings application, after it
 asks for an administrator. They are kept in `/var/lib/halfling/config.toml`, which is

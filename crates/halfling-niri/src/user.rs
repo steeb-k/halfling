@@ -224,6 +224,10 @@ mod tests {
 
     #[test]
     fn niri_judges_shortcuts_before_they_are_saved() {
+        if !crate::gestures::patched_niri_on_path() {
+            eprintln!("skipped: no patched niri on PATH");
+            return;
+        }
         let mut niri = Niri::default();
         assert_eq!(check_config_with_niri(&niri), Ok(()));
         niri.binds = shortcuts::added(

@@ -4,13 +4,12 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::glib;
 use halfling_config::RECORDING_LIMITS;
 use halfling_config::capture::Dirs;
 use halfling_config::edit::Scalar;
 use halfling_config::shortcuts::{Action, Binds};
 use halfling_config::{Capture, Config};
-use halfling_niri::Niri;
 
 use crate::bind::{Choice, Group, Kind, Options, Setting};
 use crate::store::Store;
@@ -114,7 +113,7 @@ pub const SETTINGS: &[Setting] = &[
             get: |config| config.capture.hide_notifications,
         },
     },
-    // Last: shown only with a niri that can leave the copy out.
+    // Last: it goes with the screenshots.
     Setting {
         key: &["capture", "copy_to_clipboard"],
         title: "Copy to clipboard",
@@ -184,7 +183,6 @@ pub struct Page {
     /// Says that the user's own niri file decides.
     overridden: adw::PreferencesGroup,
     override_row: adw::ActionRow,
-    copy_row: adw::PreferencesRow,
     group: Rc<Group>,
     recordings: Rc<Group>,
 }
@@ -212,12 +210,6 @@ impl Page {
                 .set_subtitle(&glib::markup_escape_text(says));
         }
         self.overridden.set_visible(users.is_some());
-        let copy_row = self.copy_row.clone();
-        glib::spawn_future_local(async move {
-            let asked = gio::spawn_blocking(|| Niri::from_env().features()).await;
-            let can = matches!(asked, Ok(Ok(features)) if features.copy_option);
-            copy_row.set_visible(can);
-        });
     }
 }
 
@@ -247,8 +239,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
     group.add(SETTINGS[0]);
     let name = group.add(SETTINGS[1]);
     add_example(&group, &name, false);
-    let copy_row = group.add(SETTINGS[SETTINGS.len() - 1]);
-    copy_row.set_visible(false);
+    group.add(SETTINGS[SETTINGS.len() - 1]);
 
     let recordings = Group::new(store, "Recordings", written);
     recordings.add(SETTINGS[2]);
@@ -288,7 +279,6 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
         key_rows,
         overridden,
         override_row,
-        copy_row,
         group,
         recordings,
     };

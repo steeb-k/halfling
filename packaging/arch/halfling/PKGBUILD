@@ -21,7 +21,7 @@ depends=(
   hwdata webp-pixbuf-loader xkeyboard-config
   # Programs and services that features of halfling use
   at-spi2-core bash coreutils curl dnsmasq ffmpeg fish greetd greetd-agreety gvfs kitty nautilus networkmanager
-  niri pipewire-pulse polkit polkit-gnome power-profiles-daemon sed shadow starship
+  niri-halfling pipewire-pulse polkit polkit-gnome power-profiles-daemon sed shadow starship
   systemd udisks2 upower wf-recorder wl-clipboard xdg-terminal-exec xdg-utils
 )
 makedepends=(git pkgconf rust)
@@ -108,6 +108,7 @@ package() {
   # The prompt for fish, and what starts fish in kitty.
   install -Dm644 data/fish/halfling.fish "$pkgdir/usr/share/fish/vendor_conf.d/halfling.fish"
   install -Dm644 data/kitty.conf "$pkgdir/etc/xdg/kitty/kitty.conf"
+  install -Dm644 data/xdg-terminals.list "$pkgdir/etc/xdg/xdg-terminals.list"
   install -Dm755 -t "$pkgdir/usr/lib/halfling" data/halfling-greeter-recover
   # Run as root through pkexec by the settings application; the polkit action names this path.
   install -Dm755 -t "$pkgdir/usr/lib/halfling" target/release/halfling-login-helper

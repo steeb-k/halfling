@@ -5,7 +5,6 @@
 # with this repository added as the channel `halfling`. See
 # packaging/nixos/README.md.
 {
-  config,
   lib,
   pkgs,
   ...
@@ -18,7 +17,5 @@ in
 {
   imports = [ ../nix/module.nix ];
   programs.halfling.package = lib.mkDefault built.halfling;
-  programs.halfling.niri.package = lib.mkDefault (
-    if config.programs.halfling.niri.patched then built.niri-halfling else built.niri-stock
-  );
+  programs.halfling.niri.package = lib.mkDefault built.niri-halfling;
 }

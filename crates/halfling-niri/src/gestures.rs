@@ -88,24 +88,16 @@ fn section(gestures: &Gestures, apps: Vec<String>) -> String {
     block("gestures", &[block("swipes", &body)])
 }
 
-/// The section that holds the lock screen's swipes back and leaves unlocked
-/// ones as niri has them.
-const LOCKED_ONLY: &str = "gestures {\n    swipes {\n        locked-only\n    }\n}\n";
-
-/// `halfling/gestures.kdl` for a niri that has the patches, `lock` saying
-/// whether it has the one for locked swipes too, and `lock_only` whether it has
-/// the one that lets gesture settings be off without losing that. An entry that
-/// is off, or whose expression cannot be one, is left out.
-pub(crate) fn file(gestures: &Gestures, lock: bool, lock_only: bool) -> String {
+/// `halfling/gestures.kdl`. An entry that is off, or whose expression cannot be
+/// one, is left out.
+pub(crate) fn file(gestures: &Gestures) -> String {
     let mut text = HEADER.to_owned();
     if !gestures.enabled {
-        if lock && lock_only {
-            let mut body = vec!["locked-only".to_owned()];
-            if gestures.lock_volume {
-                body.push(locked(gestures));
-            }
-            text.push_str(&block("gestures", &[block("swipes", &body)]));
+        let mut body = vec!["locked-only".to_owned()];
+        if gestures.lock_volume {
+            body.push(locked(gestures));
         }
+        text.push_str(&block("gestures", &[block("swipes", &body)]));
         return text;
     }
     let mut apps = vec![test_entry(gestures.distance)];
@@ -116,7 +108,7 @@ pub(crate) fn file(gestures: &Gestures, lock: bool, lock_only: bool) -> String {
             .filter(|app| app.enabled && app.expression_error().is_none())
             .map(|app| entry(app, gestures.distance)),
     );
-    if lock && gestures.lock_volume {
+    if gestures.lock_volume {
         apps.push(locked(gestures));
     }
     text.push_str(&section(gestures, apps));
@@ -155,33 +147,18 @@ pub(crate) fn ask(text: &str, validate: &dyn Fn(&Path) -> Validation) -> Option<
     Scratch::new().ok()?.ask(text, validate)
 }
 
-/// Whether this niri takes the section at all, asked of `niri validate`.
-pub fn understood(validate: &dyn Fn(&Path) -> Validation) -> bool {
-    let answer = Scratch::new().map(|scratch| scratch.ask("gestures { swipes; }\n", validate));
-    matches!(answer, Ok(Some(Validation::Valid)))
+/// Whether the niri on `PATH` is the patched one, for tests that need it to
+/// validate what only it takes (the flake's `halfling-patched-niri` check has
+/// one).
+pub fn patched_niri_on_path() -> bool {
+    let answer = ask(IGNORE_ALL, &validate_with_niri);
+    matches!(answer, Some(Validation::Valid))
 }
 
-/// Whether this niri takes what concerns locked swipes, asked of `niri
-/// validate`.
-pub fn lock_understood(validate: &dyn Fn(&Path) -> Validation) -> bool {
-    let answer = Scratch::new().map(|scratch| scratch.ask(IGNORE_ALL, validate));
-    matches!(answer, Ok(Some(Validation::Valid)))
-}
-
-/// Whether this niri takes `locked-only`, asked of `niri validate`.
-pub fn lock_only_understood(validate: &dyn Fn(&Path) -> Validation) -> bool {
-    let answer = Scratch::new().map(|scratch| scratch.ask(LOCKED_ONLY, validate));
-    matches!(answer, Ok(Some(Validation::Valid)))
-}
-
-/// Why niri would not take this entry, asked before it is saved. Where niri has
-/// no patches to ask, only the expression is looked at.
+/// Why niri would not take this entry, asked before it is saved.
 pub fn check(app: &GestureApp, validate: &dyn Fn(&Path) -> Validation) -> Result<(), String> {
     if let Some(error) = app.expression_error() {
         return Err(error);
-    }
-    if !understood(validate) {
-        return Ok(());
     }
     let gestures = Gestures::default();
     let text = section(&gestures, vec![entry(app, gestures.distance)]);
@@ -208,31 +185,6 @@ pub fn rejected(
         .filter(|(_, app)| app.enabled)
         .filter_map(|(at, app)| check(app, validate).err().map(|error| (at, error)))
         .collect()
-}
-
-/// Whether the niri that will read the files has the gesture patches: what the
-/// running one says, and if none can be asked, what `niri validate` takes.
-pub fn supported() -> bool {
-    match Niri::from_env().features() {
-        Ok(features) => features.swipes,
-        Err(_) => understood(&validate_with_niri),
-    }
-}
-
-/// [`supported`], for the patch that ignores swipes on a locked session.
-pub fn lock_supported() -> bool {
-    match Niri::from_env().features() {
-        Ok(features) => features.swipe_lock,
-        Err(_) => lock_understood(&validate_with_niri),
-    }
-}
-
-/// [`supported`], for the patch behind `locked-only`.
-pub fn lock_only_supported() -> bool {
-    match Niri::from_env().features() {
-        Ok(features) => features.swipe_lock_only,
-        Err(_) => lock_only_understood(&validate_with_niri),
-    }
 }
 
 /// What the `user.kdl` in niri's directory `dir` says about the touchpad, one

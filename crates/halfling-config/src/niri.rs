@@ -40,13 +40,6 @@ pub struct Niri {
     /// never read.
     #[serde(skip)]
     pub overview_search: bool,
-    /// The niri that reads the files takes what `window.maximize_keeps_border`
-    /// asks for. Set by the generator, never read.
-    #[serde(skip)]
-    pub maximize_request: bool,
-    /// And what `window.remember_size` asks for.
-    #[serde(skip)]
-    pub window_memory: bool,
 }
 
 impl Default for Niri {
@@ -65,8 +58,6 @@ impl Default for Niri {
             window_rules: Vec::new(),
             terminal_blur: None,
             overview_search: false,
-            maximize_request: false,
-            window_memory: false,
         }
     }
 }

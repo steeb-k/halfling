@@ -69,7 +69,7 @@ struct View {
     syncing: Cell<bool>,
     natural_scroll: Cell<bool>,
     /// Whether the config copies, where niri can be told not to.
-    copy: Cell<Option<bool>>,
+    copy: Cell<bool>,
     /// How far two fingers have moved toward the person in this gesture.
     swiped: Cell<f64>,
     monitor: RefCell<Option<gdk::Monitor>>,
@@ -127,11 +127,10 @@ impl View {
         self.menu.pointer.set_active(options.pointer);
         self.menu.save.set_active(options.save);
         self.menu.save.set_visible(!recording);
-        let copy = self.copy.get();
         self.menu
             .copy
-            .set_active(options.copy.or(copy).unwrap_or(true));
-        self.menu.copy.set_visible(!recording && copy.is_some());
+            .set_active(options.copy.unwrap_or(self.copy.get()));
+        self.menu.copy.set_visible(!recording);
         // A window keeps its size when what is in it gets smaller.
         self.window.set_default_size(-1, -1);
         self.syncing.set(false);
@@ -383,7 +382,7 @@ impl Toolbar {
             frame_rate: Cell::new(30),
             syncing: Cell::default(),
             natural_scroll: Cell::new(true),
-            copy: Cell::default(),
+            copy: Cell::new(true),
             swiped: Cell::default(),
             monitor: RefCell::default(),
         });
@@ -564,7 +563,7 @@ impl Toolbar {
         monitor: Option<&gdk::Monitor>,
         natural_scroll: bool,
         frame_rate: u32,
-        copy: Option<bool>,
+        copy: bool,
         recording: bool,
     ) {
         let view = &self.0;

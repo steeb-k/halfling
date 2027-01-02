@@ -5,8 +5,8 @@ without changing the login or lock setup you already have. NixOS users do not
 need this: see `nixos/README.md`.
 
 `arch/halfling/` builds halfling for Arch Linux. `arch/niri-halfling/` builds
-niri with halfling's patches, in place of Arch's `niri`. This is the recommended
-install: the touchpad gestures and some screen capture options need the patches.
+niri with halfling's patches, in place of Arch's `niri`; `arch/halfling/` depends on it
+by name, so pacman replaces an installed `niri`. Only the patched niri is supported.
 
 ```sh
 cd packaging/arch/niri-halfling
@@ -16,8 +16,6 @@ makepkg -si
 ```
 
 Building niri takes about 9 minutes and 5 GiB of memory, more on a slower machine.
-To keep Arch's `niri` instead, build only `arch/halfling/`; halfling works on it,
-without those additions.
 
 halfling is written for niri 26.12.
 

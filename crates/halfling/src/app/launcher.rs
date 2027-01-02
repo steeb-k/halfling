@@ -65,8 +65,7 @@ impl Shell {
 
     /// Has the launcher wait for typing while niri would hand a typed key on.
     pub(super) fn sync_standby(&mut self) {
-        // Only the patched niri keeps a password out of the search.
-        let set = self.config.launcher.overview_search && self.niri_features.overview_guard;
+        let set = self.config.launcher.overview_search;
         // An open launcher would take what is typed over the overview and stay
         // hidden by it. It goes, with what was typed, and the typing that follows
         // opens it again as for any closed launcher. Before the rest, which then

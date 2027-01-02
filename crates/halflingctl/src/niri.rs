@@ -43,23 +43,13 @@ pub fn run(command: NiriCommand) -> ExitCode {
                 ..Request::default()
             };
             let report = match &out {
-                Some(dir) => {
-                    let request = Request {
-                        swipes: halfling_niri::gestures::supported(),
-                        swipe_lock: halfling_niri::gestures::lock_supported(),
-                        swipe_lock_only: halfling_niri::gestures::lock_only_supported(),
-                        maximize_request: halfling_niri::maximize::supported(),
-                        window_memory: halfling_niri::memory::supported(),
-                        ..request
-                    };
-                    generate(
-                        &loaded,
-                        dir,
-                        request,
-                        &halfling_niri::computer_keyboard,
-                        &validate_with_niri,
-                    )
-                }
+                Some(dir) => generate(
+                    &loaded,
+                    dir,
+                    request,
+                    &halfling_niri::computer_keyboard,
+                    &validate_with_niri,
+                ),
                 None => apply(&loaded, &paths, "halflingctl", request),
             };
             describe(&report, dry_run)

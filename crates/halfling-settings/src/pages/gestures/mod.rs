@@ -30,38 +30,29 @@ use crate::store::Store;
 
 /// What the page was last drawn from: the patches, the lock group and whether
 /// it works with gestures off.
-type Shown = (Option<bool>, bool, Gestures);
+type Shown = Gestures;
 
 /// The two ways round.
 const LAYOUTS: [GestureLayout; 2] = [GestureLayout::ThreeWindow, GestureLayout::FourWindow];
 
 /// The fixed swipes, as title and subtitle.
-fn fixed(layout: Option<GestureLayout>) -> Vec<(String, &'static str)> {
-    let (window, app) = match layout {
-        Some(layout) => (layout.window_fingers(), Some(layout.app_fingers())),
-        None => (3, None),
-    };
-    let mut rows = vec![
+fn fixed(layout: GestureLayout) -> Vec<(String, &'static str)> {
+    let (window, app) = (layout.window_fingers(), layout.app_fingers());
+    vec![
         (
             format!("{window} fingers, left or right"),
             "Move through the columns",
         ),
         (format!("{window} fingers, up or down"), "Change workspace"),
-    ];
-    match app {
-        Some(app) => {
-            rows.push((
-                format!("{app} fingers, up or down"),
-                "Open or close the overview",
-            ));
-            rows.push((
-                format!("{app} fingers, left or right"),
-                "The focused app, as below",
-            ));
-        }
-        None => rows.push(("4 fingers, up or down".into(), "Open or close the overview")),
-    }
-    rows
+        (
+            format!("{app} fingers, up or down"),
+            "Open or close the overview",
+        ),
+        (
+            format!("{app} fingers, left or right"),
+            "The focused app, as below",
+        ),
+    ]
 }
 
 /// Why a chord is refused, from the config as it is now.
@@ -139,22 +130,13 @@ pub struct Page {
     pub widget: adw::ToastOverlay,
     store: Rc<Store>,
     written: Rc<dyn Fn()>,
-    /// Whether niri has the patches; `None` until it has been asked, and when
-    /// it cannot be.
-    patched: Cell<Option<bool>>,
-    /// Whether it can also ignore swipes on a locked session.
-    locks: Cell<bool>,
-    unpatched: adw::PreferencesGroup,
     layout: adw::ComboRow,
     fixed: gtk::ListBox,
-    options: adw::PreferencesGroup,
     swap: adw::SwitchRow,
     distance: adw::SpinRow,
     indicator: adw::SwitchRow,
-    lock: adw::PreferencesGroup,
     lock_volume: adw::SwitchRow,
     lock_distance: adw::SpinRow,
-    apps: adw::PreferencesGroup,
     buttons: gtk::Box,
     own: gtk::ListBox,
     test: Rc<TestArea>,
@@ -184,12 +166,6 @@ impl Page {
             body.append(&group);
             group
         };
-
-        let unpatched = group(
-            "Gestures are not available",
-            "Choosing what fingers do, and swipes for apps, need halfling's patched niri \
-             (programs.halfling.niri.patched). The touchpad settings below work without it.",
-        );
 
         let swipes = group("Swipes", "");
         let fixed = boxed();
@@ -279,19 +255,13 @@ impl Page {
             widget,
             store: store.clone(),
             written,
-            patched: Cell::default(),
-            locks: Cell::default(),
-            unpatched,
             layout,
             fixed,
-            options,
             swap,
             distance,
             indicator,
-            lock,
             lock_volume,
             lock_distance,
-            apps,
             buttons,
             own,
             test,
@@ -396,27 +366,10 @@ impl Page {
         self.fill();
     }
 
-    /// Asks niri what it offers, and follows the files.
+    /// Follows the files and what niri reports of swipes.
     pub fn refresh(self: &Rc<Self>) {
         self.fill();
-        let weak = Rc::downgrade(self);
-        shell::background(
-            || {
-                Niri::from_env()
-                    .features()
-                    .map(|f| (f.swipes, f.swipe_progress, f.swipe_lock))
-                    .ok()
-            },
-            move |features| {
-                let Some(page) = weak.upgrade() else { return };
-                page.patched.set(features.map(|f| f.0));
-                page.locks.set(features.is_some_and(|f| f.2));
-                if features.is_some_and(|f| f.1) {
-                    page.test.watch();
-                }
-                page.fill();
-            },
-        );
+        self.test.watch();
     }
 
     /// Makes the page anew, if what it shows has changed.
@@ -425,25 +378,12 @@ impl Page {
         if self.busy.get() {
             return;
         }
-        let patched = self.patched.get();
         let gestures = self.gestures();
-        let locks = self.locks.get();
-        let now = (patched, locks, gestures.clone());
-        if self.shown.borrow().as_ref() == Some(&now) {
+        if self.shown.borrow().as_ref() == Some(&gestures) {
             return;
         }
-        self.shown.replace(Some(now));
+        self.shown.replace(Some(gestures.clone()));
 
-        // Only a niri known to be without the patches hides them.
-        let patched = patched != Some(false);
-        self.unpatched.set_visible(!patched);
-        for group in [&self.options, &self.apps, &self.test.widget] {
-            group.set_visible(patched);
-        }
-
-        // The swipes stay listed; only the choice needs the patches.
-        self.layout.set_visible(patched);
-        self.lock.set_visible(locks);
         self.lock_distance.set_sensitive(gestures.lock_volume);
 
         self.syncing.set(true);
@@ -462,8 +402,7 @@ impl Page {
         while let Some(old) = self.fixed.row_at_index(1) {
             self.fixed.remove(&old);
         }
-        let layout = patched.then_some(gestures.layout);
-        for (title, subtitle) in fixed(layout) {
+        for (title, subtitle) in fixed(gestures.layout) {
             self.fixed.append(&row(&title, subtitle));
         }
 
@@ -757,11 +696,10 @@ mod tests {
 
     #[test]
     fn the_fixed_swipes_follow_the_layout() {
-        let three = fixed(Some(GestureLayout::ThreeWindow));
+        let three = fixed(GestureLayout::ThreeWindow);
         assert!(three[0].0.starts_with('3') && three[3].0.starts_with('4'));
-        let four = fixed(Some(GestureLayout::FourWindow));
+        let four = fixed(GestureLayout::FourWindow);
         assert!(four[0].0.starts_with('4') && four[3].0.starts_with('3'));
-        assert_eq!(fixed(None).len(), 3);
     }
 
     #[test]
