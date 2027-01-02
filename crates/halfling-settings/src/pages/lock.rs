@@ -1,4 +1,4 @@
-//! The lock screen: how it is unlocked.
+//! The lock screen, how it is unlocked, and below it the login screen.
 
 use std::rc::Rc;
 
@@ -84,6 +84,8 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let enrolled = biometrics::Biometrics::new(&page, move || again());
 
     let mut view = View::groups(&page, vec![unlocking]);
+    // Below, and locked on its own: the rows above never wait for it.
+    super::login::add(&page, &mut view, store);
     // Asks again. Nothing is claimed by asking.
     view.also_refresh(move || {
         probe();

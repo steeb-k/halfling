@@ -22,7 +22,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ),
     (
         "wallpaper.use_on_login",
-        "the login screen reads the system's file alone: the switch is on the Login Screen page",
+        "the login screen reads the system's file alone: the switch is on the Lock and login page",
     ),
     (
         "wallpaper.path",

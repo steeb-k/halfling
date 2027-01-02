@@ -32,11 +32,10 @@ pub struct Computer {
 /// sets something else. `read` is asked only then; without an answer, or with
 /// no layout in it, `keyboard` stays as it was.
 ///
-/// The computer's options come first, then `keyboard`'s. A model set in
-/// `keyboard` stands.
+/// The computer's options come first, then `keyboard`'s. The model is always
+/// the computer's.
 pub fn fill(keyboard: &mut Keyboard, read: &dyn Fn() -> Option<Computer>) {
-    let sets_something =
-        !(keyboard.variant.is_empty() && keyboard.options.is_empty() && keyboard.model.is_empty());
+    let sets_something = !(keyboard.variant.is_empty() && keyboard.options.is_empty());
     if !keyboard.layout.is_empty() || !sets_something {
         return;
     }
@@ -46,9 +45,7 @@ pub fn fill(keyboard: &mut Keyboard, read: &dyn Fn() -> Option<Computer>) {
     keyboard.options = merged(&computer.options, &keyboard.options);
     keyboard.layout = computer.layout;
     keyboard.variant = computer.variant;
-    if keyboard.model.is_empty() {
-        keyboard.model = computer.model;
-    }
+    keyboard.model = computer.model;
 }
 
 /// `theirs` followed by `ours`, each once.
@@ -195,16 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_variant_or_model_alone_counts_as_set() {
-        let mut model = keyboard("", "");
-        model.model = "pc104".into();
-        let found = filled(model, Some(german()));
-        assert_eq!(
-            (found.layout.as_str(), found.model.as_str()),
-            ("de,us", "pc104")
-        );
-        assert_eq!(found.options, german().options);
-
+    fn a_variant_alone_counts_as_set() {
         let mut variant = keyboard("", "");
         variant.variant = "dvorak".into();
         let found = filled(variant, Some(german()));

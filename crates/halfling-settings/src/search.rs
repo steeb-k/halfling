@@ -39,8 +39,7 @@ fn related(page: SettingsPage) -> &'static str {
         SettingsPage::Gestures => "trackpad swipe fingers tap scrolling",
         SettingsPage::Mouse => "cursor speed acceleration scrolling",
         SettingsPage::Sound => "audio volume speakers microphone output input",
-        SettingsPage::Lock => "password fingerprint face security",
-        SettingsPage::Login => "greeter users password",
+        SettingsPage::Lock => "password fingerprint face security login greeter users",
         SettingsPage::Network => {
             "wifi wi-fi wireless internet ethernet wired vpn wireguard hotspot airplane metered"
         }
@@ -360,14 +359,9 @@ mod tests {
         assert_eq!(called("lock"), [SettingsPage::Lock]);
         assert_eq!(called("SCREEN cap"), [SettingsPage::Capture]);
         let screens = called("screen");
-        assert_eq!(screens.len(), 3);
-        for page in [
-            SettingsPage::Capture,
-            SettingsPage::Lock,
-            SettingsPage::Login,
-        ] {
-            assert!(screens.contains(&page));
-        }
+        assert_eq!(screens, [SettingsPage::Capture]);
+        // The login screen is on the page of the lock screen.
+        assert_eq!(called("login"), [SettingsPage::Lock]);
         // Not from the middle of a word, and not for nothing.
         assert!(called("board").is_empty());
         assert!(called(" - ").is_empty());

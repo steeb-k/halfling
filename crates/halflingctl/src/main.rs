@@ -567,6 +567,8 @@ enum SettingsName {
     Mouse,
     Sound,
     Lock,
+    /// The old name of Lock.
+    #[value(hide = true)]
     Login,
     About,
     Network,
@@ -597,7 +599,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Mouse => Self::Mouse,
             SettingsName::Sound => Self::Sound,
             SettingsName::Lock => Self::Lock,
-            SettingsName::Login => Self::Login,
+            SettingsName::Login => Self::Lock,
             SettingsName::About => Self::About,
             SettingsName::Network => Self::Network,
             SettingsName::Bluetooth => Self::Bluetooth,

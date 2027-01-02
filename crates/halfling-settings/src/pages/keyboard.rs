@@ -66,34 +66,9 @@ pub const TYPING: &[Setting] = &[
     ),
 ];
 
-pub const ADVANCED: &[Setting] = &[
-    setting!(
-        "Key option codes",
-        "Codes from the list of key options, separated by commas",
-        Kind::Text {
-            get: |c| c.niri.input.keyboard.options.clone()
-        },
-        "niri",
-        "input",
-        "keyboard",
-        "options"
-    ),
-    setting!(
-        "Keyboard model",
-        "Leave empty unless some keys type the wrong thing",
-        Kind::Text {
-            get: |c| c.niri.input.keyboard.model.clone()
-        },
-        "niri",
-        "input",
-        "keyboard",
-        "model"
-    ),
-];
-
 pub const LAYOUT: &[&str] = &["niri", "input", "keyboard", "layout"];
 pub const VARIANT: &[&str] = &["niri", "input", "keyboard", "variant"];
-const OPTIONS: &[&str] = &["niri", "input", "keyboard", "options"];
+pub const OPTIONS: &[&str] = &["niri", "input", "keyboard", "options"];
 
 /// The option groups with a row of their own: the group, its title, what it
 /// is for, and what the row says when none is chosen.
@@ -133,7 +108,7 @@ fn computer_layouts() -> Vec<Chosen> {
 }
 
 pub fn settings() -> impl Iterator<Item = &'static Setting> {
-    [TYPING, ADVANCED].into_iter().flatten()
+    TYPING.iter()
 }
 
 /// The layout, variant and options on the page, whether `user.kdl` has its own,
@@ -238,7 +213,7 @@ impl Page {
             row.set_use_markup(false);
             row.set_title("The computer\u{2019}s layout");
             row.set_subtitle(&match (&theirs, self.computer.is_empty()) {
-                (Some(line), _) => format!("user.kdl sets the layout: {line}"),
+                (Some(line), _) => format!("Set in user.kdl, which wins: {line}"),
                 (None, true) => "Add a layout to use your own".to_owned(),
                 (None, false) => self
                     .computer
@@ -480,9 +455,6 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let typing = Group::new(store, "Typing", written.clone());
     typing.add_all(TYPING);
     page.add(&typing.widget);
-    let advanced = Group::new(store, "Advanced", written.clone());
-    advanced.add_all(ADVANCED);
-    page.add(&advanced.widget);
 
     let keyboard = Rc::new(Page {
         store: store.clone(),
@@ -525,7 +497,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     });
     keyboard.fill();
 
-    let mut view = View::groups(&page, vec![typing, advanced]);
+    let mut view = View::groups(&page, vec![typing]);
     view.also_apply(move || keyboard.fill());
     view
 }

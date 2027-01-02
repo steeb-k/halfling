@@ -309,4 +309,22 @@ mod tests {
         );
         assert_eq!(with_option(options, "compose:ralt", false), "caps:escape");
     }
+
+    #[test]
+    fn an_option_no_row_knows_survives_other_changes() {
+        let options = "made:up,caps:escape,foo";
+        assert_eq!(
+            with_choice(options, "caps", Some("caps:menu")),
+            "made:up,foo,caps:menu"
+        );
+        assert_eq!(
+            with_choice(options, "grp", Some("grp:alt_shift_toggle")),
+            "made:up,caps:escape,foo,grp:alt_shift_toggle"
+        );
+        assert_eq!(with_option(options, "caps:escape", false), "made:up,foo");
+        assert_eq!(
+            with_option(options, "x:y", true),
+            "made:up,caps:escape,foo,x:y"
+        );
+    }
 }

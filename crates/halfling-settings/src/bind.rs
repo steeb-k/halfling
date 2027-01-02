@@ -210,7 +210,7 @@ pub fn kdl_paths(key: &[&str]) -> Vec<Vec<String>> {
             "niri",
             "input",
             "keyboard",
-            "layout" | "variant" | "options" | "model",
+            "layout" | "variant" | "options",
         ] => one(&["input", "keyboard", "xkb"]),
         ["niri", "input", "keyboard", name] => one(&["input", "keyboard", name]),
         ["niri", "input", section @ ("touchpad" | "mouse"), ..] => one(&["input", section]),
@@ -1401,7 +1401,6 @@ mod tests {
                     let text = match setting.key {
                         ["wallpaper", ..] => "/srv/a.png",
                         [.., "options"] => "caps:escape",
-                        [.., "model"] => "pc105",
                         _ => "%H",
                     };
                     vec![Scalar::Text(text.into())]

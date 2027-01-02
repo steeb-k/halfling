@@ -19,7 +19,7 @@ pub mod keyboard;
 pub mod launcher;
 mod location_dialog;
 pub mod lock;
-pub mod login;
+mod login;
 pub mod mouse;
 pub mod network;
 pub mod notifications;
@@ -148,8 +148,7 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Gestures => ("Gestures and touchpad", "input-touchpad-symbolic"),
         SettingsPage::Mouse => ("Mouse and pointer", "input-mouse-symbolic"),
         SettingsPage::Sound => ("Sound and brightness", "audio-volume-high-symbolic"),
-        SettingsPage::Lock => ("Lock screen and login", "system-lock-screen-symbolic"),
-        SettingsPage::Login => ("Login screen", "system-users-symbolic"),
+        SettingsPage::Lock => ("Lock and login", "system-lock-screen-symbolic"),
         SettingsPage::About => ("About", "help-about-symbolic"),
         SettingsPage::Network => ("Network", "network-wireless-symbolic"),
         SettingsPage::Bluetooth => ("Bluetooth", "bluetooth-active-symbolic"),
@@ -179,7 +178,6 @@ pub fn section(page: SettingsPage) -> &'static str {
         SettingsPage::Displays
         | SettingsPage::Sound
         | SettingsPage::Lock
-        | SettingsPage::Login
         | SettingsPage::Network
         | SettingsPage::Bluetooth
         | SettingsPage::Power
@@ -230,14 +228,20 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
         SettingsPage::Capture => listed(capture::SETTINGS),
         SettingsPage::Keyboard => {
             let mut keys = listed(keyboard::settings());
-            keys.extend([keyboard::LAYOUT, keyboard::VARIANT].map(<[_]>::to_vec));
+            keys.extend(
+                [keyboard::LAYOUT, keyboard::VARIANT, keyboard::OPTIONS].map(<[_]>::to_vec),
+            );
             keys
         }
         SettingsPage::Gestures => gestures::keys(),
         SettingsPage::Mouse => listed(mouse::settings()),
         SettingsPage::Sound => listed(sound::settings()),
-        SettingsPage::Lock => listed(lock::settings()),
-        SettingsPage::Login => login::KEYS.map(<[_]>::to_vec).into(),
+        SettingsPage::Lock => {
+            // The login screen's are the system's, and not the user's to reset.
+            let mut keys = listed(lock::settings());
+            keys.extend(login::KEYS.map(<[_]>::to_vec));
+            keys
+        }
         SettingsPage::About => listed(about::SETTINGS),
         // These change what their services keep, not halfling's config.
         SettingsPage::Network | SettingsPage::Bluetooth => Vec::new(),
@@ -311,7 +315,6 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
         SettingsPage::Power => power::build(store, written),
         SettingsPage::Terminal => terminal::build(store, written),
         SettingsPage::Lock => lock::build(store, written),
-        SettingsPage::Login => login::build(store),
         SettingsPage::About => {
             let about = Rc::new(about::About::new(store));
             let mut view = View::new(&about.widget);

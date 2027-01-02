@@ -114,8 +114,8 @@ type Change = Box<dyn Fn(&Rc<Page>, &Binds, &Shortcut)>;
 /// The binds and `user.kdl`'s own, as last shown.
 type Shown = (Binds, Vec<(String, String)>);
 
-/// Asks for keys, by pressing them or typing their name. `take` says why it
-/// will not have them, or nothing once it has.
+/// Asks for keys to be pressed. `take` says why it will not have them, or
+/// nothing once it has.
 fn capture(parent: &gtk::Widget, take: Rc<Take>) {
     let dialog = adw::Dialog::new();
     dialog.set_title("Press the keys");
@@ -132,16 +132,8 @@ fn capture(parent: &gtk::Widget, take: Rc<Take>) {
     why.add_css_class("error");
     why.set_wrap(true);
     why.set_visible(false);
-    let typed = adw::EntryRow::new();
-    typed.set_title("Or type them, such as Mod+Shift+M");
-    typed.set_show_apply_button(true);
-    let list = gtk::ListBox::new();
-    list.add_css_class("boxed-list");
-    list.set_selection_mode(gtk::SelectionMode::None);
-    list.append(&typed);
     body.append(&press);
     body.append(&why);
-    body.append(&list);
 
     let offer: Rc<dyn Fn(String)> = Rc::new({
         let (dialog, why) = (dialog.downgrade(), why.clone());
@@ -160,12 +152,9 @@ fn capture(parent: &gtk::Widget, take: Rc<Take>) {
             }
         }
     });
-    let chosen = offer.clone();
-    typed.connect_apply(move |row| chosen(row.text().trim().to_owned()));
 
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let entry = typed.downgrade();
     keys.connect_key_pressed(move |controller, key, keycode, held| {
         let held = held - gdk::ModifierType::LOCK_MASK;
         let held = held
@@ -177,13 +166,6 @@ fn capture(parent: &gtk::Widget, take: Rc<Take>) {
             return glib::Propagation::Proceed;
         };
         let plain = (held - gdk::ModifierType::SHIFT_MASK).is_empty();
-        // Without a modifier these move about and type; Escape closes.
-        let typing = entry.upgrade().is_some_and(|entry| {
-            widget
-                .root()
-                .and_then(|root| root.focus())
-                .is_some_and(|focus| focus.is_ancestor(&entry))
-        });
         let moving = matches!(
             key,
             gdk::Key::Escape
@@ -195,11 +177,10 @@ fn capture(parent: &gtk::Widget, take: Rc<Take>) {
                 | gdk::Key::Down
         );
         let chord = chord_of(engraved(&widget, keycode, key), held);
-        // Print and the media keys do nothing in the entry, and may be alone.
-        // Nor do F1 and the like, which may not: better said than ignored.
-        let alone = chord.as_deref().is_some_and(|c| refusal(c).is_none())
-            || (gdk::Key::F1..=gdk::Key::F35).contains(&key);
-        if plain && (moving || (typing && !alone)) {
+        // Without a modifier these move about the dialog; Escape closes it.
+        // Print, the media keys and F1 and the like are taken: the last are
+        // refused with a reason, which is better said than ignored.
+        if plain && moving {
             return glib::Propagation::Proceed;
         }
         match chord {

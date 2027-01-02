@@ -208,8 +208,9 @@ pub enum SettingsPage {
     #[default]
     Displays,
     Sound,
+    /// Also what `login` on the wire asks for: the login screen is on this page.
+    #[serde(alias = "login")]
     Lock,
-    Login,
     Network,
     Bluetooth,
     /// Also what `idle` on the wire asks for: the idle and sleep settings are
@@ -221,7 +222,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// In the order they are listed.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 23] = [
         Self::Appearance,
         Self::Wallpaper,
         Self::Bar,
@@ -244,7 +245,6 @@ impl SettingsPage {
         Self::Sound,
         Self::Power,
         Self::Lock,
-        Self::Login,
         Self::About,
     ];
 
@@ -269,7 +269,6 @@ impl SettingsPage {
             Self::Mouse => "mouse",
             Self::Sound => "sound",
             Self::Lock => "lock",
-            Self::Login => "login",
             Self::About => "about",
             Self::Network => "network",
             Self::Bluetooth => "bluetooth",
@@ -284,6 +283,8 @@ impl SettingsPage {
             "idle" => "power",
             // What the page is called now.
             "info-panel" => "clock",
+            // Now on the page of the lock screen.
+            "login" => "lock",
             name => name,
         };
         Self::ALL.into_iter().find(|page| page.name() == name)
@@ -847,6 +848,11 @@ mod tests {
         assert_eq!(SettingsPage::from_name("nope"), None);
         // What was the Idle and sleep page is on Power.
         assert_eq!(SettingsPage::from_name("idle"), Some(SettingsPage::Power));
+        assert_eq!(SettingsPage::from_name("login"), Some(SettingsPage::Lock));
+        assert_eq!(
+            serde_json::from_str::<SettingsPage>("\"login\"").unwrap(),
+            SettingsPage::Lock
+        );
         assert_eq!(
             serde_json::from_str::<SettingsPage>("\"idle\"").unwrap(),
             SettingsPage::Power

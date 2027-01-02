@@ -67,6 +67,8 @@ pub const RETIRED_KEYS: &[&str] = &[
     "terminal.output",
     // The popup stays up for a fixed time.
     "osd.timeout_ms",
+    // The keyboard model is always the computer's.
+    "niri.input.keyboard.model",
 ];
 
 /// Whether `key` (a dotted path, as in a [`Warning`]) is one of [`RETIRED_KEYS`]
@@ -528,12 +530,13 @@ mod tests {
     #[test]
     fn retired_keys_load_without_a_warning() {
         let loaded = layers(&[
-            "[niri.input.keyboard]\ntrack_layout = \"window\"\nnumlock = true\nwobble = 1\n[gestures]\nenabled = false",
+            "[niri.input.keyboard]\ntrack_layout = \"window\"\nmodel = \"pc104\"\nnumlock = true\nwobble = 1\n[gestures]\nenabled = false",
         ]);
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         assert!(loaded.config.niri.input.keyboard.numlock);
         assert!(loaded.config.gestures.enabled);
         let keys: Vec<_> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert!(loaded.config.niri.input.keyboard.model.is_empty());
         assert_eq!(keys, ["niri.input.keyboard.wobble"]);
     }
 

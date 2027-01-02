@@ -100,8 +100,9 @@ pub struct Keyboard {
     /// Num Lock is on when the session starts. Off: most laptops have no
     /// number pad.
     pub numlock: bool,
-    /// XKB keyboard model. Empty is the computer's.
-    #[serde(deserialize_with = "text")]
+    /// XKB keyboard model. Never set by the user: it is the computer's, filled
+    /// in with the layout.
+    #[serde(skip)]
     pub model: String,
     /// Milliseconds a key is held before it repeats.
     #[serde(deserialize_with = "delay")]

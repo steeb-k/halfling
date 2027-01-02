@@ -247,8 +247,8 @@ fn switch(title: &str, subtitle: &str) -> adw::SwitchRow {
     row
 }
 
-pub fn build(store: &Rc<Store>) -> View {
-    let page = adw::PreferencesPage::new();
+/// Adds the login screen's group to `page`, the lower part of "Lock and login".
+pub fn add(page: &adw::PreferencesPage, view: &mut View, store: &Rc<Store>) {
     // What is shown is all the system's layers; what is written is the last.
     let shown = Paths {
         user: None,
@@ -271,6 +271,7 @@ pub fn build(store: &Rc<Store>) -> View {
     };
     if login != Login::Ours {
         let about = adw::PreferencesGroup::new();
+        about.set_title("Login screen");
         let state = adw::ActionRow::new();
         state.set_use_markup(false);
         state.set_title(title);
@@ -278,10 +279,8 @@ pub fn build(store: &Rc<Store>) -> View {
         about.add(&state);
         page.add(&about);
     }
-    let mut view = View::new(&page);
-    view.no_reset = true;
     if login != Login::Ours {
-        return view;
+        return;
     }
 
     let found = sessions();
@@ -404,7 +403,6 @@ pub fn build(store: &Rc<Store>) -> View {
 
     view.also_apply(move || fill());
     view.keep(rows);
-    view
 }
 
 #[cfg(test)]
