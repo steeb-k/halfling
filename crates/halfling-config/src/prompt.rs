@@ -153,6 +153,12 @@ pub fn render(palette: &Palette, accent: Accent) -> String {
     // The preset has no symbol for NixOS, where starship's own is an emoji:
     // in color, and wider than the terminal counts it.
     let out = out.replacen("[os.symbols]\n", "[os.symbols]\nNixOS = \"\u{f313} \"\n", 1);
+    // The preset's round ends come from the symbols font at its own height,
+    // shorter than the row in the dropdown terminal. The pointed ones are drawn
+    // by the terminal itself, as the separators are, and fill the row.
+    let out = out
+        .replacen("[\u{e0b6}](color_orange)", "[\u{e0b2}](color_orange)", 1)
+        .replacen("[\u{e0b4} ](fg:color_bg1)", "[\u{e0b0} ](fg:color_bg1)", 1);
     name_the_text(&out)
 }
 
@@ -255,9 +261,17 @@ mod tests {
         // The lines that carry no text color: the format and the symbols.
         let unchanged =
             |line: &&str| (line.contains('\\') || line.contains("symbol")) && !line.contains("fg:");
-        for line in TEMPLATE.lines().filter(unchanged) {
+        // But for the two ends, which are pointed here.
+        let round = |line: &&str| line.contains('\u{e0b6}') || line.contains('\u{e0b4}');
+        for line in TEMPLATE
+            .lines()
+            .filter(unchanged)
+            .filter(|line| !round(line))
+        {
             assert!(made.contains(line), "{line}");
         }
+        assert!(made.contains("[\u{e0b2}](color_orange)"));
+        assert!(!made.contains('\u{e0b6}') && !made.contains('\u{e0b4}'));
     }
 
     /// Every color a line names is in the palette, and none is left of
