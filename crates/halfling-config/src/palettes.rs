@@ -105,9 +105,9 @@ pub const SCHEMES: &[Scheme] = &[
         id: "gnome",
         name: "GNOME",
         dark: Some(Palette {
-            foreground: "#ffffff",
+            foreground: "#d0cfcc",
             background: "#171421",
-            cursor: Some("#ffffff"),
+            cursor: Some("#d0cfcc"),
             colors: GNOME_COLORS,
         }),
         light: Some(Palette {
@@ -166,8 +166,8 @@ pub const SCHEMES: &[Scheme] = &[
             cursor: Some("#c0caf5"),
             colors: [
                 "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff",
-                "#a9b1d6", "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7",
-                "#7dcfff", "#c0caf5",
+                "#a9b1d6", "#414868", "#ff899d", "#9fe044", "#faba4a", "#8db0ff", "#c7a9ff",
+                "#a4daff", "#c0caf5",
             ],
         }),
         light: None,
@@ -182,8 +182,8 @@ pub const SCHEMES: &[Scheme] = &[
             cursor: Some("#f5e0dc"),
             colors: [
                 "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5",
-                "#bac2de", "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7",
-                "#94e2d5", "#a6adc8",
+                "#a6adc8", "#585b70", "#f37799", "#89d88b", "#ebd391", "#74a8fc", "#f2aede",
+                "#6bd7ca", "#bac2de",
             ],
         }),
         light: Some(Palette {
@@ -191,9 +191,9 @@ pub const SCHEMES: &[Scheme] = &[
             background: "#eff1f5",
             cursor: Some("#dc8a78"),
             colors: [
-                "#bcc0cc", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#179299",
-                "#5c5f77", "#acb0be", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb",
-                "#179299", "#6c6f85",
+                "#5c5f77", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#179299",
+                "#acb0be", "#6c6f85", "#de293e", "#49af3d", "#eea02d", "#456eff", "#fe85d8",
+                "#2d9fa8", "#bcc0cc",
             ],
         }),
     },
