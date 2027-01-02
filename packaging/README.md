@@ -41,6 +41,7 @@ halfling is written for niri 26.12.
 | `crates/halfling-greeter/src/greeter.kdl` | `/usr/share/halfling/` | the login screen's niri config |
 | `data/halfling-greeter-recover` | `/usr/lib/halfling/` | run as root by the unit below |
 | `target/release/halfling-login-helper` | `/usr/lib/halfling/` | run as root by `pkexec` from the settings application; not for anybody's PATH |
+| (made by the helper) | `/var/lib/halfling/config.toml` | login screen settings changed in the settings application; read after `/etc/halfling/config.toml`, so it wins; leave it out of the package |
 | `data/polkit/org.halfling.settings.login.policy` | `/usr/share/polkit-1/actions/` | names the helper by its path, so `@libexecdir@` is filled in |
 | `data/halfling-greeter-recover.service`, `.path` | `/usr/lib/systemd/system/` | installed, not enabled |
 | `data/icons/hicolor/` | `/usr/share/icons/hicolor/` | the application icon: scalable, 16 px and symbolic |

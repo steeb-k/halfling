@@ -200,7 +200,7 @@ fn user_kdl(paths: &Paths) -> UserKdl {
 }
 
 fn contents(paths: &Paths) -> Contents {
-    paths.files().map(|file| fs::read(file).ok()).collect()
+    paths.files().map(|file| fs::read(&file).ok()).collect()
 }
 
 fn read(paths: &Paths) -> Snapshot {

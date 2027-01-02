@@ -443,16 +443,12 @@ fn parse(file: &Path, text: &str) -> Result<DocumentMut, EditError> {
 
 /// What halfling would make of the system file and this text as the user file.
 fn check(paths: &Paths, file: &Path, text: &str) -> Loaded {
-    let system = match fs::read_to_string(&paths.system) {
-        Ok(text) => Some((paths.system.clone(), Ok(text))),
-        // Missing or unreadable, it takes no part in what the user file means.
-        Err(_) => None,
-    };
-    load_layers(
-        system
-            .into_iter()
-            .chain([(file.to_owned(), Ok(text.to_owned()))]),
-    )
+    // A layer that is missing or unreadable takes no part in what the user
+    // file means.
+    let below = std::iter::once(paths.system.clone())
+        .chain(paths.local())
+        .filter_map(|layer| Some((layer.clone(), Ok(fs::read_to_string(&layer).ok()?))));
+    load_layers(below.chain([(file.to_owned(), Ok(text.to_owned()))]))
 }
 
 /// Refuses a new text that halfling would reject, or that gained a key it does

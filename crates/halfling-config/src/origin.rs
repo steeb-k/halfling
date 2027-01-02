@@ -19,6 +19,7 @@ pub enum Origin {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Origins {
     system: toml::Table,
+    local: toml::Table,
     user: toml::Table,
 }
 
@@ -37,6 +38,7 @@ impl Origins {
         };
         Self {
             system: table(&paths.system),
+            local: paths.local().as_deref().map(table).unwrap_or_default(),
             user: paths.user.as_deref().map(table).unwrap_or_default(),
         }
     }
@@ -45,7 +47,7 @@ impl Origins {
     pub fn of(&self, key: &[&str]) -> Origin {
         if names(&self.user, key) {
             Origin::User
-        } else if names(&self.system, key) {
+        } else if names(&self.local, key) || names(&self.system, key) {
             Origin::System
         } else {
             Origin::Default

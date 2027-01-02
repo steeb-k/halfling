@@ -1,10 +1,15 @@
 //! Where the config layers live.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The system layer, written by Nix or by a distribution package.
 pub const SYSTEM_CONFIG: &str = "/etc/halfling/config.toml";
+
+/// The system layer that nothing generates: what the settings application has an
+/// administrator write, on every OS. It comes after [`SYSTEM_CONFIG`] and before
+/// the user file.
+pub const LOCAL_CONFIG: &str = "/var/lib/halfling/config.toml";
 
 /// Overrides [`SYSTEM_CONFIG`], for tests and development.
 pub const SYSTEM_CONFIG_ENV: &str = "HALFLING_SYSTEM_CONFIG";
@@ -61,9 +66,17 @@ impl Paths {
         }
     }
 
+    /// The writable system layer. Only next to the real system file: where that is
+    /// put elsewhere (tests, development), nothing of the machine is read.
+    pub fn local(&self) -> Option<PathBuf> {
+        (self.system == Path::new(SYSTEM_CONFIG)).then(|| LOCAL_CONFIG.into())
+    }
+
     /// The config files, lowest layer first.
-    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
-        std::iter::once(&self.system).chain(self.user.as_ref())
+    pub fn files(&self) -> impl Iterator<Item = PathBuf> {
+        std::iter::once(self.system.clone())
+            .chain(self.local())
+            .chain(self.user.clone())
     }
 }
 
@@ -79,6 +92,27 @@ mod tests {
         assert_eq!(paths.style, Some("/x/halfling/style.css".into()));
         assert_eq!(paths.niri, Some("/x/niri".into()));
         assert_eq!(paths.state, Some("/home/u/.local/state/halfling".into()));
+    }
+
+    #[test]
+    fn the_local_layer_is_between_the_system_and_the_user() {
+        let paths = Paths::resolve(None, Some("/x".into()), None, None);
+        let files: Vec<PathBuf> = paths.files().collect();
+        assert_eq!(
+            files,
+            [
+                PathBuf::from("/etc/halfling/config.toml"),
+                PathBuf::from("/var/lib/halfling/config.toml"),
+                PathBuf::from("/x/halfling/config.toml"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_system_file_put_elsewhere_has_no_local_layer() {
+        let paths = Paths::resolve(Some("/t/system.toml".into()), Some("/x".into()), None, None);
+        assert_eq!(paths.local(), None);
+        assert_eq!(paths.files().count(), 2);
     }
 
     #[test]

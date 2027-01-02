@@ -1,18 +1,18 @@
 //! The few login screen settings that the settings application may have
-//! written into the system's config file by an administrator.
+//! written by an administrator into the system's second config layer.
 //!
 //! The program in `main.rs` runs as root through `pkexec`, so everything here
 //! is an allowlist. It takes four settings by name, checks each value, and
-//! writes them into `/etc/halfling/config.toml` and nowhere else. It never
+//! writes them into `/var/lib/halfling/config.toml` and nowhere else. It never
 //! reads the environment, a path or TOML from its caller.
 
 use std::fmt;
 use std::fs;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use halfling_config::edit::{self, Edit, Scalar};
-use halfling_config::{Paths, SYSTEM_CONFIG};
+use halfling_config::{LOCAL_CONFIG, Paths};
 
 /// The most settings one call may carry: one each.
 const MOST: usize = 4;
@@ -134,41 +134,86 @@ pub fn parse_all<S: AsRef<str>>(arguments: &[S]) -> Result<Vec<Setting>, Refused
     Ok(settings)
 }
 
-/// The file that is changed, as it is named in this program and nowhere else.
-pub fn system_file() -> PathBuf {
-    PathBuf::from(SYSTEM_CONFIG)
+/// The folder that holds the file that is changed, as it is named in this
+/// program and nowhere else.
+pub fn local_directory() -> PathBuf {
+    Path::new(LOCAL_CONFIG)
+        .parent()
+        .expect("the file has a folder")
+        .to_owned()
 }
 
-/// Writes `settings` into `file`, which is the system's file. Nothing else in
-/// it changes. A file that Nix made is refused; a missing file is made
-/// readable by everyone, as it has to be for the login screen.
-pub fn write(file: &Path, settings: &[Setting]) -> Result<(), String> {
+/// Makes sure `directory` is one that only `owner` can put things in: made
+/// if it is missing, refused if it is a link, someone else's, or writable by
+/// others.
+fn safe_directory(directory: &Path, owner: u32) -> Result<(), String> {
+    let shown = directory.display();
+    match fs::symlink_metadata(directory) {
+        Ok(found) => {
+            if !found.is_dir() {
+                return Err(format!("{shown} is not a folder"));
+            }
+            if found.uid() != owner {
+                return Err(format!("{shown} belongs to somebody else"));
+            }
+            if found.permissions().mode() & 0o022 != 0 {
+                return Err(format!("{shown} can be changed by others"));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = directory.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("{}: {error}", parent.display()))?;
+            }
+            fs::DirBuilder::new()
+                .mode(0o755)
+                .create(directory)
+                .map_err(|error| format!("{shown}: {error}"))?;
+            // The mask may have taken something from the mode.
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
+                .map_err(|error| format!("{shown}: {error}"))
+        }
+        Err(error) => Err(format!("{shown}: {error}")),
+    }
+}
+
+/// Writes `settings` into `config.toml` in `directory`, and nothing else in
+/// it changes. The folder and the file must be `owner`'s (root's, when run as
+/// it should be) and not links; a missing file is made readable by everyone,
+/// as it has to be for the login screen.
+pub fn write_in(directory: &Path, owner: u32, settings: &[Setting]) -> Result<(), String> {
     if settings.is_empty() {
         return Ok(());
     }
-    let real = fs::canonicalize(file).ok();
-    if real
-        .as_ref()
-        .is_some_and(|real| real.starts_with("/nix/store"))
-    {
-        return Err("the file is made by the system's configuration".into());
-    }
-    if real.is_none() {
-        if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    safe_directory(directory, owner)?;
+    let file = directory.join("config.toml");
+    match fs::symlink_metadata(&file) {
+        Ok(found) => {
+            if !found.is_file() {
+                return Err(format!("{} is not a plain file", file.display()));
+            }
+            if found.uid() != owner || found.permissions().mode() & 0o022 != 0 {
+                return Err(format!("{} is not safe to change", file.display()));
+            }
         }
-        // `create_new` does not follow a link that is in the way.
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(file)
-            .map_err(|error| format!("{}: {error}", file.display()))?;
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // `create_new` does not follow a link that is in the way.
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o644)
+                .open(&file)
+                .map_err(|error| format!("{}: {error}", file.display()))?;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644))
+                .map_err(|error| format!("{}: {error}", file.display()))?;
+        }
+        Err(error) => return Err(format!("{}: {error}", file.display())),
     }
     let paths = Paths {
         // Nothing else takes part in what the result means.
         system: PathBuf::new(),
-        user: Some(file.to_owned()),
+        user: Some(file),
         style: None,
         niri: None,
         state: None,
@@ -177,6 +222,11 @@ pub fn write(file: &Path, settings: &[Setting]) -> Result<(), String> {
     edit::apply(&paths, &edits)
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// [`write_in`] for the real folder, as root.
+pub fn write(settings: &[Setting]) -> Result<(), String> {
+    write_in(&local_directory(), 0, settings)
 }
 
 #[cfg(test)]
@@ -257,6 +307,11 @@ mod tests {
         assert!(Setting::parse(&format!("default_session={name}")).is_ok());
     }
 
+    /// Who the test runs as, standing in for root.
+    fn me() -> u32 {
+        fs::metadata("/proc/self").unwrap().uid()
+    }
+
     #[test]
     fn only_the_named_keys_change_and_the_rest_stays() {
         let dir = scratch("write");
@@ -267,8 +322,9 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
-        write(
-            &file,
+        write_in(
+            &dir,
+            me(),
             &[
                 Setting::ShowLogo(false),
                 Setting::DefaultSession("sway".into()),
@@ -286,17 +342,59 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_is_made_readable_by_everyone() {
-        let dir = scratch("new");
-        let file = dir.join("etc/halfling/config.toml");
-        write(&file, &[Setting::ShowUserList(false)]).unwrap();
+    fn a_missing_folder_and_file_are_made_readable_by_everyone() {
+        let dir = scratch("new").join("var/lib/halfling");
+        write_in(&dir, me(), &[Setting::ShowUserList(false)]).unwrap();
+        let file = dir.join("config.toml");
         assert!(
             fs::read_to_string(&file)
                 .unwrap()
                 .contains("show_user_list = false")
         );
         let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode & 0o044, 0o044);
+        assert_eq!(mode, 0o644);
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_safe_is_refused() {
+        let dir = scratch("folder");
+        // Somebody else's.
+        let other = me() + 1;
+        assert!(write_in(&dir, other, &[Setting::ShowLogo(false)]).is_err());
+        // Others may write in it.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(write_in(&dir, me(), &[Setting::ShowLogo(false)]).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        // A link to a folder.
+        let real = dir.join("real");
+        fs::create_dir(&real).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(write_in(&link, me(), &[Setting::ShowLogo(false)]).is_err());
+        assert!(!real.join("config.toml").exists());
+        // A plain file where the folder should be.
+        let plain = dir.join("plain");
+        fs::write(&plain, "").unwrap();
+        assert!(write_in(&plain, me(), &[Setting::ShowLogo(false)]).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_not_safe_is_refused() {
+        let dir = scratch("file");
+        let file = dir.join("config.toml");
+        fs::write(&file, "").unwrap();
+        let other = me() + 1;
+        assert!(write_in(&dir, other, &[Setting::ShowLogo(false)]).is_err());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(write_in(&dir, me(), &[Setting::ShowLogo(false)]).is_err());
+        fs::remove_file(&file).unwrap();
+        let elsewhere = dir.join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        assert!(write_in(&dir, me(), &[Setting::ShowLogo(false)]).is_err());
+        assert!(!elsewhere.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -305,24 +403,13 @@ mod tests {
         let dir = scratch("broken");
         let file = dir.join("config.toml");
         fs::write(&file, "[greeter\n").unwrap();
-        assert!(write(&file, &[Setting::ShowLogo(false)]).is_err());
+        assert!(write_in(&dir, me(), &[Setting::ShowLogo(false)]).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "[greeter\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_dangling_link_is_not_followed() {
-        let dir = scratch("link");
-        let file = dir.join("config.toml");
-        let elsewhere = dir.join("elsewhere");
-        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
-        assert!(write(&file, &[Setting::ShowLogo(false)]).is_err());
-        assert!(!elsewhere.exists());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn the_file_is_the_systems_and_no_other() {
-        assert_eq!(system_file(), PathBuf::from("/etc/halfling/config.toml"));
+    fn the_folder_is_the_local_layers_and_no_other() {
+        assert_eq!(local_directory(), PathBuf::from("/var/lib/halfling"));
     }
 }

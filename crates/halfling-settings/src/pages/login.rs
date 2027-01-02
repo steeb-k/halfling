@@ -1,8 +1,9 @@
 //! What the login screen shows. It runs as a user of its own and reads the
-//! system's config file alone, so these are everyone's. Where the person may
-//! not write that file, the rows wait for "Unlock…", which asks polkit for an
-//! administrator and then has a small program of halfling's own write the
-//! few keys (`halfling-login-helper`). Where Nix made the file, nothing can.
+//! system's config files alone, so these are everyone's. They are kept in
+//! `/var/lib/halfling/config.toml`, the last system layer, on every OS. Where
+//! the person may not write that file, the rows wait for "Unlock…", which asks
+//! polkit for an administrator and then has a small program of halfling's own
+//! write the few keys (`halfling-login-helper`).
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -12,7 +13,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use halfling_config::edit;
-use halfling_config::{Config, Paths, SYSTEM_CONFIG};
+use halfling_config::{Config, Paths};
 use halfling_login_helper::Setting;
 
 use super::View;
@@ -75,9 +76,6 @@ pub fn login_manager(root: &Path) -> Login {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Writable,
-    /// Made by the system's configuration, in the Nix store: nothing here can
-    /// change it.
-    Declared,
     /// Only an administrator may.
     Protected,
 }
@@ -85,12 +83,6 @@ pub enum Access {
 /// `may_write` answers for the person.
 pub fn access(file: &Path, may_write: impl Fn(&Path) -> bool) -> Access {
     let real = std::fs::canonicalize(file).ok();
-    if real
-        .as_ref()
-        .is_some_and(|real| real.starts_with("/nix/store"))
-    {
-        return Access::Declared;
-    }
     // Writing puts a new file in the old one's place: the folder decides too.
     let mut folder = real.as_deref().unwrap_or(file).parent();
     while let Some(missing) = folder.filter(|folder| !folder.exists()) {
@@ -258,7 +250,12 @@ fn switch(title: &str, subtitle: &str) -> adw::SwitchRow {
 
 pub fn build(store: &Rc<Store>) -> View {
     let page = adw::PreferencesPage::new();
-    let system = store.paths().system.clone();
+    // What is shown is all the system's layers; what is written is the last.
+    let shown = Paths {
+        user: None,
+        ..store.paths().clone()
+    };
+    let system = shown.local().unwrap_or_else(|| shown.system.clone());
     let login = login_manager(Path::new("/"));
     let may = access(&system, may_write);
 
@@ -314,16 +311,13 @@ pub fn build(store: &Rc<Store>) -> View {
 
     // Where the file is only an administrator's, and this install has the
     // helper that writes it as one.
-    let helper = (may == Access::Protected && system == Path::new(SYSTEM_CONFIG))
+    let helper = (may == Access::Protected && shown.local().is_some())
         .then(helper)
         .flatten();
-    if may == Access::Declared {
-        group.set_description(Some("Set in this computer's NixOS configuration"));
-    }
 
     let fill = {
-        let (rows, system) = (rows.clone(), system.clone());
-        Rc::new(move || rows.fill(&halfling_config::load(&system_only(&system)).config))
+        let rows = rows.clone();
+        Rc::new(move || rows.fill(&halfling_config::load(&shown).config))
     };
     fill();
 

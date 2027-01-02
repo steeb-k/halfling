@@ -65,6 +65,10 @@ niri has halfling's patches by default, which the touchpad gestures and some
 screen capture options need. `programs.halfling.niri.patched = false;` gives niri
 without them, of the same release.
 
+The login screen's settings can be changed in the settings application, after it
+asks for an administrator. They are kept in `/var/lib/halfling/config.toml`, which is
+read after `/etc/halfling/config.toml` and so wins over `programs.halfling.settings`.
+
 The Wi-Fi hotspot works without setup. For the devices that join it, the firewall
 lets in DHCP (UDP 67) and DNS (UDP and TCP 53) on Wi-Fi interfaces, those named
 `wl…`; NetworkManager brings its own dnsmasq and does the forwarding. To close

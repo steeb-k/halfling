@@ -95,7 +95,7 @@ impl std::error::Error for ConfigError {}
 /// Loads the system and user files over the compiled-in defaults. A missing
 /// file is skipped.
 pub fn load(paths: &Paths) -> Loaded {
-    let layers = paths.files().filter_map(|file| read(file));
+    let layers = paths.files().filter_map(|file| read(&file));
     load_layers(layers)
 }
 
@@ -291,6 +291,19 @@ mod tests {
             let text = format!("[appearance]\ncolor_scheme = \"{name}\"");
             assert_eq!(scheme(&text), chosen);
         }
+    }
+
+    #[test]
+    fn the_local_layer_wins_over_the_system_file_and_a_broken_one_adds_nothing() {
+        let system = "[greeter]\nshow_logo = true\nshow_user_list = false\n";
+        let local = "[greeter]\nshow_logo = false\n";
+        let config = layers(&[system, local]).config;
+        assert!(!config.greeter.show_logo);
+        assert!(!config.greeter.show_user_list);
+        // A broken middle layer is reported and contributes nothing.
+        let loaded = layers(&[system, "[greeter\n"]);
+        assert_eq!(loaded.errors.len(), 1);
+        assert!(loaded.config.greeter.show_logo);
     }
 
     #[test]

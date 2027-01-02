@@ -74,6 +74,9 @@ let
       "UPower" = config.services.upower.enable;
       "power-profiles-daemon" = config.services.power-profiles-daemon.enable;
       "Bluetooth" = config.hardware.bluetooth.enable;
+      "local config folder" =
+        config.systemd.tmpfiles.settings."10-halfling-local"."/var/lib/halfling".d.user == "root"
+        && config.systemd.tmpfiles.settings."10-halfling-local"."/var/lib/halfling".d.mode == "0755";
       # Only a hotspot's DHCP and DNS, and only on Wi-Fi interfaces.
       "no port open unasked" =
         lib.attrNames config.networking.firewall.interfaces == [ "wl+" ]

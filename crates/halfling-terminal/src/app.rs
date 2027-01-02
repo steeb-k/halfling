@@ -715,7 +715,7 @@ impl App {
 
     fn watch_config(&self) {
         let (send, mut changes) = futures_channel::mpsc::unbounded();
-        let files = self.paths.files().cloned().collect();
+        let files = self.paths.files().collect();
         if let Err(error) = watch::spawn(files, move || send.unbounded_send(()).is_ok()) {
             log::warn!("changes to the config will not be seen: {error}");
         }

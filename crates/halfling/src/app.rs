@@ -411,7 +411,7 @@ impl SimpleComponent for Shell {
         let swipe_input = input.clone();
         niri.watch_swipes(move |event| swipe_input.send(Msg::Swipe(event)).is_ok());
 
-        let mut watched: Vec<_> = model.paths.files().cloned().collect();
+        let mut watched: Vec<_> = model.paths.files().collect();
         watched.extend(model.paths.style.clone());
         // Not generated: a fixed user.kdl must be included again, and a broken
         // one left out.

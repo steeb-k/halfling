@@ -687,6 +687,18 @@ in
       ];
       environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 
+      # Where config.toml is kept that the settings application has an
+      # administrator write, on every OS. It is read after the file above, so
+      # it wins over programs.halfling.settings. The helper refuses a folder
+      # that is not root's.
+      systemd.tmpfiles.settings."10-halfling-local" = {
+        "/var/lib/halfling".d = {
+          user = "root";
+          group = "root";
+          mode = "0755";
+        };
+      };
+
       networking.firewall.interfaces = lib.genAttrs hotspotNames (_: {
         allowedUDPPorts = [
           53

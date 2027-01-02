@@ -5,7 +5,7 @@
 
 use std::process::ExitCode;
 
-use halfling_login_helper::{parse_all, system_file, write};
+use halfling_login_helper::{parse_all, write};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args_os()
@@ -19,7 +19,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match write(&system_file(), &settings) {
+    match write(&settings) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("halfling-login-helper: {error}");

@@ -27,7 +27,7 @@ pub use accent::Accent;
 pub use gestures::Gestures;
 pub use load::{ConfigError, Loaded, RETIRED_KEYS, Warning, is_retired, load, load_layers};
 pub use origin::{Origin, Origins};
-pub use paths::{Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
+pub use paths::{LOCAL_CONFIG, Paths, SYSTEM_CONFIG, SYSTEM_CONFIG_ENV};
 pub use power::{Power, PowerAction};
 pub use schema::{
     Appearance, Audio, Bar, Brightness, Capture, Clipboard, Clock, ColorScheme, Config, Greeter,
