@@ -73,6 +73,7 @@ pub struct Tab {
     copy_on_select: Cell<bool>,
     /// The selection changed since it was last copied.
     selection_changed: Cell<bool>,
+    copied: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl Tab {
@@ -104,6 +105,7 @@ impl Tab {
             link_tag: Cell::new(-1),
             copy_on_select: Cell::new(false),
             selection_changed: Cell::new(false),
+            copied: RefCell::default(),
         });
         tab.follow_selection();
         match vte::Regex::for_match(LINK, CASELESS | MULTILINE | UTF) {
@@ -184,7 +186,15 @@ impl Tab {
             return false;
         }
         self.terminal.copy_clipboard_format(vte::Format::Text);
+        if let Some(copied) = &*self.copied.borrow() {
+            copied();
+        }
         true
+    }
+
+    /// Has it told when it copies, by hand or on selecting.
+    pub fn on_copied(&self, copied: impl Fn() + 'static) {
+        self.copied.replace(Some(Box::new(copied)));
     }
 
     /// Makes a program that is printing wait, for as long as the result lives.

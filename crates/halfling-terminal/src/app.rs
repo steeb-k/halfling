@@ -73,6 +73,10 @@ pub struct App {
     window: gtk::Window,
     slider: Slider,
     tab_view: adw::TabView,
+    /// Over the tabs, for saying that something was copied.
+    toasts: adw::ToastOverlay,
+    /// The toast that says so, while it shows.
+    toast: RefCell<Option<adw::Toast>>,
     tab_bar: adw::TabBar,
     strip: gtk::Box,
     shown_strip: RefCell<Strip>,
@@ -136,9 +140,14 @@ impl App {
         strip.add_css_class("terminal-bar");
         strip.set_visible(false);
 
+        // Only draws a toast over the tabs: their size and background stay,
+        // and a toast takes no focus.
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&tab_view));
+
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.add_css_class("terminal-body");
-        body.append(&tab_view);
+        body.append(&toasts);
         body.append(&strip);
         body.append(&tab_bar);
         let slider = Slider::new(&body);
@@ -168,6 +177,8 @@ impl App {
             window,
             slider,
             tab_view,
+            toasts,
+            toast: RefCell::default(),
             tab_bar,
             strip,
             shown_strip: RefCell::default(),
@@ -864,6 +875,12 @@ impl App {
     }
 
     fn connect_terminal(&self, tab: &Rc<Tab>) {
+        let weak = self.weak.clone();
+        tab.on_copied(move || {
+            if let Some(app) = weak.upgrade() {
+                app.copied();
+            }
+        });
         let (weak, of) = (self.weak.clone(), Rc::downgrade(tab));
         let on = move || Some((weak.upgrade()?, of.upgrade()?));
 
@@ -1011,8 +1028,28 @@ impl App {
 
     fn copy(&self) {
         if let Some(tab) = self.current() {
-            tab.terminal.copy_clipboard_format(vte::Format::Text);
+            tab.copy();
         }
+    }
+
+    /// Says briefly that something was copied. Copies in a row show one toast:
+    /// the one still showing is shown again, which restarts its time, rather
+    /// than one more sliding in over it.
+    fn copied(&self) {
+        let shown = self.toast.borrow().clone();
+        let toast = shown.unwrap_or_else(|| {
+            let toast = adw::Toast::new("Copied");
+            toast.set_timeout(1);
+            let weak = self.weak.clone();
+            toast.connect_dismissed(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.toast.take();
+                }
+            });
+            self.toast.replace(Some(toast.clone()));
+            toast
+        });
+        self.toasts.add_toast(toast);
     }
 
     fn paste(&self) {
@@ -1344,6 +1381,7 @@ impl App {
         add("copy-link", |app| {
             if let Some(link) = app.link.borrow().as_deref() {
                 app.window.clipboard().set_text(link);
+                app.copied();
             }
         });
         add("find", |app| app.find());
