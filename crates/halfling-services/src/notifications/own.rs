@@ -93,7 +93,7 @@ impl Own {
         let (mut invoked, mut others) = (Vec::new(), Vec::new());
         for signal in signals {
             let id = match signal {
-                Signal::Closed(id, _) | Signal::Action(id, _) => *id,
+                Signal::Closed(id, _) | Signal::Action(id, _) | Signal::Token(id, _) => *id,
             };
             let Some(slot) = self.slot_of(id) else {
                 others.push(signal.clone());
@@ -103,6 +103,7 @@ impl Own {
             if let Signal::Action(_, key) = signal {
                 invoked.push((slot, key.clone()));
             }
+            // Nobody to hand a token to.
         }
         (invoked, others)
     }

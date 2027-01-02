@@ -546,3 +546,27 @@ fn a_private_message_says_only_that_there_is_one() {
     let shown = scene.center.get(id).unwrap();
     assert_eq!(shown.notification.summary, "Somebody");
 }
+
+#[test]
+fn the_token_comes_before_the_action_and_before_the_close() {
+    let mut scene = Scene::new();
+    let id = scene.send(with_actions(&["default", "reply"]));
+    let signals = with_token(scene.center.invoke(id, "reply", scene.now), Some("t0k"));
+    assert_eq!(
+        signals,
+        [
+            Signal::Token(id, "t0k".into()),
+            Signal::Action(id, "reply".into()),
+            Signal::Closed(id, Dismissed)
+        ]
+    );
+    // Nothing invoked, nothing to hand it to.
+    assert_eq!(
+        with_token(vec![Signal::Closed(id, Dismissed)], Some("t")),
+        [Signal::Closed(id, Dismissed)]
+    );
+    // No token, or an empty one: as it was.
+    let action = vec![Signal::Action(id, "reply".into())];
+    assert_eq!(with_token(action.clone(), None), action);
+    assert_eq!(with_token(action.clone(), Some("")), action);
+}

@@ -19,6 +19,7 @@ mod session;
 mod session_lock;
 mod style;
 mod swipe;
+mod token;
 mod tray;
 mod wallpaper;
 

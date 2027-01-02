@@ -20,6 +20,7 @@ use std::path::PathBuf;
 pub use exec::{ExecError, Fields, expand};
 pub use launch::{
     ActivationError, Activator, Plan, SessionBus, Spawner, Started, find_program, launch, plan,
+    usable_token,
 };
 pub use scan::scan;
 pub use search::SearchText;

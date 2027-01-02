@@ -26,7 +26,7 @@ pub use own::{Post, Slot};
 
 use crate::Subscription;
 use crate::store::Store;
-use model::{Center, Signal};
+use model::{Center, Signal, with_token};
 
 const DND_FILE: &str = "notifications.json";
 
@@ -136,14 +136,15 @@ impl Notifications {
         self.act(|center, now| ((), center.clear(now)));
     }
 
-    /// Invokes the action called `key`.
-    pub fn invoke(&self, id: u32, key: &str) {
-        self.act(|center, now| ((), center.invoke(id, key, now)));
+    /// Invokes the action called `key`. `token` is an xdg-activation token for
+    /// the click, which the sender is told of first.
+    pub fn invoke(&self, id: u32, key: &str, token: Option<&str>) {
+        self.act(|center, now| ((), with_token(center.invoke(id, key, now), token)));
     }
 
     /// A click on the notification itself.
-    pub fn activate(&self, id: u32) {
-        self.act(|center, now| ((), center.activate(id, now)));
+    pub fn activate(&self, id: u32, token: Option<&str>) {
+        self.act(|center, now| ((), with_token(center.activate(id, now), token)));
     }
 
     /// The pointer is on a popup, whose time then stands still.

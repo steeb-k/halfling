@@ -52,6 +52,10 @@ const INTERFACE: &str = r#"<node>
       <arg type="u"/>
       <arg type="s"/>
     </signal>
+    <signal name="ActivationToken">
+      <arg type="u"/>
+      <arg type="s"/>
+    </signal>
   </interface>
 </node>"#;
 
@@ -88,6 +92,7 @@ impl Server {
                     ("NotificationClosed", (*id, *reason as u32).to_variant())
                 }
                 Signal::Action(id, key) => ("ActionInvoked", (*id, key.as_str()).to_variant()),
+                Signal::Token(id, token) => ("ActivationToken", (*id, token.as_str()).to_variant()),
             };
             if let Err(error) = connection.emit_signal(None, PATH, NAME, name, Some(&parameters)) {
                 log::warn!("cannot send {name}: {error}");

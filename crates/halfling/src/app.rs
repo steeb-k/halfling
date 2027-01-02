@@ -1222,13 +1222,15 @@ impl Shell {
             NotificationMsg::Activate(id) => {
                 let shown = notifications.get(id);
                 // First: a window it opens for this is then the one in front.
-                notifications.activate(id);
+                notifications.activate(id, crate::token::activation_token().as_deref());
                 self.center.hide();
                 if let Some(shown) = shown {
                     self.go_to_sender(&shown);
                 }
             }
-            NotificationMsg::Invoke(id, key) => notifications.invoke(id, &key),
+            NotificationMsg::Invoke(id, key) => {
+                notifications.invoke(id, &key, crate::token::activation_token().as_deref());
+            }
             NotificationMsg::Dismiss(id) => {
                 notifications.dismiss(id);
             }

@@ -99,6 +99,25 @@ pub enum Reason {
 pub enum Signal {
     Closed(u32, Reason),
     Action(u32, String),
+    /// The xdg-activation token for the action that follows it, sent first so
+    /// that the sender can bring its window forward.
+    Token(u32, String),
+}
+
+/// `signals` with the token put in front of each action invoked, as the
+/// Desktop Notifications specification has it. Without a token, as they were.
+pub fn with_token(signals: Vec<Signal>, token: Option<&str>) -> Vec<Signal> {
+    let Some(token) = token.filter(|token| !token.is_empty()) else {
+        return signals;
+    };
+    let mut told = Vec::with_capacity(signals.len() + 1);
+    for signal in signals {
+        if let Signal::Action(id, _) = &signal {
+            told.push(Signal::Token(*id, token.to_owned()));
+        }
+        told.push(signal);
+    }
+    told
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

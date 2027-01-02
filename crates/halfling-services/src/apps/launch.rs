@@ -27,6 +27,9 @@ pub struct Activation {
     pub object_path: String,
     /// The desktop action, if not the application itself.
     pub action: Option<String>,
+    /// An xdg-activation token for the window the application is to bring
+    /// forward, given to it as platform data.
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +99,7 @@ fn command(
     line: &str,
     environment: &Environment,
     terminal: &str,
+    token: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let file = app.file.to_string_lossy();
     let fields = Fields {
@@ -136,7 +140,36 @@ fn command(
         wrapped.append(&mut command);
         command = wrapped;
     }
-    Ok(command)
+    // Without `env` the program is still started, only not told.
+    let env = resolve("env", environment, None).ok();
+    Ok(with_token(command, env, token))
+}
+
+/// A token is text without control characters; anything else is not passed on.
+pub fn usable_token(token: Option<&str>) -> Option<&str> {
+    token.filter(|token| !token.is_empty() && token.chars().all(|c| !c.is_control()))
+}
+
+/// The environment that tells a program which activation it was started for:
+/// `XDG_ACTIVATION_TOKEN` for toolkits after xdg-activation and
+/// `DESKTOP_STARTUP_ID` for older ones.
+pub fn token_environment(token: &str) -> [String; 2] {
+    [
+        format!("XDG_ACTIVATION_TOKEN={token}"),
+        format!("DESKTOP_STARTUP_ID={token}"),
+    ]
+}
+
+/// `command` started through `env` (the path of it, if it was found) with the
+/// token in its environment. niri's spawn has no environment of its own.
+fn with_token(command: Vec<String>, env: Option<String>, token: Option<&str>) -> Vec<String> {
+    let (Some(env), Some(token)) = (env, usable_token(token)) else {
+        return command;
+    };
+    let mut wrapped = vec![env];
+    wrapped.extend(token_environment(token));
+    wrapped.extend(command);
+    wrapped
 }
 
 /// The bus name and object path an application with this id answers at, if the
@@ -159,12 +192,15 @@ fn bus_names(id: &str) -> Option<(String, String)> {
 }
 
 /// What launching `app`, or its action `action`, is to do. The error says why
-/// it cannot be done.
+/// it cannot be done. `token` is the xdg-activation token of the user's click
+/// or key press, if there is one; the application is given it as it is started
+/// or asked.
 pub fn plan(
     app: &App,
     action: Option<&str>,
     environment: &Environment,
     terminal: &str,
+    token: Option<&str>,
 ) -> Result<Plan, String> {
     let chosen: Option<&Action> = match action {
         Some(id) => Some(
@@ -180,7 +216,7 @@ pub fn plan(
         None => app.exec.as_deref(),
     };
     let command = match line {
-        Some(line) => command(app, line, environment, terminal),
+        Some(line) => command(app, line, environment, terminal, token),
         None => Err("there is no program to run".into()),
     };
     match bus_names(&app.id).filter(|_| app.dbus_activatable) {
@@ -189,6 +225,7 @@ pub fn plan(
                 bus_name,
                 object_path,
                 action: action.map(str::to_owned),
+                token: usable_token(token).map(str::to_owned),
             },
             fallback: command,
         }),
@@ -252,10 +289,20 @@ pub fn launch(
 /// How long an application has to answer its activation.
 const ACTIVATION: i32 = 20_000;
 
+/// What the platform has to say to the application: which activation this is.
+/// `desktop-startup-id` is for toolkits from before xdg-activation.
+fn platform_data(token: Option<&str>) -> HashMap<String, Variant> {
+    let mut data = HashMap::new();
+    if let Some(token) = usable_token(token) {
+        data.insert("activation-token".to_owned(), token.to_variant());
+        data.insert("desktop-startup-id".to_owned(), token.to_variant());
+    }
+    data
+}
+
 /// The method of `org.freedesktop.Application` to call, and with what.
 fn method(activation: &Activation) -> (&'static str, Variant) {
-    // What the platform has to say: nothing.
-    let data = HashMap::<String, Variant>::new();
+    let data = platform_data(activation.token.as_deref());
     match &activation.action {
         Some(action) => (
             "ActivateAction",
@@ -348,17 +395,17 @@ mod tests {
         let dir = scratch("plan");
         let environment = environment(&dir);
         let bin = |name: &str| dir.join("bin").join(name).display().to_string();
-        let command = spawned(plan(&app("app -x %U"), None, &environment, "kitty"));
+        let command = spawned(plan(&app("app -x %U"), None, &environment, "kitty", None));
         assert_eq!(command, [bin("app"), "-x".into()]);
         for line in ["missing", "/nowhere/app", "bin/app", "app \"", "%f"] {
             assert!(
-                plan(&app(line), None, &environment, "kitty").is_err(),
+                plan(&app(line), None, &environment, "kitty", None).is_err(),
                 "{line}"
             );
         }
         // There, but not to be run.
         fs::write(dir.join("bin/data"), "").unwrap();
-        assert!(plan(&app("data"), None, &environment, "kitty").is_err());
+        assert!(plan(&app("data"), None, &environment, "kitty", None).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -370,20 +417,26 @@ mod tests {
         let mut entry = app("app -e 'a b'");
         entry.terminal = true;
         assert_eq!(
-            spawned(plan(&entry, None, &environment, "kitty")),
+            spawned(plan(&entry, None, &environment, "kitty", None)),
             [bin("kitty"), bin("app"), "-e".into(), "a b".into()]
         );
         assert_eq!(
-            spawned(plan(&entry, None, &environment, "foot --title 'x y' -e"))[..4],
+            spawned(plan(
+                &entry,
+                None,
+                &environment,
+                "foot --title 'x y' -e",
+                None
+            ))[..4],
             [bin("foot"), "--title".into(), "x y".into(), "-e".into()]
         );
         for terminal in ["", "missing", "kitty \""] {
-            let error = plan(&entry, None, &environment, terminal).unwrap_err();
+            let error = plan(&entry, None, &environment, terminal, None).unwrap_err();
             assert!(error.contains("terminal"), "{error}");
         }
         entry.directory = Some(dir.display().to_string());
         assert_eq!(
-            spawned(plan(&entry, None, &environment, "kitty"))[..3],
+            spawned(plan(&entry, None, &environment, "kitty", None))[..3],
             [
                 bin("env"),
                 format!("--chdir={}", dir.display()),
@@ -392,7 +445,7 @@ mod tests {
         );
         for directory in ["relative", "/nowhere/at/all"] {
             entry.directory = Some(directory.into());
-            assert!(plan(&entry, None, &environment, "kitty").is_err());
+            assert!(plan(&entry, None, &environment, "kitty", None).is_err());
         }
         fs::remove_dir_all(dir).unwrap();
     }
@@ -408,9 +461,9 @@ mod tests {
             exec: Some("app --private".into()),
             ..Action::default()
         }];
-        let command = spawned(plan(&entry, Some("private"), &environment, "kitty"));
+        let command = spawned(plan(&entry, Some("private"), &environment, "kitty", None));
         assert_eq!(command[1], "--private");
-        assert!(plan(&entry, Some("other"), &environment, "kitty").is_err());
+        assert!(plan(&entry, Some("other"), &environment, "kitty", None).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -463,6 +516,7 @@ mod tests {
             bus_name: "org.x".into(),
             object_path: "/org/x".into(),
             action: None,
+            token: None,
         };
         let (name, parameters) = method(&activation);
         assert_eq!((name, parameters.type_().as_str()), ("Activate", "(a{sv})"));
@@ -480,7 +534,7 @@ mod tests {
         let environment = environment(&dir);
         let mut entry = app("app");
         entry.dbus_activatable = true;
-        let planned = plan(&entry, None, &environment, "kitty").unwrap();
+        let planned = plan(&entry, None, &environment, "kitty", None).unwrap();
         let Plan::Activate { activation, .. } = &planned else {
             panic!("{planned:?}");
         };
@@ -505,16 +559,66 @@ mod tests {
         );
         // Nothing to fall back on.
         entry.exec = Some("missing".into());
-        let planned = plan(&entry, None, &environment, "kitty").unwrap();
+        let planned = plan(&entry, None, &environment, "kitty", None).unwrap();
         let (_, result, count) = run(planned, answered(failed));
         assert!(result.unwrap().is_err() && count == 0);
         // An id that is no bus name is only run.
         entry.id = "plain.desktop".into();
         entry.exec = Some("app".into());
         assert!(matches!(
-            plan(&entry, None, &environment, "kitty"),
+            plan(&entry, None, &environment, "kitty", None),
             Ok(Plan::Spawn(_))
         ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_token_reaches_the_program_and_the_application() {
+        let dir = scratch("token");
+        let environment = environment(&dir);
+        let bin = |name: &str| dir.join("bin").join(name).display().to_string();
+        let command = spawned(plan(
+            &app("app -x"),
+            None,
+            &environment,
+            "kitty",
+            Some("t0k"),
+        ));
+        assert_eq!(
+            command,
+            [
+                bin("env"),
+                "XDG_ACTIVATION_TOKEN=t0k".into(),
+                "DESKTOP_STARTUP_ID=t0k".into(),
+                bin("app"),
+                "-x".into()
+            ]
+        );
+        // None that cannot be an environment value.
+        for token in ["", "a\nb", "a\0b"] {
+            let command = spawned(plan(&app("app"), None, &environment, "kitty", Some(token)));
+            assert_eq!(command, [bin("app")], "{token:?}");
+        }
+        // Where there is no `env`, the program still starts.
+        fs::remove_file(dir.join("bin/env")).unwrap();
+        let command = spawned(plan(&app("app"), None, &environment, "kitty", Some("t")));
+        assert_eq!(command, [bin("app")]);
+
+        let mut entry = app("app");
+        entry.dbus_activatable = true;
+        let Ok(Plan::Activate { activation, .. }) =
+            plan(&entry, None, &environment, "kitty", Some("t0k"))
+        else {
+            panic!("not activated");
+        };
+        assert_eq!(activation.token.as_deref(), Some("t0k"));
+        let data = platform_data(Some("t0k"));
+        assert_eq!(data.len(), 2);
+        for key in ["activation-token", "desktop-startup-id"] {
+            assert_eq!(data[key].get::<String>().as_deref(), Some("t0k"));
+        }
+        assert!(platform_data(None).is_empty());
+        assert!(platform_data(Some("")).is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 }

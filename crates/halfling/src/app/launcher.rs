@@ -193,7 +193,9 @@ impl Shell {
         };
         let name = app.name.clone();
         let terminal = &self.config.launcher.terminal;
-        let plan = match apps::plan(app, action, &self.environment, terminal) {
+        // One per launch: a token is good for one use.
+        let token = crate::token::activation_token();
+        let plan = match apps::plan(app, action, &self.environment, terminal, token.as_deref()) {
             Ok(plan) => plan,
             Err(reason) => return self.not_started(&name, &reason),
         };
