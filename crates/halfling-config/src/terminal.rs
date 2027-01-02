@@ -21,7 +21,7 @@ pub struct Terminal {
     /// Caps Lock opens and closes it, and no longer locks capitals.
     pub caps_lock: bool,
     /// The program and its arguments, run as written, with no shell in
-    /// between. Empty runs the user's login shell.
+    /// between. Empty runs fish, or the login shell where there is no fish.
     #[serde(deserialize_with = "argument_list")]
     pub command: Vec<String>,
     /// Percent of the display's height.

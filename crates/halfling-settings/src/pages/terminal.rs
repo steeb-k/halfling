@@ -44,22 +44,34 @@ fn listed_shells(text: &str, resolve: impl Fn(&str) -> Option<String>) -> Vec<(S
     found
 }
 
-/// Your login shell, and the shells installed.
+/// What the terminal starts without a command of its own, and the shells
+/// installed.
 fn shells() -> Vec<Choice> {
     let text = std::fs::read_to_string("/etc/shells").unwrap_or_default();
-    let installed = listed_shells(&text, |path| {
+    shell_choices(listed_shells(&text, |path| {
         let real = Path::new(path).canonicalize().ok()?;
         let runnable = real.metadata().ok()?.is_file();
         runnable.then(|| real.to_string_lossy().into_owned())
-    });
+    }))
+}
+
+/// No command is fish where there is one, else the login shell; that first
+/// choice is fish's only one.
+fn shell_choices(installed: Vec<(String, String)>) -> Vec<Choice> {
+    let fish = installed.iter().any(|(_, name)| name == "fish");
     let mut choices = vec![Choice {
         value: Scalar::List(Vec::new()),
-        label: "Your login shell".to_owned(),
+        label: if fish { "fish" } else { "Your login shell" }.to_owned(),
     }];
-    choices.extend(installed.into_iter().map(|(path, name)| Choice {
-        value: Scalar::List(vec![Scalar::Text(path)]),
-        label: name,
-    }));
+    choices.extend(
+        installed
+            .into_iter()
+            .filter(|(_, name)| !(fish && name == "fish"))
+            .map(|(path, name)| Choice {
+                value: Scalar::List(vec![Scalar::Text(path)]),
+                label: name,
+            }),
+    );
     choices
 }
 
@@ -446,8 +458,22 @@ mod tests {
     #[test]
     fn the_login_shell_comes_first_and_means_no_command() {
         let choices = shells();
-        assert_eq!(choices[0].label, "Your login shell");
         assert_eq!(choices[0].value, Scalar::List(Vec::new()));
+        let listed = |names: &[&str]| -> Vec<(String, String)> {
+            let path = |name: &str| format!("/bin/{name}");
+            names.iter().map(|&n| (path(n), n.to_owned())).collect()
+        };
+        let labels = |choices: Vec<Choice>| -> Vec<String> {
+            choices.into_iter().map(|choice| choice.label).collect()
+        };
+        assert_eq!(
+            labels(shell_choices(listed(&["bash", "zsh"]))),
+            ["Your login shell", "bash", "zsh"]
+        );
+        // The terminal starts fish where there is one.
+        let with_fish = shell_choices(listed(&["bash", "fish"]));
+        assert_eq!(with_fish[0].value, Scalar::List(Vec::new()));
+        assert_eq!(labels(with_fish), ["fish", "bash"]);
     }
 
     #[test]
