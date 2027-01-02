@@ -120,6 +120,16 @@ pub struct Snapshot {
     pub logind: Logind,
 }
 
+impl Snapshot {
+    /// Whether the computer has a battery of its own, and so runs on it at
+    /// times.
+    pub fn has_battery(&self) -> bool {
+        self.batteries
+            .iter()
+            .any(|battery| battery.kind == Kind::Internal)
+    }
+}
+
 fn parse_battery(objects: &Objects, path: &str) -> Option<Battery> {
     let number = |name| objects.property::<u32>(path, UPOWER_DEVICE, name);
     let real = |name| {

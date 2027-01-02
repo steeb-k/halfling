@@ -21,6 +21,7 @@ use halfling_services::{Secret, Subscription};
 use relm4::gtk;
 
 use super::{Msg, Shell};
+use crate::power_mode::{self, Decision};
 use crate::quick_settings::{
     List, NetworkPick, Rescan, double_press, pick_network, rescan, still_there,
 };
@@ -108,6 +109,9 @@ pub struct State {
     pub lid_closed: Option<bool>,
     pub logind: Logind,
     pub on_battery: bool,
+    pub has_battery: bool,
+    /// The power mode for the power source is yet to be set.
+    pub mode_pending: bool,
     /// What is held, or has been asked for.
     inhibited: String,
     inhibitor: Option<OwnedFd>,
@@ -730,12 +734,46 @@ impl Shell {
         self.carry_out(act);
     }
 
+    /// Sets the power mode chosen for the power source, if one is due: after
+    /// the source or the choice changed, once the daemon is there. Never
+    /// otherwise, so that a mode picked by hand stays until the next change.
+    pub(super) fn apply_power_mode(&mut self) {
+        if !self.system_state.mode_pending {
+            return;
+        }
+        let state = self.services.power_profile.state();
+        let decision = power_mode::decide(
+            self.system_state.has_battery,
+            self.system_state.on_battery,
+            &self.config.power,
+            state.available,
+            &state.profiles,
+            state.active.as_deref(),
+        );
+        match decision {
+            Decision::Wait => {}
+            Decision::Skip | Decision::Keep => self.system_state.mode_pending = false,
+            Decision::Set(name) => {
+                self.system_state.mode_pending = false;
+                if let Err(error) = self.services.power_profile.set(&name) {
+                    log::debug!("cannot set the power mode: {error}");
+                }
+            }
+        }
+    }
+
     fn power_changed(&mut self, snapshot: Snapshot) {
-        self.system_state.logind = snapshot.logind;
+        self.system_state.logind = snapshot.logind.clone();
         let on_battery = std::mem::replace(&mut self.system_state.on_battery, snapshot.on_battery);
         if on_battery != snapshot.on_battery {
             // The other waits apply from now, with no input needed first.
             self.configure_idle();
+        }
+        let has_battery =
+            std::mem::replace(&mut self.system_state.has_battery, snapshot.has_battery());
+        if on_battery != snapshot.on_battery || has_battery != snapshot.has_battery() {
+            self.system_state.mode_pending = true;
+            self.apply_power_mode();
         }
         let was = std::mem::replace(&mut self.system_state.lid_closed, snapshot.lid_closed);
         // The lid is only taken over while UPower tells of it.

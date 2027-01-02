@@ -12,6 +12,7 @@ mod layer;
 mod notifications;
 mod osd;
 mod panels;
+mod power_mode;
 mod quick_settings;
 mod rule_picker;
 mod server;

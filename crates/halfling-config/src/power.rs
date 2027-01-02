@@ -47,6 +47,45 @@ impl PowerAction {
     }
 }
 
+/// A power-profiles-daemon profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerMode {
+    PowerSaver,
+    Balanced,
+    Performance,
+}
+
+impl PowerMode {
+    pub const ALL: [Self; 3] = [Self::PowerSaver, Self::Balanced, Self::Performance];
+
+    /// The daemon's name for it, as written in the file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::PowerSaver => "power-saver",
+            Self::Balanced => "balanced",
+            Self::Performance => "performance",
+        }
+    }
+
+    /// The profiles to try, the wanted one first and then the nearest.
+    pub fn nearest(self) -> [Self; 3] {
+        match self {
+            Self::PowerSaver => [Self::PowerSaver, Self::Balanced, Self::Performance],
+            Self::Balanced => [Self::Balanced, Self::PowerSaver, Self::Performance],
+            Self::Performance => [Self::Performance, Self::Balanced, Self::PowerSaver],
+        }
+    }
+
+    /// This mode if the daemon offers it, else the nearest it does; `None`
+    /// when it offers none of them.
+    pub fn pick(self, offered: &[String]) -> Option<Self> {
+        self.nearest()
+            .into_iter()
+            .find(|mode| offered.iter().any(|name| name == mode.key()))
+    }
+}
+
 fn not_ask<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<PowerAction, D::Error> {
     match PowerAction::deserialize(deserializer)? {
         PowerAction::Ask => Err(serde::de::Error::custom(
@@ -56,7 +95,7 @@ fn not_ask<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<PowerAct
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Power {
     pub button: PowerAction,
@@ -68,9 +107,35 @@ pub struct Power {
     pub lid_on_power: PowerAction,
     #[serde(deserialize_with = "not_ask")]
     pub lid_external_display: PowerAction,
+    /// The power mode on battery and on power, for a computer with a battery.
+    pub battery_mode: PowerMode,
+    pub plugged_in_mode: PowerMode,
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Self {
+            button: PowerAction::default(),
+            suspend_key: PowerAction::default(),
+            lid: PowerAction::default(),
+            lid_on_power: PowerAction::default(),
+            lid_external_display: PowerAction::default(),
+            battery_mode: PowerMode::PowerSaver,
+            plugged_in_mode: PowerMode::Performance,
+        }
+    }
 }
 
 impl Power {
+    /// The power mode to have on this source.
+    pub fn mode(&self, on_battery: bool) -> PowerMode {
+        if on_battery {
+            self.battery_mode
+        } else {
+            self.plugged_in_mode
+        }
+    }
+
     pub fn handles_lid(&self) -> bool {
         [self.lid, self.lid_on_power, self.lid_external_display]
             .iter()
@@ -161,6 +226,46 @@ mod tests {
         niri.binds.insert("XF86PowerOff".into(), Bind::default());
         power.apply(&mut niri);
         assert_eq!(niri.binds["XF86PowerOff"], Bind::default());
+    }
+
+    #[test]
+    fn power_modes_default_and_parse() {
+        let power = Power::default();
+        assert_eq!(power.mode(true), PowerMode::PowerSaver);
+        assert_eq!(power.mode(false), PowerMode::Performance);
+        let parsed: Power =
+            toml::from_str("battery_mode = \"balanced\"\nplugged_in_mode = \"power-saver\"")
+                .unwrap();
+        assert_eq!(parsed.mode(true), PowerMode::Balanced);
+        assert_eq!(parsed.mode(false), PowerMode::PowerSaver);
+        assert!(toml::from_str::<Power>("battery_mode = \"fast\"").is_err());
+        for mode in PowerMode::ALL {
+            assert_eq!(mode.nearest()[0], mode);
+            let parsed: Power =
+                toml::from_str(&format!("battery_mode = \"{}\"", mode.key())).unwrap();
+            assert_eq!(parsed.battery_mode, mode);
+        }
+    }
+
+    #[test]
+    fn a_missing_mode_is_the_nearest_offered() {
+        let two = ["power-saver".to_owned(), "balanced".to_owned()];
+        assert_eq!(PowerMode::Performance.pick(&two), Some(PowerMode::Balanced));
+        assert_eq!(
+            PowerMode::PowerSaver.pick(&two),
+            Some(PowerMode::PowerSaver)
+        );
+        let all = ["power-saver", "balanced", "performance"].map(str::to_owned);
+        assert_eq!(
+            PowerMode::Performance.pick(&all),
+            Some(PowerMode::Performance)
+        );
+        let no_balanced = ["power-saver".to_owned(), "performance".to_owned()];
+        assert_eq!(
+            PowerMode::Balanced.pick(&no_balanced),
+            Some(PowerMode::PowerSaver)
+        );
+        assert_eq!(PowerMode::Balanced.pick(&[]), None);
     }
 
     #[test]

@@ -54,6 +54,8 @@ fn sample() -> Config {
             lid: PowerAction::Lock,
             lid_on_power: PowerAction::Nothing,
             lid_external_display: PowerAction::Nothing,
+            battery_mode: PowerMode::Balanced,
+            plugged_in_mode: PowerMode::Balanced,
         },
         appearance: Appearance {
             color_scheme: d.appearance.color_scheme,

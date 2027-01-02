@@ -478,6 +478,10 @@ impl SimpleComponent for Shell {
             Msg::Rules(message) => self.rules_answered(message),
             Msg::RuleList(message) => self.rule_list_asked(message),
             Msg::Service(update) => {
+                // The daemon may have come only now.
+                if matches!(update, Update::PowerProfile(_)) {
+                    self.apply_power_mode();
+                }
                 self.panel.update(&update);
                 for (_, bar) in &self.bars {
                     bar.emit(update.clone());
@@ -1610,6 +1614,11 @@ impl Shell {
             self.configure_launcher();
             self.configure_clipboard();
             self.configure_idle();
+            let on_battery = self.system_state.on_battery;
+            if old.power.mode(on_battery) != self.config.power.mode(on_battery) {
+                self.system_state.mode_pending = true;
+                self.apply_power_mode();
+            }
             self.sync_tray();
             self.sync_inhibitor();
             if old.wallpaper != self.config.wallpaper

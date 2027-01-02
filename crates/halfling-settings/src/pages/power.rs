@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use halfling_config::edit::{Edit, Scalar};
-use halfling_config::{Config, PowerAction};
+use halfling_config::{Config, PowerAction, PowerMode};
 use halfling_services::power::{Battery, Charge, Kind as Device, Logind, Power, Snapshot};
 
 use super::View;
@@ -87,6 +87,7 @@ pub fn keys() -> Vec<Vec<&'static str>> {
         .iter()
         .map(|control| vec!["power", control.key])
         .collect();
+    keys.extend(MODES.iter().map(|mode| vec!["power", mode.key]));
     keys.extend(idle::keys());
     keys
 }
@@ -340,17 +341,174 @@ fn mode(name: &str) -> &str {
     }
 }
 
-/// Whether the computer has a battery of its own, and so runs on it at times.
-fn has_battery(snapshot: &Snapshot) -> bool {
-    snapshot
-        .batteries
-        .iter()
-        .any(|battery| battery.kind == Device::Internal)
+fn mode_name(mode_choice: PowerMode) -> &'static str {
+    match mode_choice {
+        PowerMode::PowerSaver => "Power saver",
+        PowerMode::Balanced => "Balanced",
+        PowerMode::Performance => "Performance",
+    }
+}
+
+/// A power mode chosen for a power source.
+struct ModeSetting {
+    key: &'static str,
+    title: &'static str,
+    get: fn(&Config) -> PowerMode,
+}
+
+const MODES: &[ModeSetting] = &[
+    ModeSetting {
+        key: "battery_mode",
+        title: "On battery",
+        get: |config| config.power.battery_mode,
+    },
+    ModeSetting {
+        key: "plugged_in_mode",
+        title: "Plugged in",
+        get: |config| config.power.plugged_in_mode,
+    },
+];
+
+/// The modes a row lists and the one it shows: what the daemon offers, and
+/// the stored one too when the daemon lacks it. With no daemon, all of them.
+fn mode_choices(offered: &[String], stored: PowerMode) -> (Vec<PowerMode>, usize) {
+    let mut list: Vec<_> = PowerMode::ALL
+        .into_iter()
+        .filter(|mode| offered.is_empty() || offered.iter().any(|name| name == mode.key()))
+        .collect();
+    if !list.contains(&stored) {
+        list.push(stored);
+    }
+    let at = list.iter().position(|mode| *mode == stored).unwrap_or(0);
+    (list, at)
+}
+
+/// Said under a row whose stored mode the daemon does not offer.
+fn mode_note(offered: &[String], stored: PowerMode) -> String {
+    if offered.is_empty() || offered.iter().any(|name| name == stored.key()) {
+        return String::new();
+    }
+    match stored.pick(offered) {
+        Some(used) => format!("Not available here, so {} is used", mode_name(used)),
+        None => "Not available here".to_owned(),
+    }
+}
+
+struct ModeRow {
+    setting: &'static ModeSetting,
+    row: adw::ComboRow,
+    modes: RefCell<Vec<PowerMode>>,
+}
+
+/// The two rows that choose the power mode for each power source.
+struct Modes {
+    rows: Vec<ModeRow>,
+    offered: RefCell<Vec<String>>,
+    store: Rc<Store>,
+    written: Rc<dyn Fn()>,
+    group: adw::PreferencesGroup,
+    syncing: Cell<bool>,
+}
+
+impl Modes {
+    fn new(store: &Rc<Store>, written: Rc<dyn Fn()>, group: &adw::PreferencesGroup) -> Rc<Self> {
+        let rows = MODES
+            .iter()
+            .map(|setting| {
+                let row = adw::ComboRow::new();
+                row.set_title(setting.title);
+                row.set_visible(false);
+                group.add(&row);
+                ModeRow {
+                    setting,
+                    row,
+                    modes: RefCell::default(),
+                }
+            })
+            .collect();
+        let modes = Rc::new(Self {
+            rows,
+            offered: RefCell::default(),
+            store: store.clone(),
+            written,
+            group: group.clone(),
+            syncing: Cell::default(),
+        });
+        modes.refresh();
+        for (at, row) in modes.rows.iter().enumerate() {
+            let weak = Rc::downgrade(&modes);
+            row.row.connect_selected_notify(move |row| {
+                if let Some(modes) = weak.upgrade()
+                    && !modes.syncing.get()
+                {
+                    modes.chosen(at, row.selected() as usize);
+                }
+            });
+        }
+        modes
+    }
+
+    /// Shown on computers with a battery only.
+    fn show(&self, battery: bool, available: bool, offered: &[String]) {
+        for row in &self.rows {
+            row.row.set_visible(battery);
+            row.row.set_sensitive(available);
+        }
+        if *self.offered.borrow() != offered {
+            self.offered.replace(offered.to_vec());
+        }
+        self.refresh();
+    }
+
+    fn refresh(&self) {
+        let config = self.store.loaded().config.clone();
+        let offered = self.offered.borrow();
+        self.syncing.set(true);
+        for row in &self.rows {
+            let stored = (row.setting.get)(&config);
+            let (list, at) = mode_choices(&offered, stored);
+            if *row.modes.borrow() != list {
+                let labels: Vec<_> = list.iter().map(|mode| mode_name(*mode)).collect();
+                row.row.set_model(Some(&gtk::StringList::new(&labels)));
+                row.modes.replace(list);
+            }
+            row.row.set_selected(at as u32);
+            row.row.set_subtitle(&mode_note(&offered, stored));
+        }
+        self.syncing.set(false);
+    }
+
+    fn chosen(&self, at: usize, entry: usize) {
+        let row = &self.rows[at];
+        let Some(chosen) = row.modes.borrow().get(entry).copied() else {
+            return;
+        };
+        let edit = Edit::set(
+            ["power", row.setting.key],
+            Scalar::Text(chosen.key().into()),
+        );
+        match self.store.change(&[edit]) {
+            Ok(()) => {
+                self.group.set_description(None);
+                (self.written)();
+            }
+            Err(message) => {
+                self.group
+                    .set_description(Some(&gtk::glib::markup_escape_text(&format!(
+                        "{} was not changed: {message}",
+                        row.setting.title
+                    ))));
+            }
+        }
+        self.refresh();
+    }
 }
 
 struct Page {
     batteries: Lines,
     profile: adw::ComboRow,
+    profile_group: adw::PreferencesGroup,
+    modes: Rc<Modes>,
     offered: RefCell<Vec<String>>,
     holds: Lines,
     on_battery: Rc<Timers>,
@@ -369,7 +527,7 @@ impl Page {
         self.batteries.show(batteries);
 
         // Without a battery there is one set of waits, whatever it runs on.
-        let battery = has_battery(snapshot);
+        let battery = snapshot.has_battery();
         self.on_battery.group.set_title("On battery");
         self.on_battery.group.set_visible(battery);
         self.plugged_in
@@ -387,7 +545,7 @@ impl Page {
         let at = profiles.offered.iter().position(|p| *p == profiles.active);
         self.profile
             .set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
-        self.profile.set_subtitle(&if !profiles.available {
+        let note = if !profiles.available {
             "Not available: power-profiles-daemon is not running".to_owned()
         } else if profiles.degraded.is_empty() {
             String::new()
@@ -396,7 +554,14 @@ impl Page {
                 "Performance is held back: {}",
                 profiles.degraded.replace('-', " ")
             )
-        });
+        };
+        // With a battery, the two rows below decide the mode.
+        self.profile.set_visible(!battery);
+        self.profile.set_subtitle(if battery { "" } else { &note });
+        self.profile_group
+            .set_description((battery && !note.is_empty()).then_some(note.as_str()));
+        self.modes
+            .show(battery, profiles.available, &profiles.offered);
         self.syncing.set(false);
         self.holds.show(
             profiles
@@ -427,6 +592,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let profile = adw::ComboRow::new();
     profile.set_title("Mode");
     profile_group.add(&profile);
+    let modes = Modes::new(store, written.clone(), &profile_group);
     widget.add(&profile_group);
     let holds = Lines::new(&widget, "Held by programs", false, |_, _| {});
 
@@ -443,6 +609,8 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let page = Rc::new(Page {
         batteries,
         profile,
+        profile_group,
+        modes: modes.clone(),
         offered: RefCell::default(),
         holds,
         on_battery: on_battery.clone(),
@@ -498,6 +666,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     view.also_apply(move || {
         on_battery.refresh();
         plugged_in.refresh();
+        modes.refresh();
         if let Some(actions) = also.borrow().as_ref() {
             actions.refresh();
         }
@@ -588,6 +757,26 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_the_daemon_lacks_is_still_shown() {
+        let two = ["power-saver".to_owned(), "balanced".to_owned()];
+        let (list, at) = mode_choices(&two, PowerMode::Balanced);
+        assert_eq!(list, [PowerMode::PowerSaver, PowerMode::Balanced]);
+        assert_eq!(list[at], PowerMode::Balanced);
+        assert_eq!(mode_note(&two, PowerMode::Balanced), "");
+        let (list, at) = mode_choices(&two, PowerMode::Performance);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[at], PowerMode::Performance);
+        assert_eq!(
+            mode_note(&two, PowerMode::Performance),
+            "Not available here, so Balanced is used"
+        );
+        // No daemon: everything, and no note.
+        let (list, at) = mode_choices(&[], PowerMode::PowerSaver);
+        assert_eq!((list.len(), at), (3, 0));
+        assert_eq!(mode_note(&[], PowerMode::PowerSaver), "");
+    }
+
+    #[test]
     fn every_key_is_one_of_the_configs() {
         let toml::Value::Table(table) = toml::Value::try_from(Config::default()).unwrap() else {
             panic!("a config is a table");
@@ -598,6 +787,6 @@ mod tests {
                 at = at.get(part).unwrap_or_else(|| panic!("{key:?}"));
             }
         }
-        assert_eq!(keys().len(), 13);
+        assert_eq!(keys().len(), 15);
     }
 }

@@ -46,7 +46,7 @@ fn related(page: SettingsPage) -> &'static str {
         }
         SettingsPage::Bluetooth => "wireless devices pairing headphones",
         SettingsPage::Power => {
-            "battery energy performance saver charge idle sleep suspend hibernate dim timeout lid button"
+            "battery energy performance saver mode profile plugged charge idle sleep suspend hibernate dim timeout lid button"
         }
         SettingsPage::About => {
             "version computer system information hardware model processor memory disk"
