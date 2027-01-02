@@ -204,18 +204,20 @@ pub enum SettingsPage {
     #[default]
     Displays,
     Sound,
-    Idle,
     Lock,
     Login,
     Network,
     Bluetooth,
+    /// Also what `idle` on the wire asks for: the idle and sleep settings are
+    /// on this page.
+    #[serde(alias = "idle")]
     Power,
     About,
 }
 
 impl SettingsPage {
     /// In the order they are listed.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 23] = [
         Self::Appearance,
         Self::Wallpaper,
         Self::Bar,
@@ -236,7 +238,6 @@ impl SettingsPage {
         Self::Displays,
         Self::Sound,
         Self::Power,
-        Self::Idle,
         Self::Lock,
         Self::Login,
         Self::About,
@@ -256,7 +257,6 @@ impl SettingsPage {
             Self::Capture => "capture",
             Self::Rules => "rules",
             Self::Gestures => "gestures",
-            Self::Idle => "idle",
             Self::Windows => "windows",
             Self::Shortcuts => "shortcuts",
             Self::Keyboard => "keyboard",
@@ -273,6 +273,8 @@ impl SettingsPage {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
+        // The old name of what is on the Power page now.
+        let name = if name == "idle" { "power" } else { name };
         Self::ALL.into_iter().find(|page| page.name() == name)
     }
 }
@@ -825,6 +827,12 @@ mod tests {
             );
         }
         assert_eq!(SettingsPage::from_name("nope"), None);
+        // What was the Idle and sleep page is on Power.
+        assert_eq!(SettingsPage::from_name("idle"), Some(SettingsPage::Power));
+        assert_eq!(
+            serde_json::from_str::<SettingsPage>("\"idle\"").unwrap(),
+            SettingsPage::Power
+        );
     }
 
     #[test]

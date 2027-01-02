@@ -1,14 +1,21 @@
 //! What happens when nobody is at the machine. [`Policy`] is the rules, plain
 //! Rust; [`wayland`] asks niri to say when the input has stopped, which also
-//! takes idle inhibitors (video players) into account.
+//! takes idle inhibitors (video players) into account; [`dim`] is the
+//! backlight's part.
 
+pub mod dim;
 pub mod wayland;
 
-use halfling_config::Idle;
+use halfling_config::{Idle, IdleTimes};
+
+/// How long a locked screen waits for the displays to go off, when that is
+/// sooner than their own time. Not a setting.
+const LOCKED_DISPLAY_OFF: u32 = 30;
 
 /// One thing waited for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    Dim,
     Lock,
     DisplayOff,
     /// The shorter wait that counts while the screen is locked.
@@ -18,6 +25,10 @@ pub enum Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Do {
+    /// Lower the backlight.
+    Dim,
+    /// Give the backlight its level back.
+    Undim,
     Lock,
     DisplaysOff,
     /// Turn them on again, and tell the lock screen.
@@ -25,17 +36,36 @@ pub enum Do {
     Suspend,
 }
 
-/// The waits the config asks for, in seconds.
-pub fn plan(idle: &Idle) -> Vec<(Kind, u32)> {
-    let locked_off = match (idle.display_off_after, idle.locked_display_off_after) {
-        (0, _) | (_, 0) => 0,
-        (off, locked) => off.min(locked),
+/// The waits for the power source the machine is on.
+pub fn times(idle: &Idle, on_battery: bool) -> IdleTimes {
+    if on_battery {
+        idle.battery
+    } else {
+        idle.plugged_in
+    }
+}
+
+/// The waits `times` asks for, in seconds.
+pub fn plan(times: &IdleTimes) -> Vec<(Kind, u32)> {
+    let seconds = |minutes: u32| minutes.saturating_mul(60);
+    let off = seconds(times.display_off_after);
+    let locked_off = if off == 0 {
+        0
+    } else {
+        off.min(LOCKED_DISPLAY_OFF)
+    };
+    // Dimming at or after the time the displays go off would show nothing.
+    let dim = match (times.dim_after, times.display_off_after) {
+        (0, _) => 0,
+        (dim, off) if off != 0 && dim >= off => 0,
+        (dim, _) => seconds(dim),
     };
     [
-        (Kind::Lock, idle.lock_after),
-        (Kind::DisplayOff, idle.display_off_after),
+        (Kind::Dim, dim),
+        (Kind::Lock, seconds(times.lock_after)),
+        (Kind::DisplayOff, off),
         (Kind::LockedDisplayOff, locked_off),
-        (Kind::Suspend, idle.suspend_after),
+        (Kind::Suspend, seconds(times.sleep_after)),
     ]
     .into_iter()
     .filter(|&(_, seconds)| seconds > 0)
@@ -54,6 +84,7 @@ pub struct Policy {
     /// the displays go off at their own time.
     locked_by_idling: bool,
     displays_off: bool,
+    dimmed: bool,
 }
 
 impl Policy {
@@ -88,6 +119,15 @@ impl Policy {
             return Vec::new();
         }
         match kind {
+            // Nothing to see dimmed on displays that are off already.
+            Kind::Dim if self.displays_off => Vec::new(),
+            Kind::Dim => {
+                if std::mem::replace(&mut self.dimmed, true) {
+                    Vec::new()
+                } else {
+                    vec![Do::Dim]
+                }
+            }
             Kind::Lock if !locked => {
                 self.locked_by_idling = true;
                 vec![Do::Lock]
@@ -106,11 +146,14 @@ impl Policy {
     pub fn resumed(&mut self) -> Vec<Do> {
         self.locked_wait_over = false;
         self.locked_by_idling = false;
+        let mut todo = Vec::new();
         if std::mem::take(&mut self.displays_off) {
-            vec![Do::DisplaysOn]
-        } else {
-            Vec::new()
+            todo.push(Do::DisplaysOn);
         }
+        if std::mem::take(&mut self.dimmed) {
+            todo.push(Do::Undim);
+        }
+        todo
     }
 
     /// The screen was locked, by hand or otherwise.
@@ -127,6 +170,12 @@ impl Policy {
         self.resumed()
     }
 
+    /// The machine is about to sleep: everything is put back as it was, so that
+    /// it wakes to a screen as bright as it was left.
+    pub fn sleeping(&mut self) -> Vec<Do> {
+        self.resumed()
+    }
+
     pub fn set_keep_awake(&mut self, on: bool) -> Vec<Do> {
         self.keep_awake = on;
         self.restart()
@@ -137,23 +186,74 @@ impl Policy {
 mod tests {
     use super::*;
 
-    fn idle(lock: u32, off: u32, suspend: u32) -> Idle {
-        Idle {
-            lock_after: lock,
+    fn times(dim: u32, off: u32, lock: u32, sleep: u32) -> IdleTimes {
+        IdleTimes {
+            dim_after: dim,
             display_off_after: off,
-            suspend_after: suspend,
-            ..Idle::default()
+            lock_after: lock,
+            sleep_after: sleep,
         }
     }
 
     #[test]
-    fn the_defaults_lock_and_then_turn_the_displays_off() {
+    fn each_power_source_has_its_own_waits() {
+        let idle = Idle::default();
+        assert_eq!(super::times(&idle, true), idle.battery);
+        assert_eq!(super::times(&idle, false), idle.plugged_in);
         assert_eq!(
-            plan(&Idle::default()),
+            plan(&idle.battery),
             [
+                (Kind::Dim, 120),
                 (Kind::Lock, 300),
+                (Kind::DisplayOff, 300),
+                (Kind::LockedDisplayOff, 30),
+                (Kind::Suspend, 900)
+            ]
+        );
+        assert_eq!(
+            plan(&idle.plugged_in),
+            [
+                (Kind::Dim, 300),
+                (Kind::Lock, 600),
                 (Kind::DisplayOff, 600),
                 (Kind::LockedDisplayOff, 30)
+            ]
+        );
+    }
+
+    #[test]
+    fn never_is_no_wait() {
+        assert!(plan(&times(0, 0, 0, 0)).is_empty());
+        assert_eq!(plan(&times(0, 0, 3, 0)), [(Kind::Lock, 180)]);
+        assert_eq!(plan(&times(4, 0, 0, 0)), [(Kind::Dim, 240)]);
+    }
+
+    #[test]
+    fn dimming_is_left_out_where_it_would_come_too_late() {
+        assert_eq!(
+            plan(&times(5, 5, 0, 0)),
+            [(Kind::DisplayOff, 300), (Kind::LockedDisplayOff, 30)]
+        );
+        assert_eq!(
+            plan(&times(10, 5, 0, 0)),
+            [(Kind::DisplayOff, 300), (Kind::LockedDisplayOff, 30)]
+        );
+        assert_eq!(
+            plan(&times(4, 5, 0, 0))[0],
+            (Kind::Dim, 240),
+            "one minute before is enough"
+        );
+    }
+
+    #[test]
+    fn the_locked_wait_is_the_shorter_one_and_only_with_display_off() {
+        assert_eq!(plan(&times(0, 0, 1, 0)), [(Kind::Lock, 60)]);
+        assert_eq!(
+            plan(&times(0, 5, 0, 15)),
+            [
+                (Kind::DisplayOff, 300),
+                (Kind::LockedDisplayOff, 30),
+                (Kind::Suspend, 900)
             ]
         );
     }
@@ -175,29 +275,56 @@ mod tests {
     }
 
     #[test]
-    fn the_locked_wait_is_the_shorter_one_and_only_with_display_off() {
-        assert_eq!(plan(&idle(20, 0, 0)), [(Kind::Lock, 20)]);
-        assert_eq!(
-            plan(&idle(0, 300, 900)),
-            [
-                (Kind::DisplayOff, 300),
-                (Kind::LockedDisplayOff, 30),
-                (Kind::Suspend, 900)
-            ]
-        );
-        assert_eq!(
-            plan(&idle(0, 10, 0)),
-            [(Kind::DisplayOff, 10), (Kind::LockedDisplayOff, 10)]
-        );
-    }
-
-    #[test]
     fn displays_go_off_once_and_come_back_with_input() {
         let mut policy = Policy::default();
         assert_eq!(policy.idled(Kind::DisplayOff, false), [Do::DisplaysOff]);
         assert!(policy.idled(Kind::DisplayOff, false).is_empty());
         assert_eq!(policy.resumed(), [Do::DisplaysOn]);
         assert!(policy.resumed().is_empty());
+    }
+
+    #[test]
+    fn dimming_happens_once_and_is_undone_by_input() {
+        let mut policy = Policy::default();
+        assert_eq!(policy.idled(Kind::Dim, false), [Do::Dim]);
+        assert!(policy.idled(Kind::Dim, false).is_empty());
+        assert_eq!(policy.resumed(), [Do::Undim]);
+        assert!(policy.resumed().is_empty());
+        // And again the next time nobody is there.
+        assert_eq!(policy.idled(Kind::Dim, false), [Do::Dim]);
+    }
+
+    #[test]
+    fn a_dimmed_screen_that_goes_off_comes_back_whole() {
+        let mut policy = Policy::default();
+        assert_eq!(policy.idled(Kind::Dim, false), [Do::Dim]);
+        assert_eq!(policy.idled(Kind::DisplayOff, false), [Do::DisplaysOff]);
+        assert_eq!(policy.resumed(), [Do::DisplaysOn, Do::Undim]);
+    }
+
+    #[test]
+    fn dimming_displays_that_are_off_is_left_alone() {
+        let mut policy = Policy::default();
+        assert_eq!(policy.idled(Kind::DisplayOff, false), [Do::DisplaysOff]);
+        assert!(policy.idled(Kind::Dim, false).is_empty());
+        assert_eq!(policy.resumed(), [Do::DisplaysOn]);
+    }
+
+    #[test]
+    fn a_sleep_puts_the_backlight_back_first() {
+        let mut policy = Policy::default();
+        policy.idled(Kind::Dim, false);
+        assert_eq!(policy.sleeping(), [Do::Undim]);
+        assert!(policy.sleeping().is_empty());
+        // The wake starts the waits over, with nothing left to undo.
+        assert!(policy.restart().is_empty());
+    }
+
+    #[test]
+    fn a_change_of_the_waits_undoes_what_they_did() {
+        let mut policy = Policy::default();
+        policy.idled(Kind::Dim, false);
+        assert_eq!(policy.restart(), [Do::Undim]);
     }
 
     #[test]
@@ -238,6 +365,7 @@ mod tests {
         policy.idled(Kind::DisplayOff, false);
         assert_eq!(policy.set_keep_awake(true), [Do::DisplaysOn]);
         for kind in [
+            Kind::Dim,
             Kind::Lock,
             Kind::DisplayOff,
             Kind::LockedDisplayOff,

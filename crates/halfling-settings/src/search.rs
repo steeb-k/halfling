@@ -34,14 +34,15 @@ fn related(page: SettingsPage) -> &'static str {
         SettingsPage::Gestures => "trackpad swipe fingers tap scrolling",
         SettingsPage::Mouse => "cursor speed acceleration scrolling",
         SettingsPage::Sound => "audio volume speakers microphone output input",
-        SettingsPage::Idle => "suspend timeout power",
         SettingsPage::Lock => "password fingerprint face security",
         SettingsPage::Login => "greeter users password",
         SettingsPage::Network => {
             "wifi wi-fi wireless internet ethernet wired vpn wireguard hotspot airplane metered"
         }
         SettingsPage::Bluetooth => "wireless devices pairing headphones",
-        SettingsPage::Power => "battery energy performance saver charge",
+        SettingsPage::Power => {
+            "battery energy performance saver charge idle sleep suspend hibernate dim timeout lid button"
+        }
         SettingsPage::About => {
             "version computer system information hardware model processor memory disk"
         }

@@ -1,4 +1,4 @@
-//! Lock screen and login: unlocking, and what the login screen shows.
+//! The lock screen: how it is unlocked.
 
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ pub const UNLOCKING: &[Setting] = &[
     Setting {
         key: &["lock", "fingerprint_max_attempts"],
         title: "Fingerprint attempts",
-        subtitle: "Then the password is needed",
+        subtitle: "After that, use the password",
         kind: Kind::Number {
             min: 1,
             max: 10,
@@ -26,7 +26,7 @@ pub const UNLOCKING: &[Setting] = &[
     Setting {
         key: &["lock", "face_max_attempts"],
         title: "Face attempts",
-        subtitle: "Each time the screen wakes",
+        subtitle: "Counted again each time the screen wakes",
         kind: Kind::Number {
             min: 1,
             max: 10,
@@ -36,17 +36,8 @@ pub const UNLOCKING: &[Setting] = &[
     },
 ];
 
-pub const ADVANCED: &[Setting] = &[Setting {
-    key: &["session", "lock_command"],
-    title: "Command that locks",
-    subtitle: "Run by the shell",
-    kind: Kind::Text {
-        get: |config| config.session.lock_command.clone(),
-    },
-}];
-
 pub fn settings() -> impl Iterator<Item = &'static Setting> {
-    [UNLOCKING, ADVANCED].into_iter().flatten()
+    UNLOCKING.iter()
 }
 
 fn line(group: &adw::PreferencesGroup, title: &str, subtitle: &str) -> adw::ActionRow {
@@ -72,7 +63,7 @@ fn describe(row: &adw::ActionRow, found: Availability) {
 
 pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let page = adw::PreferencesPage::new();
-    let unlocking = Group::new(store, "Unlocking", written.clone());
+    let unlocking = Group::new(store, "Unlocking", written);
     unlocking.add_all(UNLOCKING);
     let fingerprint = line(&unlocking.widget, "Fingerprint unlock", "Checking…");
     let face = line(&unlocking.widget, "Face unlock", "Checking…");
@@ -92,11 +83,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let again = probe.clone();
     let enrolled = biometrics::Biometrics::new(&page, move || again());
 
-    let advanced = Group::new(store, "Advanced", written);
-    advanced.add_all(ADVANCED);
-    page.add(&advanced.widget);
-
-    let mut view = View::groups(&page, vec![unlocking, advanced]);
+    let mut view = View::groups(&page, vec![unlocking]);
     // Asks again. Nothing is claimed by asking.
     view.also_refresh(move || {
         probe();

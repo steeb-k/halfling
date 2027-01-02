@@ -18,11 +18,24 @@ pub const RETIRED_KEYS: &[&str] = &[
     "niri.input.keyboard.track_layout",
     // Whether halfling's gestures are on: they always are.
     "gestures.enabled",
+    // A custom lock command: halfling always uses its own lock screen.
+    "session",
+    // Idle times in seconds, now in minutes for each power source.
+    "idle.lock_after",
+    "idle.display_off_after",
+    "idle.suspend_after",
+    "idle.locked_display_off_after",
+    // The screen is always locked before sleep.
+    "idle.lock_before_sleep",
 ];
 
-/// Whether `key` (a dotted path, as in a [`Warning`]) is one of [`RETIRED_KEYS`].
+/// Whether `key` (a dotted path, as in a [`Warning`]) is one of [`RETIRED_KEYS`]
+/// or inside one: a table stands for everything in it.
 pub fn is_retired(key: &str) -> bool {
-    RETIRED_KEYS.contains(&key)
+    RETIRED_KEYS.iter().any(|old| {
+        key.strip_prefix(old)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
 }
 
 /// The result of loading every layer.
@@ -392,19 +405,16 @@ mod tests {
         assert!(defaults.osd.enabled);
         assert_eq!(defaults.osd.timeout_ms, 1500);
         assert_eq!(defaults.bar.end, [Module::Tray, Module::Status]);
-        assert_eq!(defaults.session.lock_command, "halfling-lock");
-        assert_eq!(
-            (defaults.idle.lock_after, defaults.idle.display_off_after),
-            (300, 600)
-        );
-        assert_eq!(
-            (
-                defaults.idle.suspend_after,
-                defaults.idle.locked_display_off_after
-            ),
-            (0, 30)
-        );
-        assert!(defaults.idle.lock_before_sleep);
+        let times = |t: crate::IdleTimes| {
+            [
+                t.dim_after,
+                t.display_off_after,
+                t.lock_after,
+                t.sleep_after,
+            ]
+        };
+        assert_eq!(times(defaults.idle.battery), [2, 5, 5, 15]);
+        assert_eq!(times(defaults.idle.plugged_in), [5, 10, 10, 0]);
         assert_eq!(defaults.lock.fingerprint_max_attempts, 5);
 
         let loaded = layers(&[
@@ -427,7 +437,10 @@ mod tests {
             ("[brightness]\nmin = 101", "brightness.min"),
             ("[osd]\ntimeout_ms = 5", "osd.timeout_ms"),
             ("[audio]\nstep = -1", "audio.step"),
-            ("[session]\nlock_command = ' '", "session.lock_command"),
+            (
+                "[idle.battery]\nlock_after = 1441",
+                "idle.battery.lock_after",
+            ),
         ] {
             let error = rejected(text);
             assert_eq!(error.key.as_deref(), Some(key), "{error}");
@@ -467,6 +480,21 @@ mod tests {
         ]);
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         assert_eq!(loaded.config, Config::default());
+    }
+
+    #[test]
+    fn retired_keys_load_without_a_word() {
+        let loaded = layers(&[
+            "[session]\nlock_command = \"swaylock\"\n[idle]\nlock_after = 300\n\
+             display_off_after = 600\nsuspend_after = 900\nlock_before_sleep = false\n\
+             locked_display_off_after = 30\n[idle.battery]\nlock_after = 3",
+        ]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config.idle.battery.lock_after, 3);
+        // What is not retired is still told.
+        let loaded = layers(&["[idle]\nnonsense = 1"]);
+        assert_eq!(loaded.warnings.len(), 1);
     }
 
     #[test]

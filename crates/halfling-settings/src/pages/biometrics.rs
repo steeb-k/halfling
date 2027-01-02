@@ -133,7 +133,7 @@ impl Biometrics {
                     .map(|finger| Line {
                         key: finger.clone(),
                         title: finger_label(finger).to_owned(),
-                        subtitle: "Enrolled".into(),
+                        subtitle: "Added".into(),
                         buttons: vec![("destructive-one", "Delete")],
                         ..Line::default()
                     })
@@ -147,7 +147,7 @@ impl Biometrics {
                 }
                 let left = reader.enrolled.len() < FINGERS.len();
                 let subtitle = if reader.enrolled.is_empty() {
-                    "None enrolled yet"
+                    "None added yet"
                 } else {
                     "Another finger"
                 };
@@ -170,7 +170,7 @@ impl Biometrics {
                     .map(|name| Line {
                         key: name.clone(),
                         title: name.clone(),
-                        subtitle: "Enrolled".into(),
+                        subtitle: "Added".into(),
                         buttons: vec![("destructive-one", "Delete")],
                         ..Line::default()
                     })
@@ -184,7 +184,7 @@ impl Biometrics {
                 }
                 let subtitle = match (faces.camera, faces.names.is_empty()) {
                     (false, _) => "The camera belongs to another session",
-                    (true, true) => "None enrolled yet",
+                    (true, true) => "None added yet",
                     (true, false) => "Another look, such as with glasses",
                 };
                 (lines, subtitle.to_owned(), faces.camera)
@@ -423,7 +423,7 @@ impl Biometrics {
                     picture.set_visible(false);
                     match outcome {
                         Outcome::Completed => {
-                            hint.set_text("Enrolled");
+                            hint.set_text("Added");
                             steps.set_fraction(1.0);
                             steps.set_text(Some("Done"));
                         }

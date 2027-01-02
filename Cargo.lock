@@ -904,7 +904,6 @@ dependencies = [
  "gio",
  "glib",
  "glib-unix",
- "halfling-config",
  "halfling-lockinfo",
  "libc",
  "log",

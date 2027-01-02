@@ -28,7 +28,6 @@ pub struct Config {
     pub audio: Audio,
     pub brightness: Brightness,
     pub osd: Osd,
-    pub session: Session,
     pub lock: Lock,
     pub idle: Idle,
     pub power: Power,
@@ -268,23 +267,6 @@ impl Default for Osd {
     }
 }
 
-/// Things the session is asked to do.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Session {
-    /// Run through `sh -c` to lock the screen.
-    #[serde(deserialize_with = "command_line")]
-    pub lock_command: String,
-}
-
-impl Default for Session {
-    fn default() -> Self {
-        Self {
-            lock_command: "halfling-lock".into(),
-        }
-    }
-}
-
 /// How often the lock screen lets a biometric factor fail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -308,36 +290,53 @@ impl Default for Lock {
     }
 }
 
-/// What happens when nobody is at the machine. Times are in seconds since the
-/// last input; 0 means never.
+/// What happens when nobody is at the machine, for each power source. Times
+/// are in minutes since the last input; 0 means never.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Idle {
-    #[serde(deserialize_with = "idle_time")]
-    pub lock_after: u32,
-    #[serde(deserialize_with = "idle_time")]
-    pub display_off_after: u32,
-    #[serde(deserialize_with = "idle_time")]
-    pub suspend_after: u32,
-    /// The screen is locked before the machine suspends.
-    pub lock_before_sleep: bool,
-    /// Turns the displays off sooner while the screen is locked. Applies only
-    /// when `display_off_after` is set; 0 uses that alone.
-    #[serde(deserialize_with = "idle_time")]
-    pub locked_display_off_after: u32,
+    /// While the computer runs on its battery.
+    pub battery: IdleTimes,
+    /// While it is plugged in. A computer without a battery is always here.
+    pub plugged_in: IdleTimes,
 }
 
 impl Default for Idle {
     fn default() -> Self {
         Self {
-            // Lock after five minutes, displays off after ten. Suspending is
-            // left to the user.
-            lock_after: 300,
-            display_off_after: 600,
-            suspend_after: 0,
-            lock_before_sleep: true,
-            locked_display_off_after: 30,
+            battery: IdleTimes {
+                dim_after: 2,
+                display_off_after: 5,
+                lock_after: 5,
+                sleep_after: 15,
+            },
+            plugged_in: IdleTimes {
+                dim_after: 5,
+                display_off_after: 10,
+                lock_after: 10,
+                sleep_after: 0,
+            },
         }
+    }
+}
+
+/// The waits of one power source, in minutes; 0 for never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IdleTimes {
+    #[serde(deserialize_with = "idle_minutes")]
+    pub dim_after: u32,
+    #[serde(deserialize_with = "idle_minutes")]
+    pub display_off_after: u32,
+    #[serde(deserialize_with = "idle_minutes")]
+    pub lock_after: u32,
+    #[serde(deserialize_with = "idle_minutes")]
+    pub sleep_after: u32,
+}
+
+impl Default for IdleTimes {
+    fn default() -> Self {
+        Idle::default().plugged_in
     }
 }
 
@@ -623,8 +622,8 @@ fn attempts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error>
     number_in(deserializer, "number of attempts", 1..=10)
 }
 
-fn idle_time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    number_in(deserializer, "idle time", 0..=86400)
+fn idle_minutes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    number_in(deserializer, "minutes", 0..=1440)
 }
 
 fn command_line<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {

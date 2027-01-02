@@ -649,7 +649,11 @@ impl Shell {
 
     fn power_changed(&mut self, snapshot: Snapshot) {
         self.system_state.logind = snapshot.logind;
-        self.system_state.on_battery = snapshot.on_battery;
+        let on_battery = std::mem::replace(&mut self.system_state.on_battery, snapshot.on_battery);
+        if on_battery != snapshot.on_battery {
+            // The other waits apply from now, with no input needed first.
+            self.configure_idle();
+        }
         let was = std::mem::replace(&mut self.system_state.lid_closed, snapshot.lid_closed);
         // The lid is only taken over while UPower tells of it.
         if was.is_some() != snapshot.lid_closed.is_some() {

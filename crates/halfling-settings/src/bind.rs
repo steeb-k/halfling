@@ -1564,7 +1564,6 @@ mod tests {
             .chain(pages::launcher::SETTINGS)
             .chain(pages::clipboard::SETTINGS)
             .chain(pages::capture::SETTINGS)
-            .chain(pages::idle::SETTINGS)
             .chain(pages::wallpaper::SETTINGS)
             .chain(pages::windows::settings())
             .chain(pages::keyboard::settings())

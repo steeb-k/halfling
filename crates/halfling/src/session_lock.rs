@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use halfling_config::Idle;
+use halfling_config::{Idle, IdleTimes};
 use halfling_lockinfo::daemon::Endpoint;
 use halfling_lockinfo::logind;
 use halfling_lockinfo::marker::{Files, niri_instance};
@@ -25,7 +25,7 @@ pub struct SessionLock {
     pub policy: Policy,
     watch: Option<wayland::Watch>,
     generation: u64,
-    applied: Option<Idle>,
+    applied: Option<IdleTimes>,
     bus: Option<gio::DBusConnection>,
     subscriptions: Vec<gio::SignalSubscription>,
 }
@@ -103,18 +103,15 @@ impl SessionLock {
         self.bus = Some(bus);
     }
 
-    pub fn lock_before_sleep(&self) -> bool {
-        self.applied
-            .as_ref()
-            .is_some_and(|idle| idle.lock_before_sleep)
-    }
-
-    /// Takes up the `[idle]` config. Returns what that asks to be done.
-    pub fn configure(&mut self, config: &Idle) -> Vec<idle::Do> {
-        if self.applied.as_ref() == Some(config) {
+    /// Takes up the `[idle]` config for the power source the machine is on.
+    /// Returns what that asks to be done. A change of either starts the waits
+    /// over.
+    pub fn configure(&mut self, config: &Idle, on_battery: bool) -> Vec<idle::Do> {
+        let wanted = idle::times(config, on_battery);
+        if self.applied == Some(wanted) {
             return Vec::new();
         }
-        self.applied = Some(config.clone());
+        self.applied = Some(wanted);
         self.restart_waits()
     }
 
@@ -124,6 +121,11 @@ impl SessionLock {
             self.generation = watch.set(&plan);
         }
         self.policy.restart()
+    }
+
+    /// The machine is about to sleep.
+    pub fn sleeping(&mut self) -> Vec<idle::Do> {
+        self.policy.sleeping()
     }
 
     pub fn set_keep_awake(&mut self, on: bool) -> Vec<idle::Do> {
@@ -188,16 +190,6 @@ impl SessionLock {
         let changed = locked != self.locked;
         self.locked = locked;
         (start, changed)
-    }
-
-    /// After unlocking: whether the daemon left word that halfling's lock
-    /// screen stood in for a custom one. True once.
-    pub fn take_fallback(&self) -> bool {
-        !self.locked
-            && self
-                .files
-                .as_ref()
-                .is_some_and(|files| files.take_fallback(&self.niri))
     }
 
     /// Tells the lock screen that the displays are on again.

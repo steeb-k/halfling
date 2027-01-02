@@ -1,20 +1,21 @@
-//! Batteries, power modes, and what the power button and the lid do.
+//! Batteries, power modes, what happens when nobody is there, and what the
+//! power button and the lid do.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use halfling_config::Config;
+use halfling_config::edit::{Edit, Scalar};
+use halfling_config::{Config, PowerAction};
 use halfling_services::power::{Battery, Charge, Kind as Device, Logind, Power, Snapshot};
 
 use super::View;
-use super::rows::{self, Line, Lines, said};
-use crate::bind::{Group, Kind, Options, Setting};
+use super::idle::{self, Source, Timers};
+use super::rows::{Line, Lines, said};
 use crate::store::Store;
 
 /// What a key can do; the lid has all but "ask".
-const KEY_ACTIONS: &[(&str, &str)] = &[
-    ("system", "As the system has it"),
+const ACTIONS: &[(&str, &str)] = &[
     ("ask", "Ask"),
     ("nothing", "Do nothing"),
     ("lock", "Lock"),
@@ -23,47 +24,72 @@ const KEY_ACTIONS: &[(&str, &str)] = &[
     ("hybrid-sleep", "Hybrid sleep"),
     ("suspend-then-hibernate", "Suspend, then hibernate"),
 ];
-const LID_ACTIONS: &[(&str, &str)] = &[
-    ("system", "As the system has it"),
-    ("nothing", "Do nothing"),
-    ("lock", "Lock"),
-    ("suspend", "Suspend"),
-    ("hibernate", "Hibernate"),
-    ("hybrid-sleep", "Hybrid sleep"),
-    ("suspend-then-hibernate", "Suspend, then hibernate"),
-];
 
-macro_rules! action {
-    ($field:ident, $key:literal, $title:literal, $options:ident) => {
-        Setting {
-            key: &["power", $key],
-            title: $title,
-            subtitle: "",
-            kind: Kind::Choice {
-                options: Options::Fixed($options),
-                get: |config: &Config| config.power.$field.key().into(),
-            },
-        }
-    };
+/// A key or the lid, and what the system does with it until a choice is made.
+struct Control {
+    key: &'static str,
+    title: &'static str,
+    lid: bool,
+    get: fn(&Config) -> PowerAction,
+    /// logind's word for what it does.
+    system: fn(&Logind) -> &str,
 }
 
-pub const SETTINGS: &[Setting] = &[
-    action!(button, "button", "Power button", KEY_ACTIONS),
-    action!(suspend_key, "suspend_key", "Suspend key", KEY_ACTIONS),
-    action!(lid, "lid", "Lid closed on battery", LID_ACTIONS),
-    action!(
-        lid_on_power,
-        "lid_on_power",
-        "Lid closed on power",
-        LID_ACTIONS
-    ),
-    action!(
-        lid_external_display,
-        "lid_external_display",
-        "Lid closed with another display",
-        LID_ACTIONS
-    ),
+const CONTROLS: &[Control] = &[
+    Control {
+        key: "button",
+        title: "Power button",
+        lid: false,
+        get: |config| config.power.button,
+        // niri suspends on the power button itself.
+        system: |_| "suspend",
+    },
+    Control {
+        key: "suspend_key",
+        title: "Suspend key",
+        lid: false,
+        get: |config| config.power.suspend_key,
+        system: |logind| &logind.suspend_key,
+    },
+    Control {
+        key: "lid",
+        title: "Lid closed on battery",
+        lid: true,
+        get: |config| config.power.lid,
+        system: |logind| &logind.lid,
+    },
+    Control {
+        key: "lid_on_power",
+        title: "Lid closed on power",
+        lid: true,
+        get: |config| config.power.lid_on_power,
+        // Only this one is ever left unsaid: it is then as on battery.
+        system: |logind| {
+            if logind.lid_on_power.is_empty() {
+                &logind.lid
+            } else {
+                &logind.lid_on_power
+            }
+        },
+    },
+    Control {
+        key: "lid_external_display",
+        title: "Lid closed with another display",
+        lid: true,
+        get: |config| config.power.lid_external_display,
+        system: |logind| &logind.lid_docked,
+    },
 ];
+
+/// Every key of the page's own, and the waits of the idle groups.
+pub fn keys() -> Vec<Vec<&'static str>> {
+    let mut keys: Vec<_> = CONTROLS
+        .iter()
+        .map(|control| vec!["power", control.key])
+        .collect();
+    keys.extend(idle::keys());
+    keys
+}
 
 /// Whether the computer can do it.
 fn can(logind: &Logind, action: &str) -> bool {
@@ -76,28 +102,165 @@ fn can(logind: &Logind, action: &str) -> bool {
     }
 }
 
-/// `setting` offering only what can be done here, and what is already chosen.
-/// The lists live as long as the process; the page is built once.
-fn offered(setting: Setting, logind: &Logind, config: &Config) -> Setting {
-    let Kind::Choice {
-        options: Options::Fixed(all),
-        get,
-    } = setting.kind
-    else {
-        return setting;
+/// What the system does, as one of the page's actions, or in words of its own
+/// for what the page cannot choose.
+enum System {
+    Action(&'static str),
+    Other(&'static str),
+}
+
+/// As halfling carries it out where it is left to the system: what logind
+/// would do, and nothing for what it does not know.
+fn system_action(setting: &str) -> System {
+    match setting {
+        "suspend" | "sleep" => System::Action("suspend"),
+        "hibernate" => System::Action("hibernate"),
+        "hybrid-sleep" => System::Action("hybrid-sleep"),
+        "suspend-then-hibernate" => System::Action("suspend-then-hibernate"),
+        "lock" => System::Action("lock"),
+        "poweroff" | "halt" => System::Other("Power off"),
+        "reboot" | "kexec" => System::Other("Restart"),
+        _ => System::Action("nothing"),
+    }
+}
+
+/// The entries of a control's list as (value, label), and the one that is
+/// selected. Nobody is asked with the lid closed.
+fn entries(control: &Control, logind: &Logind, config: &Config) -> (Vec<(String, String)>, usize) {
+    let chosen = (control.get)(config);
+    let (selected, other) = if chosen == PowerAction::System {
+        match system_action((control.system)(logind)) {
+            System::Action(action) => (action, None),
+            System::Other(label) => ("system", Some(label)),
+        }
+    } else {
+        (chosen.key(), None)
     };
-    let chosen = get(config);
-    let some: Vec<_> = all
+    let mut list: Vec<(String, String)> = ACTIONS
         .iter()
-        .copied()
-        .filter(|(value, _)| can(logind, value) || *value == chosen)
+        .filter(|(value, _)| !(control.lid && *value == "ask"))
+        .filter(|(value, _)| can(logind, value) || *value == selected)
+        .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
         .collect();
-    Setting {
-        kind: Kind::Choice {
-            options: Options::Fixed(some.leak()),
-            get,
-        },
-        ..setting
+    // What the system does, when none of the others is it.
+    if let Some(label) = other {
+        list.push(("system".to_owned(), label.to_owned()));
+    }
+    let at = list.iter().position(|(value, _)| value == selected);
+    (list, at.unwrap_or(0))
+}
+
+struct ControlRow {
+    control: &'static Control,
+    row: adw::ComboRow,
+    values: RefCell<Vec<(String, String)>>,
+}
+
+/// The buttons and lid: one list each, of what can be done.
+struct Actions {
+    group: adw::PreferencesGroup,
+    rows: Vec<ControlRow>,
+    logind: RefCell<Logind>,
+    store: Rc<Store>,
+    written: Rc<dyn Fn()>,
+    syncing: Cell<bool>,
+}
+
+impl Actions {
+    fn new(store: &Rc<Store>, written: Rc<dyn Fn()>, logind: &Logind) -> Rc<Self> {
+        let group = adw::PreferencesGroup::new();
+        group.set_title("Buttons and lid");
+        let rows = CONTROLS
+            .iter()
+            .map(|control| {
+                let row = adw::ComboRow::new();
+                row.set_title(control.title);
+                group.add(&row);
+                ControlRow {
+                    control,
+                    row,
+                    values: RefCell::default(),
+                }
+            })
+            .collect();
+        let actions = Rc::new(Self {
+            group,
+            rows,
+            logind: RefCell::new(logind.clone()),
+            store: store.clone(),
+            written,
+            syncing: Cell::default(),
+        });
+        actions.refresh();
+        for (at, row) in actions.rows.iter().enumerate() {
+            let weak = Rc::downgrade(&actions);
+            row.row.connect_selected_notify(move |row| {
+                if let Some(actions) = weak.upgrade()
+                    && !actions.syncing.get()
+                {
+                    actions.chosen(at, row.selected() as usize);
+                }
+            });
+        }
+        actions
+    }
+
+    fn set_logind(&self, logind: &Logind) {
+        if *self.logind.borrow() != *logind {
+            self.logind.replace(logind.clone());
+            self.refresh();
+        }
+    }
+
+    fn set_lid(&self, present: bool) {
+        for row in self.rows.iter().filter(|row| row.control.lid) {
+            row.row.set_visible(present);
+        }
+    }
+
+    /// Shows what the config says, or what the system does where it says
+    /// nothing.
+    fn refresh(&self) {
+        let config = self.store.loaded().config.clone();
+        let logind = self.logind.borrow();
+        self.syncing.set(true);
+        for row in &self.rows {
+            let (list, selected) = entries(row.control, &logind, &config);
+            if *row.values.borrow() != list {
+                let labels: Vec<_> = list.iter().map(|(_, label)| label.as_str()).collect();
+                row.row.set_model(Some(&gtk::StringList::new(&labels)));
+                row.values.replace(list);
+            }
+            row.row.set_selected(selected as u32);
+        }
+        self.syncing.set(false);
+    }
+
+    fn chosen(&self, at: usize, entry: usize) {
+        let row = &self.rows[at];
+        let Some(value) = row
+            .values
+            .borrow()
+            .get(entry)
+            .map(|(value, _)| value.clone())
+        else {
+            return;
+        };
+        let edit = Edit::set(["power", row.control.key], Scalar::Text(value));
+        match self.store.change(&[edit]) {
+            Ok(()) => {
+                self.group.set_description(None);
+                (self.written)();
+            }
+            Err(message) => {
+                self.group
+                    .set_description(Some(&gtk::glib::markup_escape_text(&format!(
+                        "{} was not changed: {message}",
+                        row.control.title
+                    ))));
+            }
+        }
+        self.refresh();
     }
 }
 
@@ -177,15 +340,12 @@ fn mode(name: &str) -> &str {
     }
 }
 
-/// What logind's own setting is called here.
-fn system(setting: &str) -> &str {
-    match setting {
-        // Only the lid on power is ever left unsaid.
-        "" => "as on battery",
-        "ignore" => "nothing",
-        "poweroff" => "power off",
-        other => other,
-    }
+/// Whether the computer has a battery of its own, and so runs on it at times.
+fn has_battery(snapshot: &Snapshot) -> bool {
+    snapshot
+        .batteries
+        .iter()
+        .any(|battery| battery.kind == Device::Internal)
 }
 
 struct Page {
@@ -193,7 +353,8 @@ struct Page {
     profile: adw::ComboRow,
     offered: RefCell<Vec<String>>,
     holds: Lines,
-    system: Lines,
+    on_battery: Rc<Timers>,
+    plugged_in: Rc<Timers>,
     syncing: Cell<bool>,
 }
 
@@ -206,6 +367,14 @@ impl Page {
             batteries = vec![said("Batteries", "This computer reports none")];
         }
         self.batteries.show(batteries);
+
+        // Without a battery there is one set of waits, whatever it runs on.
+        let battery = has_battery(snapshot);
+        self.on_battery.group.set_title("On battery");
+        self.on_battery.group.set_visible(battery);
+        self.plugged_in
+            .group
+            .set_title(if battery { "Plugged in" } else { "When idle" });
 
         let profiles = &snapshot.profiles;
         self.syncing.set(true);
@@ -241,29 +410,6 @@ impl Page {
                 })
                 .collect(),
         );
-
-        let logind = &snapshot.logind;
-        self.system.show(if !logind.available {
-            vec![said("logind", "Not answering")]
-        } else {
-            let mut lines = vec![
-                said(
-                    "Power button",
-                    format!(
-                        "suspend, by niri; {} where niri is told to leave it alone",
-                        system(&logind.power_key)
-                    ),
-                ),
-                said("Suspend key", system(&logind.suspend_key)),
-                said("Lid closed on battery", system(&logind.lid)),
-                said("Lid closed on power", system(&logind.lid_on_power)),
-                said("Lid closed when docked", system(&logind.lid_docked)),
-            ];
-            if snapshot.lid_closed.is_none() {
-                lines.retain(|l| !l.title.starts_with("Lid"));
-            }
-            lines
-        });
     }
 }
 
@@ -284,36 +430,23 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     widget.add(&profile_group);
     let holds = Lines::new(&widget, "Held by programs", false, |_, _| {});
 
-    let idle = adw::PreferencesGroup::new();
-    let row = adw::ActionRow::new();
-    row.set_title("Screen off, locking and sleeping when idle");
-    let go = rows::button("Open", "Open Idle and sleep");
-    go.connect_clicked(|button| {
-        if button
-            .activate_action("win.show-page", Some(&"idle".to_variant()))
-            .is_err()
-        {
-            log::warn!("no way to the Idle page");
-        }
-    });
-    row.add_suffix(&go);
-    idle.add(&row);
-    widget.add(&idle);
+    let on_battery = Timers::new(store, written.clone(), Source::Battery);
+    let plugged_in = Timers::new(store, written.clone(), Source::PluggedIn);
+    on_battery.group.set_visible(false);
+    plugged_in.group.set_title("When idle");
+    widget.add(&on_battery.group);
+    widget.add(&plugged_in.group);
 
     // Added once logind has said what the computer can do.
-    let actions: Rc<RefCell<Option<Rc<Group>>>> = Rc::default();
-    let system = Lines::new(&widget, "The system's own settings", true, |_, _| {});
-    system.group.set_description(Some(
-        "What logind does where the choices below say \"As the system has it\". It is set up \
-         outside halfling.",
-    ));
+    let actions: Rc<RefCell<Option<Rc<Actions>>>> = Rc::default();
 
     let page = Rc::new(Page {
         batteries,
         profile,
         offered: RefCell::default(),
         holds,
-        system,
+        on_battery: on_battery.clone(),
+        plugged_in: plugged_in.clone(),
         syncing: Cell::default(),
     });
     let (held, power) = (Rc::downgrade(&page), service.clone());
@@ -326,7 +459,6 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         }
     });
 
-    let lids: RefCell<Vec<adw::PreferencesRow>> = RefCell::default();
     let shown = {
         let (page, actions, store, written, widget) = (
             page.clone(),
@@ -337,44 +469,135 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
         );
         move |snapshot: &Snapshot| {
             page.show(snapshot);
-            // UPower may tell of the lid before or after logind answers.
-            for row in lids.borrow().iter() {
-                row.set_visible(snapshot.lid_closed.is_some());
-            }
             let logind = &snapshot.logind;
-            if actions.borrow().is_some() || !logind.available {
+            if !logind.available {
+                return;
+            }
+            let existing = actions.borrow().clone();
+            let present = snapshot.lid_closed.is_some();
+            if let Some(existing) = existing {
+                existing.set_logind(logind);
+                // UPower may tell of the lid before or after logind answers.
+                existing.set_lid(present);
                 return;
             }
             let Some(widget) = widget.upgrade() else {
                 return;
             };
-            let group = Group::new(&store, "Buttons and lid", written.clone());
-            group.widget.set_description(Some(
-                "Choices other than the system's are carried out by halfling's shell. While it \
-                 is not running, the system's own settings apply.",
-            ));
-            let config = store.loaded().config.clone();
-            for setting in SETTINGS {
-                let row = group.add(offered(*setting, logind, &config));
-                if setting.key[1].starts_with("lid") {
-                    row.set_visible(snapshot.lid_closed.is_some());
-                    lids.borrow_mut().push(row);
-                }
-            }
-            widget.add(&group.widget);
-            actions.replace(Some(group));
+            let made = Actions::new(&store, written.clone(), logind);
+            made.set_lid(present);
+            widget.add(&made.group);
+            actions.replace(Some(made));
         }
     };
     shown(&service.state());
     let subscription = service.subscribe(shown);
 
     let mut view = View::new(&widget);
-    let group = actions.clone();
+    let also = actions.clone();
     view.also_apply(move || {
-        if let Some(group) = group.borrow().as_ref() {
-            group.refresh();
+        on_battery.refresh();
+        plugged_in.refresh();
+        if let Some(actions) = also.borrow().as_ref() {
+            actions.refresh();
         }
     });
-    view.keep((page, service, subscription));
+    view.keep((page, service, subscription, actions));
     view
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn logind() -> Logind {
+        Logind {
+            available: true,
+            can_suspend: true,
+            can_hibernate: false,
+            can_hybrid_sleep: false,
+            can_suspend_then_hibernate: false,
+            power_key: "poweroff".into(),
+            suspend_key: "suspend".into(),
+            lid: "suspend".into(),
+            lid_on_power: String::new(),
+            lid_docked: "ignore".into(),
+        }
+    }
+
+    fn lookup(key: &str) -> &'static Control {
+        CONTROLS.iter().find(|control| control.key == key).unwrap()
+    }
+
+    #[test]
+    fn what_the_system_does_is_shown_where_nothing_is_chosen() {
+        let config = Config::default();
+        let logind = logind();
+        let shown = |key: &str| {
+            let (list, at) = entries(lookup(key), &logind, &config);
+            list[at].0.clone()
+        };
+        assert_eq!(shown("button"), "suspend");
+        assert_eq!(shown("suspend_key"), "suspend");
+        assert_eq!(shown("lid"), "suspend");
+        // Not said either: as on battery.
+        assert_eq!(shown("lid_on_power"), "suspend");
+        assert_eq!(shown("lid_external_display"), "nothing");
+    }
+
+    #[test]
+    fn no_entry_says_the_system_has_it() {
+        let config = Config::default();
+        for control in CONTROLS {
+            let (list, _) = entries(control, &logind(), &config);
+            assert!(
+                list.iter()
+                    .all(|(_, label)| !label.to_lowercase().contains("system")),
+                "{}",
+                control.title
+            );
+        }
+    }
+
+    #[test]
+    fn a_choice_wins_and_what_cannot_be_done_is_not_offered() {
+        let mut config = Config::default();
+        config.power.lid = PowerAction::Lock;
+        let (list, at) = entries(lookup("lid"), &logind(), &config);
+        assert_eq!(list[at].0, "lock");
+        assert!(list.iter().all(|(value, _)| value != "hibernate"));
+        assert!(
+            list.iter().all(|(value, _)| value != "ask"),
+            "not for a lid"
+        );
+        let (list, _) = entries(lookup("button"), &logind(), &config);
+        assert!(list.iter().any(|(value, _)| value == "ask"));
+    }
+
+    #[test]
+    fn what_the_page_cannot_choose_is_still_said() {
+        let mut logind = logind();
+        logind.suspend_key = "poweroff".into();
+        let (list, at) = entries(lookup("suspend_key"), &logind, &Config::default());
+        assert_eq!(list[at], ("system".to_owned(), "Power off".to_owned()));
+        // Picking it is leaving it to the system again.
+        let mut config = Config::default();
+        config.power.suspend_key = PowerAction::Nothing;
+        let (_, at) = entries(lookup("suspend_key"), &logind, &config);
+        assert_eq!(at, 1);
+    }
+
+    #[test]
+    fn every_key_is_one_of_the_configs() {
+        let toml::Value::Table(table) = toml::Value::try_from(Config::default()).unwrap() else {
+            panic!("a config is a table");
+        };
+        for key in keys() {
+            let mut at = &toml::Value::Table(table.clone());
+            for part in &key {
+                at = at.get(part).unwrap_or_else(|| panic!("{key:?}"));
+            }
+        }
+        assert_eq!(keys().len(), 13);
+    }
 }

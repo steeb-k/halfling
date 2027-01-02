@@ -79,19 +79,23 @@ fn sample() -> Config {
             enabled: true,
             timeout_ms: 1500,
         },
-        session: Session {
-            lock_command: d.session.lock_command,
-        },
         lock: Lock {
             fingerprint_max_attempts: 5,
             face_max_attempts: 3,
         },
         idle: Idle {
-            lock_after: 1,
-            display_off_after: 1,
-            suspend_after: 1,
-            lock_before_sleep: true,
-            locked_display_off_after: 1,
+            battery: IdleTimes {
+                dim_after: 1,
+                display_off_after: 2,
+                lock_after: 3,
+                sleep_after: 4,
+            },
+            plugged_in: IdleTimes {
+                dim_after: 1,
+                display_off_after: 2,
+                lock_after: 3,
+                sleep_after: 4,
+            },
         },
         greeter: Greeter {
             show_user_list: true,

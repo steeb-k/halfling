@@ -18,13 +18,12 @@ use std::time::{Duration, Instant};
 use futures_channel::mpsc::{self, UnboundedSender};
 use futures_util::StreamExt;
 use glib::variant::ToVariant;
-use halfling_config::{Config, Paths};
 use halfling_lockinfo::daemon::{self, Endpoint};
 use halfling_lockinfo::marker::{Files, niri_instance};
 use halfling_lockinfo::supervise::Status;
 use halfling_lockinfo::{locker, logind};
 
-use crate::machine::{Action, Event, Machine, Seen, Why};
+use crate::machine::{Action, Event, Machine, Seen};
 
 /// How long sleep is held back at most, with logind's usual patience of 5 s.
 const DEFAULT_LIMIT: Duration = Duration::from_millis(4500);
@@ -40,9 +39,6 @@ enum Msg {
     Event(Event),
     /// logind's `Lock` signal, or a request on the socket.
     Asked,
-    /// The custom lock command of an attempt could not be started or has ended,
-    /// with how it failed if it did.
-    CustomEnded(u64, Option<String>),
     /// `PrepareForSleep(true)`, or found preparing at the start.
     Sleeping,
     Tick,
@@ -65,28 +61,6 @@ struct Daemon {
     asked: Cell<Option<Instant>>,
     hint: Cell<bool>,
     timer: RefCell<Option<glib::SourceId>>,
-    /// How the last custom command to fail did.
-    failure: RefCell<String>,
-}
-
-/// The unit a custom lock command of this daemon runs as.
-fn unit(id: u64) -> String {
-    format!("halfling-lockcmd-{}-{id}", std::process::id())
-}
-
-/// Whether `session.lock_command` names another locker than halfling's.
-fn custom(config: &Config) -> bool {
-    !locker::is_builtin(&config.session.lock_command)
-}
-
-/// The two settings that concern the daemon, as they are now. A file that
-/// cannot be used leaves the defaults, which lock.
-fn config() -> Config {
-    let loaded = halfling_config::load(&Paths::from_env());
-    for error in &loaded.errors {
-        log::warn!("{error}");
-    }
-    loaded.config
 }
 
 impl Daemon {
@@ -104,36 +78,12 @@ impl Daemon {
     fn handle(self: &Rc<Self>, message: Msg) {
         match message {
             Msg::Event(event) => self.step(event),
-            Msg::Asked => {
-                let custom = custom(&config());
-                self.step(Event::Asked { custom });
-            }
-            Msg::CustomEnded(id, how) => {
-                let failed = how.is_some();
-                if let Some(how) = how {
-                    self.failure.replace(how);
-                }
-                // Asked now: it may have locked, or been locked already.
-                let sender = self.sender.clone();
-                logind::locked_hint(&self.bus, self.uid, move |hint| {
-                    let _ = sender.unbounded_send(Msg::Hint(hint));
-                    let _ = sender.unbounded_send(Msg::Event(if failed {
-                        Event::Failed { id, hint }
-                    } else {
-                        Event::Ended { id, hint }
-                    }));
-                });
-            }
+            Msg::Asked => self.step(Event::Asked),
             Msg::Sleeping => {
                 // Only an answer from after this counts.
                 self.hint.set(false);
-                let config = config();
-                let lock = config.idle.lock_before_sleep;
-                log::info!("about to sleep; lock_before_sleep = {lock}");
-                self.step(Event::Sleeping {
-                    lock,
-                    custom: custom(&config),
-                });
+                log::info!("about to sleep");
+                self.step(Event::Sleeping);
             }
             Msg::Tick => {
                 if self.machine.borrow().watching() {
@@ -193,31 +143,6 @@ impl Daemon {
                         log::info!("starting the lock screen");
                     }
                     locker::start(locker::BUILTIN);
-                }
-                Action::StartCustom { id } => {
-                    log::info!("starting the custom lock command");
-                    // Only an answer from after this counts.
-                    self.hint.set(false);
-                    let sender = self.sender.clone();
-                    locker::start_watched(&config().session.lock_command, &unit(id), move |how| {
-                        let _ = sender.unbounded_send(Msg::CustomEnded(id, how));
-                    });
-                }
-                Action::Fallback { id, why } => {
-                    let how = match why {
-                        Why::Failed => self.failure.borrow().clone(),
-                        Why::TooSlow => "did not lock the session in time".into(),
-                        Why::Gone => "is gone with the session still locked".into(),
-                    };
-                    log::error!(
-                        "the custom lock command {how}; using halfling's lock screen instead"
-                    );
-                    locker::replace(&unit(id));
-                }
-                Action::Tell => {
-                    if let Err(error) = self.files.note_fallback(&self.niri) {
-                        log::warn!("cannot note that the custom lock command failed: {error}");
-                    }
                 }
                 Action::Release => {
                     log::info!("letting the machine sleep");
@@ -333,7 +258,6 @@ fn run() -> Result<(), String> {
         asked: Cell::new(None),
         hint: Cell::new(false),
         timer: RefCell::default(),
-        failure: RefCell::default(),
     });
 
     let send = |message: fn() -> Msg| {

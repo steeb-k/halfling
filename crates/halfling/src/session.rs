@@ -43,8 +43,8 @@ impl SessionAction {
 
 /// The parts of the outside world these actions touch.
 pub trait System {
-    /// Has the screen locked, with the lock command.
-    fn lock(&self, command: &str);
+    /// Has the screen locked, with halfling's lock screen.
+    fn lock(&self);
     /// Calls a method of logind's manager that takes `interactive`.
     fn logind(&self, method: &'static str);
     /// Ends the niri session.
@@ -67,9 +67,9 @@ pub trait System {
     fn remember_scheme(&self, value: Option<&str>);
 }
 
-pub fn perform(system: &dyn System, action: SessionAction, lock_command: &str) {
+pub fn perform(system: &dyn System, action: SessionAction) {
     match action {
-        SessionAction::Lock => system.lock(lock_command),
+        SessionAction::Lock => system.lock(),
         SessionAction::Suspend => system.logind("Suspend"),
         SessionAction::Restart => system.logind("Reboot"),
         SessionAction::PowerOff => system.logind("PowerOff"),
@@ -228,15 +228,14 @@ impl RealSystem {
 }
 
 impl System for RealSystem {
-    fn lock(&self, command: &str) {
-        let command = command.to_owned();
+    fn lock(&self) {
         // The lock daemon does it. Without one, or with one that does not
         // answer, halfling starts the lock screen itself: a second locker is
         // turned away by the first one's file lock.
         thread::spawn(move || {
             if !Endpoint::from_env().is_some_and(|daemon| daemon.ask_lock()) {
                 log::warn!("halfling-lockd does not answer; starting the lock screen here");
-                locker::start(&command);
+                locker::start(locker::BUILTIN);
             }
         });
     }
@@ -385,8 +384,8 @@ mod tests {
     }
 
     impl System for Fake {
-        fn lock(&self, command: &str) {
-            self.note(format!("lock {command}"));
+        fn lock(&self) {
+            self.note("lock".into());
         }
         fn logind(&self, method: &'static str) {
             self.note(format!("logind {method}"));
@@ -439,12 +438,12 @@ mod tests {
             SessionAction::PowerOff,
             SessionAction::LogOut,
         ] {
-            perform(&fake, action, "locker -f");
+            perform(&fake, action);
         }
         assert_eq!(
             *fake.0.borrow(),
             [
-                "lock locker -f",
+                "lock",
                 "logind Suspend",
                 "logind Reboot",
                 "logind PowerOff",

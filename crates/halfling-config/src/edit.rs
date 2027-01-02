@@ -1435,7 +1435,7 @@ font = \"IBM Plex Sans\"
             ("bar.end", "[\"clock\"]"),
             ("bar.clock.format", "%H:%M"),
             ("appearance.font", "true"),
-            ("session.lock_command", "\"swaylock -f\""),
+            ("launcher.terminal", "\"foot -e\""),
             ("niri.outputs.\"DP-1\".transform", "90"),
             ("niri.binds.\"Mod+Alt+Y\".action", "close-window"),
         ] {
@@ -1447,7 +1447,7 @@ font = \"IBM Plex Sans\"
         assert_eq!(config.bar.end, [Module::Clock]);
         assert_eq!(config.bar.clock.format, "%H:%M");
         assert_eq!(config.appearance.font, "true");
-        assert_eq!(config.session.lock_command, "swaylock -f");
+        assert_eq!(config.launcher.terminal, "foot -e");
         assert_eq!(config.niri.binds["Mod+Alt+Y"].action, "close-window");
     }
 
@@ -1494,7 +1494,7 @@ font = \"IBM Plex Sans\"
             ("appearance.color_scheme", "mauve"),
             ("bar.size", "1000"),
             ("bar.size", "big"),
-            ("session.lock_command", "\"\""),
+            ("launcher.terminal", "\"\""),
             // Not a key halfling knows.
             ("bar.siez", "40"),
             // Tables and values do not stand in for each other.

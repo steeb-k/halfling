@@ -113,13 +113,12 @@ session: halfling is one.
 ## Locking
 
 `halfling-lockd` holds a logind delay inhibitor. Before the machine sleeps, and
-on `loginctl lock-session`, it starts `halfling-lock` (or `[session]
-lock_command`) in a unit of its own, and lets sleep go when the compositor has
-confirmed the lock. After 4.5 s (with logind's default `InhibitDelayMaxSec` of
-5 s) it lets go without one and writes an error to the journal. A `lock_command`
-that fails or does not lock in time is replaced by `halfling-lock`. It also starts a
-new locker when one dies with the session locked. It cannot unlock. `[idle]
-lock_before_sleep = false` turns the first of these off.
+on `loginctl lock-session`, it starts `halfling-lock` in a unit of its own, and
+lets sleep go when the compositor has confirmed the lock. After 4.5 s (with
+logind's default `InhibitDelayMaxSec` of 5 s) it lets go without one and writes
+an error to the journal. It also starts a new locker when one dies with the
+session locked. It cannot unlock. The screen is always locked before the machine
+sleeps.
 
 `halfling.service` wants it, so it runs wherever the shell was started. To run it
 without the shell: `systemctl --user enable halfling-lockd`.

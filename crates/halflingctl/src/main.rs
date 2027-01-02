@@ -123,7 +123,7 @@ enum Command {
     /// Touchpad swipes: what a sideways swipe does in each app.
     #[command(subcommand)]
     Gestures(gestures::GesturesCommand),
-    /// Lock the screen, with `session.lock_command`.
+    /// Lock the screen.
     Lock,
     /// Keep the machine from locking, blanking or suspending when idle.
     #[command(subcommand)]
@@ -567,6 +567,8 @@ enum SettingsName {
     Rules,
     Gestures,
     Terminal,
+    /// The old name of Power.
+    #[value(hide = true)]
     Idle,
     Windows,
     Shortcuts,
@@ -596,7 +598,7 @@ impl From<SettingsName> for SettingsPage {
             SettingsName::Rules => Self::Rules,
             SettingsName::Gestures => Self::Gestures,
             SettingsName::Terminal => Self::Terminal,
-            SettingsName::Idle => Self::Idle,
+            SettingsName::Idle => Self::Power,
             SettingsName::Windows => Self::Windows,
             SettingsName::Shortcuts => Self::Shortcuts,
             SettingsName::Keyboard => Self::Keyboard,

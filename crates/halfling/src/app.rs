@@ -37,7 +37,6 @@ use halfling_ipc::{
 };
 use halfling_niri::{Niri, Outcome, OutputState, Seen, Snapshot, Verdict};
 use halfling_services::apps::{App, Environment, Usage};
-use halfling_services::notifications::{Post, Slot};
 use halfling_services::{Error, Services, Subscription, audio, notifications, step};
 use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller};
 use relm4::{SimpleComponent, adw};
@@ -247,6 +246,7 @@ pub struct Shell {
     environment: Environment,
     system: RealSystem,
     session_lock: SessionLock,
+    dimmer: idle::dim::Dimmer,
     started: Instant,
     _subscriptions: [Subscription; 10],
 }
@@ -363,6 +363,7 @@ impl SimpleComponent for Shell {
             usage,
             environment,
             session_lock: SessionLock::new(&input),
+            dimmer: idle::dim::Dimmer::default(),
             system: RealSystem {
                 niri: niri.clone(),
                 state: paths.state.clone(),
@@ -790,7 +791,7 @@ impl Shell {
         if action == SessionAction::Lock {
             self.record_stop(Reason::Locked);
         }
-        session::perform(&self.system, action, &self.config.session.lock_command);
+        session::perform(&self.system, action);
     }
 
     /// logind wants the session locked. `halfling-lockd` hears that too, and
@@ -821,7 +822,6 @@ impl Shell {
         let (start, changed) = self.session_lock.check();
         if start {
             log::warn!("the session is locked and the lock screen is gone; starting it again");
-            // What is gone was halfling's, whatever the lock command is.
             halfling_lockinfo::locker::start(halfling_lockinfo::locker::BUILTIN);
         }
         if changed {
@@ -842,25 +842,31 @@ impl Shell {
             // No fading behind the lock screen.
             self.sync_wallpaper();
         }
-        if self.session_lock.take_fallback() {
-            self.services.notifications.post(
-                Slot::Lock,
-                Post {
-                    app_name: "halfling",
-                    icon: "dialog-warning-symbolic",
-                    summary: "The custom lock command failed; halfling's lock screen was used"
-                        .into(),
-                    ..Post::default()
-                },
-                |_| {},
-            );
-        }
         self.check_wallpaper();
     }
 
     fn configure_idle(&mut self) {
-        let todo = self.session_lock.configure(&self.config.idle);
+        let on_battery = self.system_state.on_battery;
+        let todo = self.session_lock.configure(&self.config.idle, on_battery);
         self.idle_asked(todo);
+    }
+
+    /// Lowers the backlight, or gives it the level it had. Neither is the
+    /// person's own choice of brightness, and neither shows the brightness.
+    fn dim_backlight(&mut self, dim: bool) {
+        let brightness = &self.services.brightness;
+        let state = brightness.state();
+        let level = state.available.then_some(state.level);
+        let target = if dim {
+            self.dimmer.dim(level, self.config.brightness.min)
+        } else {
+            self.dimmer.restore(level)
+        };
+        if let Some(target) = target
+            && let Err(error) = brightness.set_level(target)
+        {
+            log::warn!("cannot set the backlight: {error}");
+        }
     }
 
     fn set_keep_awake(&mut self, on: bool) {
@@ -872,6 +878,8 @@ impl Shell {
     fn idle_asked(&mut self, todo: Vec<idle::Do>) {
         for task in todo {
             match task {
+                idle::Do::Dim => self.dim_backlight(true),
+                idle::Do::Undim => self.dim_backlight(false),
                 idle::Do::Lock => self.lock(),
                 idle::Do::DisplaysOff => self.niri.power_off_displays(),
                 idle::Do::DisplaysOn => {
@@ -884,18 +892,24 @@ impl Shell {
     }
 
     /// The daemon holds sleep back until the lock is up; the shell asks for the
-    /// lock and starts its waits over after the wake.
+    /// lock, always, puts the backlight back, and starts its waits over after
+    /// the wake.
     fn sleep(&mut self, sleeping: bool) {
         if !sleeping {
             let todo = self.session_lock.restart_waits();
             self.idle_asked(todo);
-        } else if self.session_lock.lock_before_sleep() {
+        } else {
+            let todo = self.session_lock.sleeping();
+            self.idle_asked(todo);
             self.lock_for_logind();
         }
     }
 
     /// Carries out what a control in the panel asked for.
     fn panel_asked(&mut self, message: PanelMsg) {
+        if matches!(message, PanelMsg::Brightness(_)) {
+            self.dim_backlight(false);
+        }
         let slider = matches!(message, PanelMsg::Volume(_) | PanelMsg::Brightness(_));
         let services = &self.services;
         let result = match message {
@@ -1327,7 +1341,9 @@ impl Shell {
         }
     }
 
-    fn brightness(&self, action: BrightnessAction) -> Result<(), Error> {
+    fn brightness(&mut self, action: BrightnessAction) -> Result<(), Error> {
+        // A key pressed while dimmed goes on from the level the screen had.
+        self.dim_backlight(false);
         let brightness = &self.services.brightness;
         let level = brightness.state().level;
         let limits = &self.config.brightness;
