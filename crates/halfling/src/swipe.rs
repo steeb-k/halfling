@@ -1,7 +1,10 @@
 //! The marks at the bottom of the screen during a sideways swipe that an
 //! application's entry turns into keys: the logo's ticks in a row that goes with
 //! the fingers, past a white one that stays in the middle. The keys are sent
-//! where an accented one meets it.
+//! where an accented one meets it. In a swipe that repeats, every place where
+//! keys would be sent if the fingers went on is accented all the time, so the
+//! row is a steady pattern; in one that sends keys once, only the next place
+//! on each side is.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -164,6 +167,19 @@ impl Track {
         f64::from(self.index) + part
     }
 
+    /// Whether keys would be sent at this step if the fingers went on: in a
+    /// swipe that repeats, every step ahead on a side that sends keys, which
+    /// includes the ones behind the fingers on the other side. Not the step
+    /// the fingers are on, which has been hit (or is where the swipe began) and
+    /// is marked by the white tick. A swipe that sends keys once has only the
+    /// next places.
+    fn lit(&self, step: i32) -> bool {
+        if self.plan.repeat.is_none() {
+            return self.targets().contains(&Some(step));
+        }
+        (step > self.index && self.plan.right) || (step < self.index && self.plan.left)
+    }
+
     /// Where keys are sent next, to the left and to the right.
     fn targets(&self) -> [Option<i32>; 2] {
         let open = self.step().is_some();
@@ -239,7 +255,6 @@ impl Scene {
         let way = if self.track.plan.mirrored { 1.0 } else { -1.0 };
         let middle = self.track.position();
         let place = |step: f64| WIDTH / 2.0 + way * (step - middle) * STEP;
-        let targets = self.track.targets();
         let pulse = self.pulse(self.last_frame.unwrap_or_default());
         // The last one of a swipe that sends keys once stays lit.
         let done = self.track.step().is_none();
@@ -257,7 +272,7 @@ impl Scene {
             let kind = at.rem_euclid(TICKS) as usize;
             let step = (kind == 0).then_some(at / TICKS);
             let is_hit = step.is_some() && self.hit.map(|hit| hit.0) == step;
-            let lit = if step.is_some() && targets.contains(&step) || is_hit && done {
+            let lit = if step.is_some_and(|step| self.track.lit(step)) || is_hit && done {
                 1.0
             } else if is_hit {
                 pulse
@@ -568,6 +583,55 @@ mod tests {
         assert_eq!(track.targets(), [None, Some(1)]);
         assert!(!track.advance(-100.0, Some(-50.0), 1));
         assert!(track.advance(-50.0, Some(0.0), 2));
+    }
+
+    fn lit_around(track: &Track, from: i32, to: i32) -> Vec<i32> {
+        (from..=to).filter(|&step| track.lit(step)).collect()
+    }
+
+    #[test]
+    fn a_repeating_swipe_lights_every_place_on_both_sides() {
+        let mut track = Track::new(PLAN);
+        // Before the first trigger: all but where the fingers began.
+        assert_eq!(lit_around(&track, -3, 3), [-3, -2, -1, 1, 2, 3]);
+        assert!(track.advance(110.0, Some(150.0), 1));
+        assert_eq!(track.index, 1);
+        assert_eq!(lit_around(&track, -2, 4), [-2, -1, 0, 2, 3, 4]);
+        assert!(track.advance(160.0, Some(200.0), 2));
+        assert!(track.advance(210.0, Some(250.0), 3));
+        assert_eq!(track.index, 3);
+        assert_eq!(lit_around(&track, 0, 5), [0, 1, 2, 4, 5]);
+        // Reversing: the one behind is hit, and the one just left is lit.
+        assert!(track.advance(150.0, Some(200.0), 4));
+        assert_eq!(track.index, 2);
+        assert_eq!(lit_around(&track, 0, 5), [0, 1, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_repeating_swipe_of_one_side_lights_only_that_side() {
+        let mut track = Track::new(Plan {
+            left: false,
+            ..PLAN
+        });
+        assert_eq!(lit_around(&track, -3, 3), [1, 2, 3]);
+        assert!(track.advance(110.0, Some(150.0), 1));
+        assert_eq!(lit_around(&track, -3, 4), [2, 3, 4]);
+        let track = Track::new(Plan {
+            right: false,
+            ..PLAN
+        });
+        assert_eq!(lit_around(&track, -3, 3), [-3, -2, -1]);
+    }
+
+    #[test]
+    fn a_swipe_that_sends_keys_once_lights_only_the_next_places() {
+        let mut track = Track::new(Plan {
+            repeat: None,
+            ..PLAN
+        });
+        assert_eq!(lit_around(&track, -3, 3), [-1, 1]);
+        assert!(track.advance(-105.0, None, 1));
+        assert!(lit_around(&track, -3, 3).is_empty());
     }
 
     #[test]
