@@ -167,17 +167,34 @@ impl Track {
         f64::from(self.index) + part
     }
 
-    /// Whether keys would be sent at this step if the fingers went on: in a
-    /// swipe that repeats, every step ahead on a side that sends keys, which
-    /// includes the ones behind the fingers on the other side. Not the step
-    /// the fingers are on, which has been hit (or is where the swipe began) and
-    /// is marked by the white tick. A swipe that sends keys once has only the
-    /// next places.
-    fn lit(&self, step: i32) -> bool {
+    /// How much this step is marked, from 0 to 1: whether keys would be sent
+    /// there if the fingers went on. In a swipe that repeats, every step ahead
+    /// on a side that sends keys is, which includes the ones behind the
+    /// fingers on the other side. The step the fingers are on (hit, or where
+    /// the swipe began) is the white tick's at rest and grows back into a mark
+    /// as they leave it, full when the next trigger makes it a place again, if
+    /// going back would send keys. (`position` is continuous across a
+    /// trigger: the anchor moves by a step as the index does.) A swipe that
+    /// sends keys once has only the next places.
+    fn lit(&self, step: i32) -> f64 {
         if self.plan.repeat.is_none() {
-            return self.targets().contains(&Some(step));
+            return f64::from(u8::from(self.targets().contains(&Some(step))));
         }
-        (step > self.index && self.plan.right) || (step < self.index && self.plan.left)
+        let Plan { left, right, .. } = self.plan;
+        let away = self.position() - f64::from(self.index);
+        match step.cmp(&self.index) {
+            std::cmp::Ordering::Greater => f64::from(u8::from(right)),
+            std::cmp::Ordering::Less => f64::from(u8::from(left)),
+            std::cmp::Ordering::Equal => {
+                // Going back to it from the right ends with it on the left.
+                let sends = if away > 0.0 { left } else { right };
+                if sends {
+                    away.abs().clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
+        }
     }
 
     /// Where keys are sent next, to the left and to the right.
@@ -272,12 +289,13 @@ impl Scene {
             let kind = at.rem_euclid(TICKS) as usize;
             let step = (kind == 0).then_some(at / TICKS);
             let is_hit = step.is_some() && self.hit.map(|hit| hit.0) == step;
-            let lit = if step.is_some_and(|step| self.track.lit(step)) || is_hit && done {
+            let base = step.map_or(0.0, |step| self.track.lit(step));
+            let lit = if is_hit && done {
                 1.0
             } else if is_hit {
-                pulse
+                base.max(pulse)
             } else {
-                0.0
+                base
             };
             let plain = HEIGHTS[kind];
             let mut height = plain + (TARGET_HEIGHT - plain) * lit;
@@ -586,7 +604,49 @@ mod tests {
     }
 
     fn lit_around(track: &Track, from: i32, to: i32) -> Vec<i32> {
-        (from..=to).filter(|&step| track.lit(step)).collect()
+        (from..=to).filter(|&step| track.lit(step) >= 1.0).collect()
+    }
+
+    #[test]
+    fn no_mark_jumps_across_a_trigger() {
+        let mut track = Track::new(PLAN);
+        let mut before: Option<Vec<f64>> = None;
+        let mut last_index = track.index;
+        let mut last = track.index;
+        // As niri counts: the first trigger at 100, then every 50.
+        let (mut at, mut triggers) = (0.0_f64, 0);
+        // Right past several triggers, then back past more.
+        let path = (0..=1200)
+            .map(|i| f64::from(i) / 4.0)
+            .chain((0..=1200).map(|i| 300.0 - f64::from(i) / 4.0));
+        for travel in path {
+            let reach = if triggers == 0 { 100.0 } else { 50.0 };
+            if (travel - at).abs() >= reach {
+                at = if triggers == 0 {
+                    reach.copysign(travel)
+                } else {
+                    at + 50.0_f64.copysign(travel - at)
+                };
+                triggers += 1;
+            }
+            let next = if travel > at { at + 50.0 } else { at - 50.0 };
+            track.advance(travel, Some(next), triggers);
+            let now: Vec<f64> = (-8..=10).map(|step| track.lit(step)).collect();
+            let hit = (track.index != last).then_some(track.index);
+            last = track.index;
+            if let Some(before) = &before {
+                for (step, (a, b)) in (-8..=10).zip(before.iter().zip(&now)) {
+                    // The step just hit has its pulse, which is drawn with the scene.
+                    if hit == Some(step) {
+                        continue;
+                    }
+                    assert!((a - b).abs() < 0.1, "{a} to {b} at {travel}");
+                }
+            }
+            before = Some(now);
+            last_index = last_index.max(track.index);
+        }
+        assert!(last_index >= 4);
     }
 
     #[test]
