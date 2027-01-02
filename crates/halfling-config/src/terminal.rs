@@ -68,6 +68,8 @@ pub struct Terminal {
     pub confirm_multiline_paste: bool,
     /// Sends a notification for a bell that cannot be seen.
     pub bell_notification: bool,
+    /// Also copies text to the clipboard once it is selected.
+    pub copy_on_select: bool,
     /// The id of a color theme, from [`crate::palettes::SCHEMES`].
     #[serde(deserialize_with = "colors")]
     pub colors: String,
@@ -105,6 +107,7 @@ impl Default for Terminal {
             scrollback_unlimited: false,
             confirm_multiline_paste: true,
             bell_notification: false,
+            copy_on_select: false,
             colors: crate::palettes::DEFAULT.into(),
         }
     }
@@ -305,6 +308,17 @@ mod tests {
         assert_eq!(terminal.cursor_shape, CursorShape::Ibeam);
         let again = layer(&loaded.config.to_toml());
         assert_eq!(&again.config.terminal, terminal);
+    }
+
+    #[test]
+    fn copy_on_select_is_off_until_asked() {
+        assert!(!Terminal::default().copy_on_select);
+        let loaded = layer("[terminal]\ncopy_on_select = true\n");
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.config.terminal.copy_on_select);
+        let again = layer(&loaded.config.to_toml());
+        assert!(again.config.terminal.copy_on_select);
+        assert_eq!(layer("[terminal]\ncopy_on_select = 1\n").errors.len(), 1);
     }
 
     #[test]

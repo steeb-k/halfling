@@ -125,6 +125,14 @@ pub const GENERAL: &[Setting] = &[
         },
     },
     Setting {
+        key: &["terminal", "copy_on_select"],
+        title: "Copy when selecting",
+        subtitle: "",
+        kind: Kind::Switch {
+            get: |config| config.terminal.copy_on_select,
+        },
+    },
+    Setting {
         key: &["terminal", "confirm_multiline_paste"],
         title: "Ask before pasting several lines",
         subtitle: "Also turns off pasting with a middle click",

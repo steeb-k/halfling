@@ -182,6 +182,7 @@ fn sample() -> Config {
             scrollback_unlimited: false,
             confirm_multiline_paste: true,
             bell_notification: false,
+            copy_on_select: false,
             colors: "halfling".into(),
         },
         niri: Niri {

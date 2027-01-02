@@ -70,6 +70,9 @@ pub struct Tab {
     pub spoke: Cell<bool>,
     printed: Cell<Option<Instant>>,
     link_tag: Cell<i32>,
+    copy_on_select: Cell<bool>,
+    /// The selection changed since it was last copied.
+    selection_changed: Cell<bool>,
 }
 
 impl Tab {
@@ -99,7 +102,10 @@ impl Tab {
             spoke: Cell::default(),
             printed: Cell::default(),
             link_tag: Cell::new(-1),
+            copy_on_select: Cell::new(false),
+            selection_changed: Cell::new(false),
         });
+        tab.follow_selection();
         match vte::Regex::for_match(LINK, CASELESS | MULTILINE | UTF) {
             Ok(regex) => {
                 let tag = tab.terminal.match_add_regex(&regex, 0);
@@ -130,6 +136,33 @@ impl Tab {
         tab
     }
 
+    /// Copies a selection to the clipboard when the button that made it is let
+    /// go, so that dragging does not copy at every motion.
+    fn follow_selection(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.terminal.connect_selection_changed(move |_| {
+            if let Some(tab) = weak.upgrade() {
+                tab.selection_changed.set(true);
+            }
+        });
+        let release = gtk::GestureClick::new();
+        release.set_button(gdk::BUTTON_PRIMARY);
+        release.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        release.connect_released(move |_, _, _, _| {
+            let Some(tab) = weak.upgrade() else { return };
+            let changed = tab.selection_changed.replace(false);
+            if logic::copies_selection(
+                tab.copy_on_select.get(),
+                changed,
+                tab.terminal.has_selection(),
+            ) {
+                tab.terminal.copy_clipboard_format(vte::Format::Text);
+            }
+        });
+        self.terminal.add_controller(release);
+    }
+
     /// Makes a program that is printing wait, for as long as the result lives.
     /// One that is quiet is left alone: the user may have stopped it.
     pub fn hold(&self) -> Option<Held> {
@@ -156,6 +189,7 @@ impl Tab {
             vte::CursorBlinkMode::Off
         });
         terminal.set_bold_is_bright(config.bold_is_bright);
+        self.copy_on_select.set(config.copy_on_select);
         terminal.set_scrollback_lines(if config.scrollback_unlimited {
             -1
         } else {

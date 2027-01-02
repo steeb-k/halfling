@@ -8,6 +8,13 @@ use halfling_ipc::terminal::TerminalRequest;
 
 use crate::anim::Style;
 
+/// Whether a finished selection is copied to the clipboard: the setting is on,
+/// the selection changed since the last copy, and something is still selected.
+/// An empty selection never qualifies, so it cannot clear the clipboard.
+pub fn copies_selection(enabled: bool, changed: bool, has_selection: bool) -> bool {
+    enabled && changed && has_selection
+}
+
 /// The most tabs a request over the socket can add up to.
 pub const MOST_TABS: usize = 40;
 
@@ -261,6 +268,14 @@ mod tests {
     use gdk::Key as K;
 
     use super::*;
+
+    #[test]
+    fn a_selection_is_copied_only_when_asked_changed_and_not_empty() {
+        assert!(copies_selection(true, true, true));
+        assert!(!copies_selection(false, true, true));
+        assert!(!copies_selection(true, false, true));
+        assert!(!copies_selection(true, true, false));
+    }
 
     #[test]
     fn requests_while_locked_or_off_are_refused() {
