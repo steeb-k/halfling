@@ -77,6 +77,10 @@ pub struct Policy {
     keep_awake: bool,
     /// Something halfling does holds it off too, apart from what was chosen.
     held: bool,
+    /// Programs asked for the screen not to go idle.
+    programs_idle: bool,
+    /// Programs asked for the machine not to suspend.
+    programs_suspend: bool,
     /// The locked wait is over, whether or not the screen is locked yet.
     locked_wait_over: bool,
     /// The screen is being locked because nobody was there. The shorter wait
@@ -93,7 +97,7 @@ impl Policy {
     }
 
     fn awake(&self) -> bool {
-        self.keep_awake || self.held
+        self.keep_awake || self.held || self.programs_idle
     }
 
     pub fn held(&self) -> bool {
@@ -103,6 +107,15 @@ impl Policy {
     /// The waits are to be started over after this.
     pub fn set_held(&mut self, on: bool) {
         self.held = on;
+    }
+
+    /// What programs hold back. True if that is a change, which starts the
+    /// waits over.
+    pub fn set_programs(&mut self, idle: bool, suspend: bool) -> bool {
+        let changed = (self.programs_idle, self.programs_suspend) != (idle, suspend);
+        self.programs_idle = idle;
+        self.programs_suspend = suspend;
+        changed
     }
 
     fn off(&mut self) -> Vec<Do> {
@@ -138,6 +151,9 @@ impl Policy {
                 self.locked_wait_over = true;
                 if locked { self.off() } else { Vec::new() }
             }
+            // logind would refuse it, and the lock and the displays have had
+            // their turn already.
+            Kind::Suspend if self.programs_suspend => Vec::new(),
             Kind::Suspend => vec![Do::Suspend],
         }
     }
@@ -357,6 +373,20 @@ mod tests {
         assert!(policy.idled(Kind::Lock, false).is_empty());
         policy.set_held(false);
         assert_eq!(policy.idled(Kind::Lock, false), [Do::Lock]);
+    }
+
+    #[test]
+    fn programs_hold_the_screen_or_only_sleep() {
+        let mut policy = Policy::default();
+        assert!(policy.set_programs(false, true));
+        assert!(!policy.set_programs(false, true));
+        assert_eq!(policy.idled(Kind::Suspend, true), []);
+        assert_eq!(policy.idled(Kind::Lock, false), [Do::Lock]);
+        assert!(policy.set_programs(true, false));
+        assert_eq!(policy.idled(Kind::Suspend, true), []);
+        assert_eq!(policy.idled(Kind::DisplayOff, false), []);
+        assert!(policy.set_programs(false, false));
+        assert_eq!(policy.idled(Kind::Suspend, true), [Do::Suspend]);
     }
 
     #[test]

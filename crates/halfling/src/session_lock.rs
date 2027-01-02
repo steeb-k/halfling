@@ -146,6 +146,15 @@ impl SessionLock {
         self.restart_waits()
     }
 
+    /// Holds the waits off, or suspending only, as programs have asked.
+    pub fn set_programs(&mut self, idle: bool, suspend: bool) -> Vec<idle::Do> {
+        if self.policy.set_programs(idle, suspend) {
+            self.restart_waits()
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn notice(&mut self, notice: wayland::Notice) -> Vec<idle::Do> {
         if notice.generation != self.generation {
             return Vec::new();

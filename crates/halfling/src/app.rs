@@ -807,6 +807,16 @@ impl Shell {
     }
 
     fn session(&mut self, action: SessionAction) {
+        if self.logout_blocked(action) {
+            return;
+        }
+        self.perform_session(action);
+    }
+
+    fn perform_session(&mut self, action: SessionAction) {
+        if action.needs_confirmation() {
+            self.tell_programs_ending();
+        }
         // Out of the way first; it may be what is on screen after unlocking.
         self.close_panels();
         // Before the lock is up: nothing of it, or behind it, is recorded.
@@ -859,6 +869,7 @@ impl Shell {
                 let todo = self.session_lock.policy.locked();
                 self.idle_asked(todo);
             }
+            self.tell_programs_locked(self.session_lock.locked);
             self.sync_panels();
             self.notifications_changed();
             // No fading behind the lock screen.

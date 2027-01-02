@@ -18,6 +18,7 @@ pub mod clipboard;
 mod dbus;
 mod export;
 pub mod location;
+pub mod inhibit;
 pub mod media;
 pub mod network;
 pub mod notifications;

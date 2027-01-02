@@ -11,12 +11,13 @@ use halfling_config::{Power as PowerConfig, PowerAction};
 use halfling_ipc::{PowerKey, Response, SettingsPage};
 use halfling_lockinfo::logind;
 use halfling_screen::prompt::{self, Look, Question, choice};
-use halfling_services::Secret;
 use halfling_services::bluetooth::{Ask, PairingRequest};
+use halfling_services::inhibit::{self, Portal, Summary};
 use halfling_services::network::hotspot::{self, Plan, Settings};
 use halfling_services::network::{Attempt, Credentials, WifiNetwork};
 use halfling_services::notifications::{DEFAULT, Post, Slot};
 use halfling_services::power::{Logind, Snapshot};
+use halfling_services::{Secret, Subscription};
 use relm4::gtk;
 
 use super::{Msg, Shell};
@@ -44,6 +45,8 @@ pub enum SystemMsg {
     Rescan,
     /// logind handed over the keys and the lid, or would not.
     Inhibitor(String, Option<OwnedFd>),
+    /// What programs hold back changed.
+    Programs(Box<Summary>),
 }
 
 /// What the question on screen is about.
@@ -54,6 +57,9 @@ pub enum About {
     /// The password of a network picked in quick settings.
     Joining(u64),
     Power,
+    /// Logging out, restarting or powering off, with programs that asked for
+    /// the session to stay.
+    Blocked,
 }
 
 impl About {
@@ -62,6 +68,8 @@ impl About {
     fn key(&self) -> u64 {
         match self {
             Self::Power => 0,
+            // Between the small numbers and those counted down from the top.
+            Self::Blocked => u64::MAX / 2,
             Self::Secret(id) => id * 2 + 1,
             Self::Pairing(request) => request.id * 2 + 2,
             // Counted down from the top, where no request gets to.
@@ -82,6 +90,11 @@ struct Joining {
 pub struct State {
     /// The power button was pressed and nothing is chosen yet.
     pub asking_power: bool,
+    /// Ending the session was asked for while programs wanted it kept.
+    blocked: Option<SessionAction>,
+    /// What sandboxed programs asked to hold back, through the portal.
+    programs: Summary,
+    portal: Option<(Portal, Subscription)>,
     /// Looks for networks every so often.
     rescan: Option<glib::SourceId>,
     joining: Option<Joining>,
@@ -190,6 +203,44 @@ fn external_display() -> bool {
         })
 }
 
+/// What is asked of a person who ends the session while programs want it kept.
+fn blocked_question(action: SessionAction, programs: &Summary) -> Question {
+    let (title, go) = match action {
+        SessionAction::Restart => ("Restart?", "Restart Anyway"),
+        SessionAction::PowerOff => ("Power off?", "Power Off Anyway"),
+        _ => ("Log out?", "Log Out Anyway"),
+    };
+    Question {
+        title: title.into(),
+        body: inhibit::describe(&programs.logout),
+        code: None,
+        input: prompt::Input::None,
+        choices: vec![
+            choice("cancel", "Cancel", Look::Plain),
+            choice("go", go, Look::Destructive),
+        ],
+    }
+}
+
+/// Holds sleep back in logind for a program, for as long as the descriptor is
+/// open.
+fn take_sleep_block() -> inhibit::TakeBlock {
+    std::rc::Rc::new(|who, why, done| {
+        let (who, why) = (who.to_owned(), why.to_owned());
+        gio::bus_get(
+            gio::BusType::System,
+            gio::Cancellable::NONE,
+            move |bus| match bus {
+                Ok(bus) => logind::block(&bus, "sleep", &who, &why, done),
+                Err(error) => {
+                    log::warn!("cannot reach logind to hold sleep back: {error}");
+                    done(None);
+                }
+            },
+        );
+    })
+}
+
 fn power_question() -> Question {
     Question {
         title: "Power off?".into(),
@@ -229,6 +280,12 @@ impl Shell {
             let _ = input.send(Msg::System(SystemMsg::Power(Box::new(snapshot.clone()))));
         });
         self.system_subscriptions = Some((secrets, pairing, power));
+        let portal = Portal::new(take_sleep_block());
+        let input = self.input.clone();
+        let held = portal.subscribe(move |summary| {
+            let _ = input.send(Msg::System(SystemMsg::Programs(Box::new(summary.clone()))));
+        });
+        self.system_state.portal = Some((portal, held));
         // For the hotspot's switch.
         self.services.network.watch_details();
         let input = self.input.clone();
@@ -252,6 +309,10 @@ impl Shell {
     fn waiting(&self) -> Option<(About, Question)> {
         if self.system_state.asking_power {
             return Some((About::Power, power_question()));
+        }
+        if let Some(action) = self.system_state.blocked {
+            let question = blocked_question(action, &self.system_state.programs);
+            return Some((About::Blocked, question));
         }
         // Before what NetworkManager asks by itself, which would else take the
         // place of a password half typed, and the rest of it.
@@ -281,6 +342,7 @@ impl Shell {
         if !self.panel.visible() {
             // Closed without a choice: it is not asked about later.
             self.system_state.asking_power = false;
+            self.system_state.blocked = None;
             self.system_state.joining = None;
             // What went wrong has been read, and is not said again next time.
             let (network, bluetooth) = std::mem::take(&mut self.system_state.told);
@@ -366,6 +428,13 @@ impl Shell {
                 match action {
                     Some(action) => self.session(action),
                     None => self.panel.hide(),
+                }
+            }
+            About::Blocked => {
+                let action = self.system_state.blocked.take();
+                match action {
+                    Some(action) if id == "go" => self.perform_session(action),
+                    _ => self.panel.hide(),
                 }
             }
             About::Secret(request) => {
@@ -565,6 +634,13 @@ impl Shell {
                 }
             }
             SystemMsg::Power(snapshot) => self.power_changed(*snapshot),
+            SystemMsg::Programs(summary) => {
+                let todo = self
+                    .session_lock
+                    .set_programs(summary.idle, summary.suspend);
+                self.system_state.programs = *summary;
+                self.idle_asked(todo);
+            }
             SystemMsg::Inhibitor(what, fd) => {
                 // The config may have changed while logind was asked.
                 if what != self.system_state.inhibited {
@@ -578,6 +654,32 @@ impl Shell {
                 }
                 self.system_state.inhibitor = fd;
             }
+        }
+    }
+
+    /// Whether ending the session waits for an answer, because programs asked
+    /// for it to stay.
+    pub(super) fn logout_blocked(&mut self, action: SessionAction) -> bool {
+        if !action.needs_confirmation() || self.system_state.programs.logout.is_empty() {
+            return false;
+        }
+        self.system_state.blocked = Some(action);
+        self.show_panel(false);
+        self.show_question();
+        true
+    }
+
+    /// Tells programs that watch the session about the lock.
+    pub(super) fn tell_programs_locked(&self, locked: bool) {
+        if let Some((portal, _)) = &self.system_state.portal {
+            portal.set_screensaver_active(locked);
+        }
+    }
+
+    /// Tells programs that watch the session that it is ending.
+    pub(super) fn tell_programs_ending(&self) {
+        if let Some((portal, _)) = &self.system_state.portal {
+            portal.set_ending();
         }
     }
 
