@@ -68,11 +68,11 @@ pub const DARK: Palette = Palette {
 /// Light grays, from the directory's to the time's, with dark text.
 pub const LIGHT: Palette = Palette {
     os: Segment::Accent,
-    directory: on("#c0bfbc", "#1e1e1e"),
-    git: on("#cfcecb", "#1e1e1e"),
-    languages: on("#deddda", "#1e1e1e"),
-    containers: on("#e8e7e4", "#1e1e1e"),
-    time: on("#f1f0ee", "#1e1e1e"),
+    directory: on("#9a9996", "#1e1e1e"),
+    git: on("#acaba8", "#1e1e1e"),
+    languages: on("#bebdba", "#1e1e1e"),
+    containers: on("#cfcecb", "#1e1e1e"),
+    time: on("#deddda", "#1e1e1e"),
     success: "#177348",
     error: "#c51d29",
 };
