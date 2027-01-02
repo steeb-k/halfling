@@ -86,6 +86,13 @@ turned on, the system's fonts are also mounted at `/usr/share/fonts`, which is w
 Flatpak programs look for them; `programs.halfling.fonts.flatpak = false;` leaves that
 out. Both take a rebuild of the system to show.
 
+## Files, drives, terminal and accessibility
+
+Folders open in Files (Nautilus), and programs that ask for a terminal get kitty. Files
+also gets trash, network places and USB drives (gvfs and udisks2 are turned on), and the
+accessibility bus is on, so screen readers work. Each is a default, so
+`services.gvfs.enable = false;` and the like turn it off.
+
 ## Boot splash
 
 halfling's logo, with the slide of the H moving, while the computer starts and shuts

@@ -19,9 +19,9 @@ depends=(
   adw-gtk-theme adwaita-icon-theme dconf gsettings-desktop-schemas librsvg ttf-ibm-plex
   webp-pixbuf-loader xkeyboard-config
   # Programs and services that features of halfling use
-  bash coreutils curl dnsmasq ffmpeg greetd greetd-agreety kitty nautilus networkmanager
+  at-spi2-core bash coreutils curl dnsmasq ffmpeg greetd greetd-agreety gvfs kitty nautilus networkmanager
   niri pipewire-pulse polkit polkit-gnome power-profiles-daemon sed shadow
-  systemd upower wf-recorder xdg-utils
+  systemd udisks2 upower wf-recorder xdg-terminal-exec xdg-utils
 )
 makedepends=(git pkgconf rust)
 optdepends=(
@@ -33,7 +33,6 @@ optdepends=(
   'intel-media-driver: hardware video encoding on Intel graphics'
   'mesa: hardware video encoding on AMD graphics'
   'xwayland-satellite: X11 programs under niri'
-  'at-spi2-core: screen reader support'
   'util-linux: a line in the journal when the session starts'
 )
 # Rust does not link with the C objects that the distribution's LTO flags make.

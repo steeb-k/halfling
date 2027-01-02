@@ -40,6 +40,9 @@ pub enum WallpaperMsg {
     /// A picture for `set` or `next` has been looked at, or why it cannot be
     /// used.
     Chosen(Result<Selection, String>, mpsc::Sender<Response>, bool),
+    /// An app has set the picture of the desktop's background setting, for
+    /// example through the Wallpaper portal.
+    Portal,
 }
 
 pub(super) struct State {
@@ -47,6 +50,10 @@ pub(super) struct State {
     pub browser: Browser,
     /// What the browser shows without having kept it.
     preview: Option<Selection>,
+    /// Watches the background setting other programs write; kept alive here.
+    pub portal: Option<gio::Settings>,
+    /// The picture last taken from it, to not take it twice.
+    portal_taken: Option<String>,
 }
 
 impl State {
@@ -55,6 +62,8 @@ impl State {
             desktop: Desktop::new(input),
             browser: Browser::new(input),
             preview: None,
+            portal: None,
+            portal_taken: None,
         }
     }
 }
@@ -137,7 +146,143 @@ fn error(message: impl Into<String>) -> Response {
     }
 }
 
+/// The desktop's background setting, which the Wallpaper portal writes when a
+/// program says "Set as Background".
+const BACKGROUND: &str = "org.gnome.desktop.background";
+
+/// Follows changes of the background setting, if the desktop has it. What it
+/// holds at the start is not looked at, so that an old choice made elsewhere
+/// does not replace the one made here.
+pub(super) fn watch_portal(input: &relm4::Sender<Msg>) -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(BACKGROUND, true)?;
+    if !schema.has_key("picture-uri") {
+        return None;
+    }
+    let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+    for key in ["picture-uri", "picture-uri-dark"] {
+        if schema.has_key(key) {
+            let input = input.clone();
+            settings.connect_changed(Some(key), move |_, _| message(&input, WallpaperMsg::Portal));
+        }
+    }
+    Some(settings)
+}
+
+/// What to do about the background setting: the picture to show, as the
+/// setting's text and as a path, or nothing. The light picture counts, and the
+/// dark one only when there is no light one. Not a picture that was taken
+/// already, not one that is not a file on this computer, and not the one that
+/// is shown.
+fn portal_choice(
+    light: &str,
+    dark: &str,
+    taken: Option<&str>,
+    shown: Option<&Path>,
+) -> Option<(String, PathBuf)> {
+    let uri = if light.is_empty() { dark } else { light };
+    if uri.is_empty() || taken == Some(uri) {
+        return None;
+    }
+    let (path, host) = glib::filename_from_uri(uri).ok()?;
+    if host.is_some_and(|host| !host.is_empty() && host != "localhost") || !path.is_absolute() {
+        return None;
+    }
+    (shown != Some(path.as_path())).then(|| (uri.to_owned(), path))
+}
+
+/// Whether a picture is in a place that is emptied: a cache, the runtime
+/// directory or a temporary directory. Keeping it means copying it.
+fn is_temporary(path: &Path, cache: Option<&Path>, runtime: Option<&Path>) -> bool {
+    [
+        cache,
+        runtime,
+        Some(Path::new("/tmp")),
+        Some(Path::new("/var/tmp")),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|place| path.starts_with(place))
+}
+
+/// Blocks: the picture to keep, as it is or copied to halfling's own data
+/// directory, after seeing that it can be shown.
+fn keep_portal_picture(path: PathBuf) -> Result<String, String> {
+    usable(&path)?;
+    let under = |name: &str, fallback: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(fallback)))
+    };
+    let cache = under("XDG_CACHE_HOME", ".cache");
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let kept = if is_temporary(&path, cache.as_deref(), runtime.as_deref()) {
+        let folder = under("XDG_DATA_HOME", ".local/share")
+            .ok_or("there is nowhere to keep the picture")?
+            .join("halfling/wallpapers");
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs());
+        let name = path.file_name().ok_or("the picture has no name")?;
+        let target = folder.join(format!("{stamp}-{}", name.to_string_lossy()));
+        std::fs::copy(&path, &target).map_err(|error| format!("{}: {error}", path.display()))?;
+        target
+    } else {
+        path
+    };
+    kept.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "that picture's name cannot be written down".into())
+}
+
 impl Shell {
+    /// The background setting has changed: shows its picture on all displays,
+    /// kept as any other choice.
+    fn take_portal_picture(&mut self) {
+        let Some(settings) = &self.wallpaper.portal else {
+            return;
+        };
+        let read = |key: &str| {
+            settings
+                .settings_schema()
+                .filter(|schema| schema.has_key(key))
+                .map(|_| settings.string(key).to_string())
+                .unwrap_or_default()
+        };
+        let shown = self
+            .config
+            .wallpaper
+            .choice(
+                connectors().first().map(String::as_str),
+                adw::StyleManager::default().is_dark(),
+                &Dirs::from_env(),
+            )
+            .picture;
+        let Some((uri, path)) = portal_choice(
+            &read("picture-uri"),
+            &read("picture-uri-dark"),
+            self.wallpaper.portal_taken.as_deref(),
+            shown.as_deref(),
+        ) else {
+            return;
+        };
+        self.wallpaper.portal_taken = Some(uri);
+        let input = self.input.clone();
+        glib::spawn_future_local(async move {
+            let kept = gio::spawn_blocking(move || keep_portal_picture(path)).await;
+            let chosen = kept
+                .unwrap_or_else(|_| Err("the picture could not be read".into()))
+                .map(|path| Selection {
+                    pick: Some(path),
+                    ..Selection::default()
+                });
+            // Nobody waits for an answer.
+            let (reply, _) = mpsc::channel();
+            message(&input, WallpaperMsg::Chosen(chosen, reply, false));
+        });
+    }
+
     /// Brings the screens in line with the config and any preview.
     pub(super) fn sync_wallpaper(&mut self) {
         let mut config = self.config.wallpaper.clone();
@@ -198,6 +343,7 @@ impl Shell {
                 }
                 self.show_wallpapers();
             }
+            WallpaperMsg::Portal => self.take_portal_picture(),
             WallpaperMsg::Chosen(chosen, reply, tell) => {
                 let response = chosen
                     .and_then(|selection| {
@@ -510,6 +656,80 @@ impl Shell {
                 });
             }
             _ => refuse(&reply, "not a request that waits".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(
+        light: &str,
+        dark: &str,
+        taken: Option<&str>,
+        shown: Option<&str>,
+    ) -> Option<PathBuf> {
+        portal_choice(light, dark, taken, shown.map(Path::new)).map(|(_, path)| path)
+    }
+
+    #[test]
+    fn a_local_picture_is_taken() {
+        assert_eq!(
+            choice("file:///home/a/b%20c.png", "", None, None),
+            Some(PathBuf::from("/home/a/b c.png"))
+        );
+    }
+
+    #[test]
+    fn the_dark_picture_counts_only_without_a_light_one() {
+        assert_eq!(
+            choice("", "file:///d.png", None, None),
+            Some(PathBuf::from("/d.png"))
+        );
+        assert_eq!(
+            choice("file:///l.png", "file:///d.png", None, None),
+            Some(PathBuf::from("/l.png"))
+        );
+        assert_eq!(choice("", "", None, None), None);
+    }
+
+    #[test]
+    fn what_is_not_a_local_picture_is_left() {
+        for uri in [
+            "https://example.org/a.png",
+            "a.png",
+            "file://host/a.png",
+            "none",
+        ] {
+            assert_eq!(choice(uri, "", None, None), None, "{uri}");
+        }
+    }
+
+    #[test]
+    fn a_picture_is_taken_once_and_not_when_shown() {
+        let uri = "file:///a.png";
+        assert_eq!(choice(uri, "", Some(uri), None), None);
+        assert_eq!(choice(uri, "", None, Some("/a.png")), None);
+        assert!(choice(uri, "", Some("file:///b.png"), Some("/b.png")).is_some());
+    }
+
+    #[test]
+    fn pictures_in_emptied_places_are_copied() {
+        let cache = Some(Path::new("/home/a/.cache"));
+        let runtime = Some(Path::new("/run/user/1000"));
+        for path in [
+            "/home/a/.cache/x.png",
+            "/run/user/1000/doc/x.png",
+            "/tmp/x.png",
+        ] {
+            assert!(is_temporary(Path::new(path), cache, runtime), "{path}");
+        }
+        for path in [
+            "/home/a/.local/share/backgrounds/x.png",
+            "/home/a/Pictures/x.png",
+        ] {
+            assert!(!is_temporary(Path::new(path), cache, runtime), "{path}");
         }
     }
 }

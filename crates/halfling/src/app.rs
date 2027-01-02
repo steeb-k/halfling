@@ -392,6 +392,7 @@ impl SimpleComponent for Shell {
         model.apply_appearance();
         model.start_system();
         wallpaper::watch_style(&input);
+        model.wallpaper.portal = wallpaper::watch_portal(&input);
         model.configure_swipes();
         model.sync_wallpaper();
         model.panel.configure(&model.config);
@@ -1639,6 +1640,11 @@ impl Shell {
         session::leave_accent_for_greeter(appearance.accent);
         session::follow_accent_in_icons(appearance.accent);
         session::follow_fonts(&appearance.font, &self.config.terminal.font);
+        session::follow_pointer(&session::Pointer {
+            theme: &self.config.niri.cursor.theme,
+            size: self.config.niri.cursor.size,
+            animations: self.config.niri.animations.enabled,
+        });
     }
 
     fn bar_visible(&self) -> bool {

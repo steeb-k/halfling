@@ -62,8 +62,7 @@ let
       "niri" = config.programs.niri.enable;
       "shell unit" = config.systemd.user.services ? halfling;
       "lock daemon" =
-        lib.elem "graphical-session.target"
-          config.systemd.user.services.halfling-lockd.wantedBy;
+        lib.elem "graphical-session.target" config.systemd.user.services.halfling-lockd.wantedBy;
       "lock PAM services" =
         config.security.pam.services ? halfling-lock
         && config.security.pam.services ? halfling-lock-fingerprint
@@ -88,6 +87,20 @@ let
         && config.networking.firewall.allowedUDPPorts == [ ]
         && config.environment.etc."halfling/hotspot-interfaces".text == "lo\nwl+\n";
       "no fingerprint unasked" = !config.services.fprintd.enable;
+      "accessibility bus" = config.services.gnome.at-spi2-core.enable;
+      "gvfs and udisks2" = config.services.gvfs.enable && config.services.udisks2.enable;
+      "folders open in Files" =
+        config.xdg.mime.defaultApplications."inode/directory" == "org.gnome.Nautilus.desktop";
+      "terminal for GLib" =
+        config.environment.etc."xdg/xdg-terminals.list".text == "kitty.desktop\n"
+        && lib.any (p: lib.hasPrefix "xdg-terminal-exec" (p.name or "")) config.environment.systemPackages
+        && lib.any (p: lib.hasPrefix "kitty" (p.name or "")) config.environment.systemPackages;
+      "no fonts mount without Flatpak" = !(config.fileSystems ? "/usr/share/fonts");
+      "fonts mount with Flatpak" =
+        let
+          mount = (evaluate [ { services.flatpak.enable = true; } ]).fileSystems."/usr/share/fonts";
+        in
+        mount.fsType == "fuse.bindfs" && lib.elem "nofail" mount.options;
     }
   );
   # niri on a system whose nixpkgs is not the one pinned here.

@@ -160,6 +160,94 @@ pub fn follow_fonts(interface: &str, monospace: &str) {
     }
 }
 
+/// What the desktop's interface settings and other programs are told about the
+/// pointer and animations: `(key, value)` pairs of text, number and switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pointer<'a> {
+    pub theme: &'a str,
+    pub size: u32,
+    pub animations: bool,
+}
+
+/// The environment that programs started by D-Bus or systemd find the cursor
+/// by, as `(name, value)`.
+pub fn cursor_environment(theme: &str, size: u32) -> [(&'static str, String); 2] {
+    [
+        ("XCURSOR_THEME", theme.to_owned()),
+        ("XCURSOR_SIZE", size.to_string()),
+    ]
+}
+
+/// Whether `now` has to be put into the environment, given what was put there
+/// last.
+pub fn environment_changed(last: Option<&(String, u32)>, theme: &str, size: u32) -> bool {
+    last.is_none_or(|(old_theme, old_size)| old_theme != theme || *old_size != size)
+}
+
+/// What was last given to the user manager and D-Bus activation.
+static PUBLISHED_CURSOR: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+/// Tells other programs the cursor theme and size and whether animations are
+/// on, in the desktop's interface settings, and D-Bus and systemd about the
+/// cursor, so programs they start find it.
+pub fn follow_pointer(pointer: &Pointer) {
+    if let Some(source) = gio::SettingsSchemaSource::default()
+        && let Some(schema) = source.lookup(INTERFACE, true)
+    {
+        let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+        let mut failed = Vec::new();
+        if schema.has_key("cursor-theme")
+            && settings.string("cursor-theme") != pointer.theme
+            && let Err(error) = settings.set_string("cursor-theme", pointer.theme)
+        {
+            failed.push(("cursor-theme", error));
+        }
+        if schema.has_key("cursor-size")
+            && settings.int("cursor-size") != pointer.size as i32
+            && let Err(error) = settings.set_int("cursor-size", pointer.size as i32)
+        {
+            failed.push(("cursor-size", error));
+        }
+        if schema.has_key("enable-animations")
+            && settings.boolean("enable-animations") != pointer.animations
+            && let Err(error) = settings.set_boolean("enable-animations", pointer.animations)
+        {
+            failed.push(("enable-animations", error));
+        }
+        for (key, error) in failed {
+            log::warn!("cannot set the desktop's {key}: {error}");
+        }
+    }
+    let mut last = PUBLISHED_CURSOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !environment_changed(last.as_ref(), pointer.theme, pointer.size) {
+        return;
+    }
+    *last = Some((pointer.theme.to_owned(), pointer.size));
+    let pairs: Vec<String> = cursor_environment(pointer.theme, pointer.size)
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    // Off the main thread: both programs may take a moment.
+    thread::spawn(move || {
+        for (program, arguments) in [
+            ("dbus-update-activation-environment", vec!["--systemd"]),
+            ("systemctl", vec!["--user", "set-environment"]),
+        ] {
+            let result = std::process::Command::new(program)
+                .args(&arguments)
+                .args(&pairs)
+                .status();
+            match result {
+                Ok(status) if status.success() => {}
+                Ok(status) => log::warn!("{program} for the cursor: {status}"),
+                Err(error) => log::warn!("{program} for the cursor: {error}"),
+            }
+        }
+    });
+}
+
 /// Leaves the application icon in the accent where other programs, and
 /// halfling's own lists, look for icons; takes it away with the default one.
 pub fn follow_accent_in_icons(accent: Accent) {
@@ -403,6 +491,26 @@ mod tests {
     fn a_font_is_its_family_and_a_size() {
         assert_eq!(font_name("IBM Plex Sans", 11), "IBM Plex Sans 11");
         assert_eq!(font_name("IBM Plex Mono", FONT_SIZE), "IBM Plex Mono 11");
+    }
+
+    #[test]
+    fn the_cursor_goes_into_the_environment_by_its_two_names() {
+        assert_eq!(
+            cursor_environment("Bibata", 32),
+            [
+                ("XCURSOR_THEME", "Bibata".to_owned()),
+                ("XCURSOR_SIZE", "32".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn the_environment_is_told_only_about_a_change() {
+        let last = ("Adwaita".to_owned(), 24);
+        assert!(environment_changed(None, "Adwaita", 24));
+        assert!(!environment_changed(Some(&last), "Adwaita", 24));
+        assert!(environment_changed(Some(&last), "Adwaita", 32));
+        assert!(environment_changed(Some(&last), "Bibata", 24));
     }
 
     /// Notes what is done; the desktop's setting, the memory of it, the theme and

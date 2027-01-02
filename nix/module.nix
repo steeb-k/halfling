@@ -706,6 +706,9 @@ in
         # "Show in Files" asks for.
         pkgs.kitty
         pkgs.nautilus
+        # What GLib and the portals start for programs that want a terminal;
+        # /etc/xdg/xdg-terminals.list below names ours.
+        pkgs.xdg-terminal-exec
         # niri starts it for X11 programs.
         pkgs.xwayland-satellite
       ];
@@ -799,6 +802,16 @@ in
       hardware.bluetooth.enable = lib.mkIf cfg.bluetooth.enable (lib.mkDefault true);
       services.fprintd.enable = lib.mkIf cfg.biometrics.fingerprint.enable (lib.mkDefault true);
 
+      # The file chooser Flatpak programs get is Nautilus's, through the
+      # portal: trash, network places and drives need gvfs, and mounting a
+      # USB stick needs udisks2.
+      services.gvfs.enable = lib.mkDefault true;
+      services.udisks2.enable = lib.mkDefault true;
+
+      # Accessibility is on. Without this NixOS sets GTK_A11Y=none and
+      # NO_AT_BRIDGE=1, and there is no accessibility bus.
+      services.gnome.at-spi2-core.enable = lib.mkDefault true;
+
       services.logind.settings.Login = lib.filterAttrs (_: action: action != null) {
         HandlePowerKey = cfg.logindFallback.powerKey;
         HandleLidSwitch = cfg.logindFallback.lidSwitch;
@@ -834,9 +847,20 @@ in
               "ro"
               "resolve-symlinks"
               "x-gvfs-hide"
+              # Without FUSE the computer still boots, with no fonts for Flatpak.
+              "nofail"
             ];
           };
       };
+
+      # Folders open in the file manager, not in whatever entry sorts first.
+      xdg.mime.defaultApplications = lib.mkDefault {
+        "inode/directory" = "org.gnome.Nautilus.desktop";
+      };
+
+      # The terminal for programs that ask for one (Terminal=true entries
+      # opened through GLib or the portals).
+      environment.etc."xdg/xdg-terminals.list".text = lib.mkDefault "kitty.desktop\n";
 
       # Where the color scheme is written for other programs to follow.
       programs.dconf.enable = lib.mkDefault true;
