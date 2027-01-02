@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>halfling</vendor>
+  <!-- Somebody's own login shell, which chsh lets them change with their own
+       password. The helper acts only on the account that ran pkexec. -->
+  <action id="org.halfling.settings.shell">
+    <description>Change your login shell</description>
+    <message>Authentication is required to change your login shell</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@libexecdir@/halfling-shell-helper</annotate>
+  </action>
+</policyconfig>

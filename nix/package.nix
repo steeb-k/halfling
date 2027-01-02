@@ -118,6 +118,9 @@ rustPlatform.buildRustPackage {
 
     # The prompt for fish, and what starts fish in kitty.
     install -Dm644 data/fish/halfling.fish $out/share/fish/vendor_conf.d/halfling.fish
+    substituteInPlace $out/share/fish/vendor_conf.d/halfling.fish \
+      --replace-fail @datadir@ $out/share
+    install -Dm644 data/starship.toml $out/share/halfling/starship.toml
     install -Dm644 data/kitty.conf $out/share/halfling/kitty.conf
 
     install -Dm755 data/halfling-session $out/bin/halfling-session
@@ -167,6 +170,13 @@ rustPlatform.buildRustPackage {
     install -Dm644 data/polkit/org.halfling.settings.login.policy \
       $out/share/polkit-1/actions/org.halfling.settings.login.policy
     substituteInPlace $out/share/polkit-1/actions/org.halfling.settings.login.policy \
+      --replace-fail @libexecdir@ $out/libexec
+
+    # The same for the login shell: fish for whoever runs it.
+    mv $out/bin/halfling-shell-helper $out/libexec/
+    install -Dm644 data/polkit/org.halfling.settings.shell.policy \
+      $out/share/polkit-1/actions/org.halfling.settings.shell.policy
+    substituteInPlace $out/share/polkit-1/actions/org.halfling.settings.shell.policy \
       --replace-fail @libexecdir@ $out/libexec
 
     # What launchers list as "Settings".

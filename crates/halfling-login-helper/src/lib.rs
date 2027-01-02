@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use halfling_config::edit::{self, Edit, Scalar};
 use halfling_config::{LOCAL_CONFIG, Paths};
 
+pub mod shell;
+
 /// The most settings one call may carry: one each.
 const MOST: usize = 4;
 /// The longest session name taken.

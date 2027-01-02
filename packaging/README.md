@@ -41,6 +41,8 @@ halfling is written for niri 26.12.
 | `target/release/halfling-login-helper` | `/usr/lib/halfling/` | run as root by `pkexec` from the settings application; not for anybody's PATH |
 | (made by the helper) | `/var/lib/halfling/config.toml` | login screen settings changed in the settings application; read after `/etc/halfling/config.toml`, so it wins; leave it out of the package |
 | `data/polkit/org.halfling.settings.login.policy` | `/usr/share/polkit-1/actions/` | names the helper by its path, so `@libexecdir@` is filled in |
+| `target/release/halfling-shell-helper`, `data/polkit/org.halfling.settings.shell.policy` | `/usr/lib/halfling/`, `/usr/share/polkit-1/actions/` | the "Use fish" button: changes the login shell of the person who runs it, after their own password; `@libexecdir@` is filled in |
+| `data/fish/halfling.fish`, `data/starship.toml` | `/usr/share/fish/vendor_conf.d/`, `/usr/share/halfling/` | the prompt for fish, and the prompt file it uses until halfling has written the person's own; `@datadir@` is filled in |
 | `data/halfling-greeter-recover.service`, `.path` | `/usr/lib/systemd/system/` | installed, not enabled |
 | `data/icons/hicolor/` | `/usr/share/icons/hicolor/` | the application icon: scalable, 16 px and symbolic |
 | `data/logo/*.svg` | `/usr/share/halfling/logo/` | the logo files |
@@ -48,6 +50,15 @@ halfling is written for niri 26.12.
 | made by `target/release/halfling-plymouth-theme` | `/usr/share/plymouth/themes/halfling/`, `halfling-light/` | the boot splash; the program itself is not installed |
 | `packaging/README.md` | `/usr/share/doc/halfling/` | this file |
 | `LICENSE` | `/usr/share/licenses/halfling/` | |
+
+On a first install (not an upgrade) the Arch package's `halfling.install` makes fish the
+login shell of accounts with uid 1000 to 60000 whose shell is bash; it prints each one, and
+`chsh -s /bin/bash` changes back. Other accounts, root and system accounts are left alone.
+Settings, Terminal has "Use fish" for everybody else. fish does not read `/etc/profile`, so
+`halfling-session` reads it itself when the login shell is fish; greetd's own `sh` does
+too. A plain fish login on a console or over SSH lacks what `/etc/profile.d` sets, for
+instance Flatpak's `XDG_DATA_DIRS` (its package ships a `.sh` and a `.csh` file, none for
+fish; the systemd user manager gets it from an environment generator).
 
 niri's configuration is not installed: halfling writes it into the user's
 `~/.config/niri` when the session starts.

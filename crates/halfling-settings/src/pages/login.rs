@@ -100,19 +100,30 @@ pub fn access(file: &Path, may_write: impl Fn(&Path) -> bool) -> Access {
 /// lies beside the program that is running: `libexec` in a Nix package, the
 /// package's own folder elsewhere.
 fn helper() -> Option<PathBuf> {
+    helper_named("halfling-login-helper")
+}
+
+/// A program of halfling's that runs as root, by its name.
+pub(super) fn helper_named(name: &str) -> Option<PathBuf> {
     let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
     let prefix = exe.parent()?.parent()?;
     ["libexec", "lib/halfling"]
         .iter()
-        .map(|folder| prefix.join(folder).join("halfling-login-helper"))
+        .map(|folder| prefix.join(folder).join(name))
         .find(|path| path.is_file())
 }
 
 /// Runs the helper as root through pkexec, which asks for the administrator's
 /// password. Says what went wrong, or nothing if the person just gave up.
 async fn as_administrator(helper: &Path, settings: &[Setting]) -> Result<(), Option<String>> {
+    let arguments = settings.iter().map(|s| s.argument().into()).collect();
+    pkexec(helper, arguments).await
+}
+
+/// [`as_administrator`] for any helper and its arguments.
+pub(super) async fn pkexec(helper: &Path, arguments: Vec<OsString>) -> Result<(), Option<String>> {
     let mut command: Vec<OsString> = vec!["pkexec".into(), helper.into()];
-    command.extend(settings.iter().map(|setting| setting.argument().into()));
+    command.extend(arguments);
     let command: Vec<&std::ffi::OsStr> = command.iter().map(OsString::as_os_str).collect();
     let process = gio::Subprocess::newv(&command, gio::SubprocessFlags::STDERR_PIPE)
         .map_err(|error| Some(error.to_string()))?;

@@ -55,6 +55,38 @@ let
     extra:
     lib.any (lib.hasInfix "not allowed to use your face") (evaluate ([ gaze ] ++ extra)).warnings;
 
+  # The shells of a normal user, of one with a shell of its own, of a system
+  # user, and of root, for a configuration that adds these people.
+  shellsOf =
+    extra:
+    let
+      c = evaluate (
+        [
+          {
+            users.users.alice.isNormalUser = true;
+            users.users.carol = {
+              isNormalUser = true;
+              shell = pkgs.zsh;
+            };
+            users.users.svc = {
+              isSystemUser = true;
+              group = "svc";
+            };
+            users.groups.svc = { };
+          }
+        ]
+        ++ extra
+      );
+      shell = name: lib.getName c.users.users.${name}.shell;
+    in
+    {
+      alice = shell "alice";
+      carol = shell "carol";
+      svc = shell "svc";
+      root = shell "root";
+      listed = c.environment.shells;
+    };
+
   failed = map (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
   missing = lib.attrNames (
     lib.filterAttrs (_: present: !present) {
@@ -144,6 +176,31 @@ assert lib.assertMsg (
   niriOnOtherNixpkgs == niri-halfling.drvPath
 ) "niri is not the flake's own build, which a binary cache would have";
 assert lib.assertMsg (missing == [ ]) "missing: ${toString missing}";
+assert lib.assertMsg (
+  let
+    on = shellsOf [ ];
+  in
+  on.alice == "fish"
+  && on.carol == "zsh"
+  && on.root == "bash-interactive"
+  && on.svc != "fish"
+  && lib.elem "/run/current-system/sw/bin/fish" on.listed
+) "login shells by default: ${builtins.toJSON (shellsOf [ ])}";
+assert lib.assertMsg (
+  let
+    off = shellsOf [ { programs.halfling.fish.loginShell = false; } ];
+    noFish = shellsOf [ { programs.fish.enable = false; } ];
+    zsh = shellsOf [ { users.defaultUserShell = pkgs.zsh; } ];
+    mine = shellsOf [ { users.users.root.shell = pkgs.zsh; } ];
+  in
+  off.alice == "bash-interactive"
+  && off.root == "bash-interactive"
+  && noFish.alice == "bash-interactive"
+  && zsh.alice == "zsh"
+  && zsh.root == "zsh"
+  && mine.root == "zsh"
+  && mine.alice == "fish"
+) "login shells when the configuration decides";
 pkgs.runCommand "halfling-module-bare" { inherit system; } ''
   echo "$system" > $out
 ''

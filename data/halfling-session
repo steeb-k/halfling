@@ -10,6 +10,15 @@ logger -t halfling-session -- "$output" 2>/dev/null || printf '%s\n' "$output" >
 # Units can tell this session from another niri session by it: where a package
 # enables them for everybody, they ask for it (see packaging/).
 export HALFLING_SESSION=1
+# niri-session starts the session again through the login shell, and fish does
+# not read /etc/profile: PATH, XDG_DATA_DIRS (Flatpak's exports) and the rest
+# would be what the login manager gave. greetd's own `sh` reads the file, but
+# another login manager may not, so it is read here. For bash it is left to
+# bash, which does.
+case ${SHELL##*/} in
+# shellcheck disable=SC1091
+fish) [ -r /etc/profile ] && . /etc/profile ;;
+esac
 # Qt does not know niri and would always be light. With this it asks the portal
 # for the color scheme. A theme somebody chose stays.
 qt_theme=

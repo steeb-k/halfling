@@ -339,6 +339,21 @@ in
         lidSwitchDocked = action "when the lid is closed with a dock or another display";
       };
 
+    fish.loginShell = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether fish is the login shell of the people declared in the
+        configuration: {option}`users.defaultUserShell` is fish, as a default
+        that the configuration's own value overrides. An account with a
+        {option}`users.users.<name>.shell` of its own keeps it. root keeps bash,
+        so that a broken fish cannot take the rescue shell away, and so do
+        system accounts. Nothing happens without {option}`programs.fish.enable`.
+        The session does not depend on the login shell: greetd starts it
+        through {file}`/bin/sh`, which reads {file}`/etc/profile`.
+      '';
+    };
+
     greeter = {
       enable = lib.mkEnableOption "halfling's login screen, run by greetd";
 
@@ -879,8 +894,21 @@ in
 
       # fish is the shell the terminals start. This installs it, lists it in
       # /etc/shells and links the package's share/fish/vendor_conf.d, where the
-      # prompt's snippet is. Nobody's login shell changes.
+      # prompt's snippet is.
       programs.fish.enable = lib.mkDefault true;
+
+      # And it is the login shell of normal users, ahead of nixpkgs' own default
+      # (bash, at mkDefault) and behind anything the configuration says. root's
+      # shell follows `users.defaultUserShell` in nixpkgs, so it is named here at
+      # the same priority: a broken fish must not take away the rescue shell.
+      # Not when the default is something else than fish, which is then the
+      # configuration's own choice for everybody.
+      users.defaultUserShell = lib.mkIf (cfg.fish.loginShell && config.programs.fish.enable) (
+        lib.mkOverride 900 pkgs.fish
+      );
+      users.users.root.shell = lib.mkIf (
+        cfg.fish.loginShell && config.programs.fish.enable && config.users.defaultUserShell == pkgs.fish
+      ) (lib.mkOverride 900 pkgs.bashInteractive);
 
       # kitty starts fish, or the login shell where there is none.
       environment.etc."xdg/kitty/kitty.conf" =

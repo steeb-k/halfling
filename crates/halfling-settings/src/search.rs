@@ -34,7 +34,7 @@ fn related(page: SettingsPage) -> &'static str {
         SettingsPage::Notifications => "popups alerts do not disturb",
         SettingsPage::Clipboard => "copy paste history",
         SettingsPage::Capture => "screenshot screencast recording video",
-        SettingsPage::Terminal => "console shell command dropdown",
+        SettingsPage::Terminal => "console shell command dropdown login shell fish",
         SettingsPage::Keyboard => "layout language typing repeat caps lock",
         SettingsPage::Gestures => "trackpad swipe fingers tap scrolling",
         SettingsPage::Mouse => "cursor speed acceleration scrolling",

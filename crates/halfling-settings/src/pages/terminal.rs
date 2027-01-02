@@ -371,6 +371,78 @@ pub fn settings() -> impl Iterator<Item = &'static Setting> {
         .flatten()
 }
 
+/// What the login shell row shows.
+#[derive(Debug, PartialEq, Eq)]
+struct LoginShell {
+    /// The shell's name.
+    name: String,
+    /// Whether "Use fish" is offered.
+    offer: bool,
+}
+
+/// The shell as a name: `/usr/bin/fish` is fish.
+fn shell_name(shell: Option<&str>) -> String {
+    shell
+        .and_then(|shell| Path::new(shell).file_name()?.to_str())
+        .unwrap_or("Unknown")
+        .to_owned()
+}
+
+/// The login shell of the person running this, and whether fish can be offered.
+/// Where accounts are declared in the system's configuration (NixOS) a change
+/// made here would be undone, so it is only shown.
+fn login_shell_now(places: &halfling_login_helper::shell::Places, declared: bool) -> LoginShell {
+    use halfling_login_helper::shell;
+    let uid = rustix::process::getuid().as_raw();
+    LoginShell {
+        name: shell_name(shell::login_shell(uid, places).as_deref()),
+        offer: !declared && shell::can_switch(uid, places),
+    }
+}
+
+/// The row with the login shell, and "Use fish" where that is possible. The
+/// change is made by a helper that asks for the person's own password; a
+/// prompt that is closed changes nothing and says nothing.
+fn login_shell(group: &adw::PreferencesGroup) {
+    use halfling_login_helper::shell::Places;
+    let places = Places::system();
+    let declared = Path::new("/etc/NIXOS").exists();
+    let helper = super::login::helper_named("halfling-shell-helper");
+    let now = login_shell_now(&places, declared);
+
+    let row = adw::ActionRow::new();
+    row.set_title("Login shell");
+    row.set_subtitle(&gtk::glib::markup_escape_text(&now.name));
+    group.add(&row);
+    let button = gtk::Button::with_label("Use fish");
+    button.set_valign(gtk::Align::Center);
+    crate::bind::named(&button, "Use fish as the login shell");
+    button.set_visible(now.offer && helper.is_some());
+    row.add_suffix(&button);
+
+    let target = row.downgrade();
+    let place = button.downgrade();
+    button.connect_clicked(move |button| {
+        let Some(helper) = helper.clone() else { return };
+        button.set_sensitive(false);
+        let (target, place) = (target.clone(), place.clone());
+        gtk::glib::spawn_future_local(async move {
+            let result = super::login::pkexec(&helper, Vec::new()).await;
+            let (Some(row), Some(button)) = (target.upgrade(), place.upgrade()) else {
+                return;
+            };
+            // Read again whatever came of it.
+            let now = login_shell_now(&Places::system(), declared);
+            row.set_subtitle(&gtk::glib::markup_escape_text(&match result {
+                Err(Some(problem)) => format!("{} ({problem})", now.name),
+                Ok(()) | Err(None) => now.name,
+            }));
+            button.set_visible(now.offer);
+            button.set_sensitive(true);
+        });
+    });
+}
+
 /// A row that plays the slide on the real terminal.
 fn try_it(group: &adw::PreferencesGroup) {
     let row = adw::ActionRow::new();
@@ -424,6 +496,9 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
                 );
             }
         }
+        if title.is_empty() {
+            login_shell(&group.widget);
+        }
         if title == "Animation" {
             try_it(&group.widget);
         }
@@ -474,6 +549,21 @@ mod tests {
         let with_fish = shell_choices(listed(&["bash", "fish"]));
         assert_eq!(with_fish[0].value, Scalar::List(Vec::new()));
         assert_eq!(labels(with_fish), ["fish", "bash"]);
+    }
+
+    #[test]
+    fn the_login_shell_is_shown_by_name() {
+        assert_eq!(shell_name(Some("/usr/bin/fish")), "fish");
+        assert_eq!(shell_name(Some("/run/current-system/sw/bin/bash")), "bash");
+        assert_eq!(shell_name(None), "Unknown");
+        assert_eq!(shell_name(Some("")), "Unknown");
+    }
+
+    #[test]
+    fn nothing_is_offered_where_accounts_are_declared() {
+        use halfling_login_helper::shell::Places;
+        let places = Places::system();
+        assert!(!login_shell_now(&places, true).offer);
     }
 
     #[test]

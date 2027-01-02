@@ -107,13 +107,18 @@ package() {
   install -Dm755 -t "$pkgdir/usr/bin" data/halfling-session data/halfling-greeter-session
   # The prompt for fish, and what starts fish in kitty.
   install -Dm644 data/fish/halfling.fish "$pkgdir/usr/share/fish/vendor_conf.d/halfling.fish"
+  _fill "$pkgdir/usr/share/fish/vendor_conf.d/halfling.fish"
+  install -Dm644 data/starship.toml "$pkgdir/usr/share/halfling/starship.toml"
   install -Dm644 data/kitty.conf "$pkgdir/etc/xdg/kitty/kitty.conf"
   install -Dm644 data/xdg-terminals.list "$pkgdir/etc/xdg/xdg-terminals.list"
   install -Dm755 -t "$pkgdir/usr/lib/halfling" data/halfling-greeter-recover
   # Run as root through pkexec by the settings application; the polkit action names this path.
   install -Dm755 -t "$pkgdir/usr/lib/halfling" target/release/halfling-login-helper
+  install -Dm755 -t "$pkgdir/usr/lib/halfling" target/release/halfling-shell-helper
   install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" data/polkit/org.halfling.settings.login.policy
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" data/polkit/org.halfling.settings.shell.policy
   _fill "$pkgdir/usr/share/polkit-1/actions/org.halfling.settings.login.policy"
+  _fill "$pkgdir/usr/share/polkit-1/actions/org.halfling.settings.shell.policy"
   _fill "$pkgdir/usr/bin/halfling-session" "$pkgdir/usr/bin/halfling-greeter-session"
   install -Dm644 -t "$pkgdir/usr/share/halfling" crates/halfling-greeter/src/greeter.kdl
 

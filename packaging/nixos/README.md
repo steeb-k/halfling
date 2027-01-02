@@ -96,8 +96,15 @@ accessibility bus is on, so screen readers work. Each is a default, so
 `services.gvfs.enable = false;` and the like turn it off.
 
 The terminals (kitty and halfling's dropdown) start fish, with starship as its prompt in
-halfling's colors. fish and starship are installed with the module; nobody's login shell
-changes, and a fish or starship setup of your own in `~/.config` takes precedence.
+halfling's colors. fish and starship are installed with the module, and a fish or
+starship setup of your own in `~/.config` takes precedence.
+
+fish is also the login shell of the users your configuration declares
+(`users.defaultUserShell`, as a default that yours overrides). A user with a `shell` of
+their own keeps it, and root keeps bash, so that a broken fish cannot lock you out of
+the rescue shell. To keep bash for everybody: `programs.halfling.fish.loginShell =
+false;`. The session does not depend on the login shell: greetd starts it through
+`/bin/sh`, which reads `/etc/profile`.
 
 ## Boot splash
 

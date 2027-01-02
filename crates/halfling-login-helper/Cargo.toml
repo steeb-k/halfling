@@ -7,3 +7,11 @@ license.workspace = true
 
 [dependencies]
 halfling-config.workspace = true
+
+[[bin]]
+name = "halfling-login-helper"
+path = "src/main.rs"
+
+[[bin]]
+name = "halfling-shell-helper"
+path = "src/shell_main.rs"

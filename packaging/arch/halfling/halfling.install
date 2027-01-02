@@ -1,6 +1,27 @@
+# Fish becomes the login shell of the accounts that have bash: on a first
+# install only, never on an upgrade. Takes the passwd file and the program that
+# changes a shell, so that a test can give it a stand-in for each.
+_halfling_fish_logins() {
+    passwd=$1
+    usermod=$2
+    [ -r "$passwd" ] || return 0
+    while IFS=: read -r name _ uid _ _ _ shell; do
+        case $uid in '' | *[!0-9]*) continue ;; esac
+        [ "$uid" -ge 1000 ] && [ "$uid" -le 60000 ] || continue
+        case $shell in
+            /bin/bash | /usr/bin/bash)
+                if "$usermod" -s /usr/bin/fish -- "$name" < /dev/null; then
+                    echo "halfling: $name now has fish as the login shell. To change back: chsh -s /bin/bash"
+                fi
+                ;;
+        esac
+    done < "$passwd"
+}
+
 post_install() {
+    _halfling_fish_logins /etc/passwd /usr/bin/usermod
     cat <<'MSG'
-halfling is installed. Nothing about your system was switched over.
+halfling is installed. Your session was not switched over.
 
   * Choose the "halfling" session at your login screen. The shell, the lock
     daemon and the polkit agent start in that session only.
