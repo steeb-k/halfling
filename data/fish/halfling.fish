@@ -3,8 +3,9 @@
 #
 # Installed in fish's vendor_conf.d, so that every interactive fish of the
 # person gets it, over SSH too, and nothing in their ~/.config/fish is touched.
-# It does nothing unless halfling has written its prompt file for this person,
-# and it steps aside for a prompt of their own: a fish_prompt function in their
+# It uses the prompt file halfling has written for this person; before the
+# first one is written, the package's own (dark, in the default accent). It
+# steps aside for a prompt of their own: a fish_prompt function in their
 # functions directory, a starship.toml of theirs, or STARSHIP_CONFIG.
 
 if status is-interactive; and command -q starship
@@ -13,6 +14,9 @@ if status is-interactive; and command -q starship
     set -l state $HOME/.local/state
     test -n "$XDG_STATE_HOME"; and set state $XDG_STATE_HOME
     set -l theme $state/halfling/starship.toml
+    # @datadir@ is filled in when the package is installed.
+    set -l shipped @datadir@/halfling/starship.toml
+    test -f $theme; or set theme $shipped
 
     if test -f $theme; and not test -f $config/fish/functions/fish_prompt.fish
         # Starship reads the file at every prompt, so a change of style or

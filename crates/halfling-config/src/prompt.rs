@@ -362,4 +362,20 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// `data/starship.toml` is what a terminal gets before the shell has
+    /// written the person's own file.
+    #[test]
+    fn the_shipped_default_is_what_the_code_renders() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/starship.toml");
+        let wanted = file(true, Accent::default());
+        if std::env::var_os("HALFLING_REGENERATE").is_some() {
+            fs::write(&path, &wanted).unwrap();
+        }
+        assert!(
+            fs::read_to_string(&path).is_ok_and(|shipped| shipped == wanted),
+            "data/starship.toml is not what prompt::file(dark, default accent) renders; \
+             regenerate it with: HALFLING_REGENERATE=1 cargo test -p halfling-config the_shipped_default"
+        );
+    }
 }
