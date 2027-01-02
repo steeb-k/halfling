@@ -14,8 +14,6 @@ pub enum WallpaperAction {
         output: Option<String>,
         /// `fill`, `fit`, `stretch`, `center` or `tile`.
         fit: Option<String>,
-        /// Only the picture for the dark style.
-        dark: bool,
     },
     /// No picture, only this `#rrggbb`.
     Color(String),
@@ -36,8 +34,7 @@ pub enum WallpaperStep {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WallpaperStatus {
-    pub enabled: bool,
-    /// Whether the dark style's pictures are the ones shown.
+    /// Whether the style in use is dark.
     pub dark: bool,
     pub outputs: Vec<WallpaperShown>,
 }

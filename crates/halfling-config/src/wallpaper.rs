@@ -15,10 +15,8 @@ use crate::{Bar, Position};
 /// `path` for the wallpaper halfling draws itself, which an empty one means
 /// too.
 pub const GENERATED: &str = "generated";
-/// The arrangement of it that the owner ships.
+/// The arrangement of it, the same for everyone.
 pub const DEFAULT_SEED: u32 = 3;
-/// Seeds are below this, which is short enough to type.
-pub const SEEDS: u32 = 1_000_000;
 /// `path` for no picture, only the color.
 pub const NO_PICTURE: &str = "none";
 /// In `directories`, the standard places.
@@ -88,29 +86,18 @@ impl Fit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Wallpaper {
-    /// Off draws nothing and leaves niri's own background.
-    pub enabled: bool,
     /// The picture: an absolute path or one under `~`. `generated`, or empty,
-    /// is the wallpaper halfling draws itself; `none` is the color alone.
+    /// is the wallpaper halfling draws itself; `none` is a solid color.
     #[serde(deserialize_with = "picture_path")]
     pub path: String,
-    /// The picture for the dark style, `path` if empty.
-    #[serde(deserialize_with = "picture_path")]
-    pub path_dark: String,
-    /// Which arrangement of the generated wallpaper.
-    #[serde(deserialize_with = "seed")]
-    pub seed: u32,
     pub fit: Fit,
-    /// Behind and around the picture, `#rrggbb`. Empty follows the style.
+    /// The solid color, `#rrggbb`, where `path` is `none`. Empty follows the
+    /// style. Behind a picture the color always follows the style.
     #[serde(deserialize_with = "color")]
     pub color: String,
-    /// Whether niri's overview shows the picture behind the workspaces.
-    pub in_overview_backdrop: bool,
     /// Where the browser looks; `default` stands for the standard places.
     #[serde(deserialize_with = "directories")]
     pub directories: Vec<String>,
-    /// Whether the lock screen shows the wallpaper, blurred.
-    pub use_on_lock: bool,
     /// Whether the login screen shows halfling's own, blurred. Read from the
     /// system's file.
     pub use_on_login: bool,
@@ -127,11 +114,6 @@ pub struct WallpaperOutput {
         skip_serializing_if = "Option::is_none"
     )]
     pub path: Option<String>,
-    #[serde(
-        deserialize_with = "optional_path",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub path_dark: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fit: Option<Fit>,
 }
@@ -139,15 +121,10 @@ pub struct WallpaperOutput {
 impl Default for Wallpaper {
     fn default() -> Self {
         Self {
-            enabled: true,
             path: String::new(),
-            path_dark: String::new(),
-            seed: DEFAULT_SEED,
             fit: Fit::Fill,
             color: String::new(),
-            in_overview_backdrop: true,
             directories: vec![DEFAULT_DIRECTORIES.into()],
-            use_on_lock: true,
             use_on_login: true,
             outputs: BTreeMap::new(),
         }
@@ -191,16 +168,6 @@ pub fn packaged_directory() -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("share/backgrounds/halfling"))
 }
 
-/// Another seed than `current`, picked by `random`.
-pub fn another_seed(current: u32, random: u32) -> u32 {
-    let seed = random % SEEDS;
-    if seed == current {
-        (seed + 1) % SEEDS
-    } else {
-        seed
-    }
-}
-
 /// The logical pixels a bar takes from the left, top, right and bottom edges,
 /// which the generated wallpaper keeps out of.
 pub fn reserved(bar: &Bar, visible: bool) -> [u32; 4] {
@@ -239,31 +206,26 @@ pub fn parse_color(text: &str) -> Option<[u8; 3]> {
 }
 
 impl Wallpaper {
-    pub fn color(&self, dark: bool) -> [u8; 3] {
-        let fallback = if dark { DARK_COLOR } else { LIGHT_COLOR };
-        parse_color(&self.color)
-            .or_else(|| parse_color(fallback))
-            .unwrap_or_default()
+    /// The color behind a picture in this style.
+    pub fn backdrop(dark: bool) -> [u8; 3] {
+        parse_color(if dark { DARK_COLOR } else { LIGHT_COLOR }).unwrap_or_default()
     }
 
-    /// The path, as the file says it, that `output` uses in this style; empty
-    /// for the wallpaper halfling draws itself, and `generated` for a default
-    /// picture that no longer comes with it. An output's own settings come
-    /// before the general ones.
-    pub fn path_for(&self, output: Option<&str>, dark: bool) -> &str {
-        let own = output.and_then(|name| self.outputs.get(name));
-        let own_dark = own.and_then(|own| own.path_dark.as_deref());
-        let own_light = own.and_then(|own| own.path.as_deref());
-        let general_dark = Some(self.path_dark.as_str()).filter(|path| !path.is_empty());
-        let chosen = if dark {
-            own_dark
-                .filter(|path| !path.is_empty())
-                .or(own_light.filter(|path| !path.is_empty()))
-                .or(general_dark)
-        } else {
-            own_light.filter(|path| !path.is_empty())
-        };
-        let chosen = chosen.unwrap_or(&self.path);
+    /// The solid color, where that is what is shown.
+    pub fn color(&self, dark: bool) -> [u8; 3] {
+        parse_color(&self.color).unwrap_or_else(|| Self::backdrop(dark))
+    }
+
+    /// The path, as the file says it, that `output` uses; empty for the
+    /// wallpaper halfling draws itself, and `generated` for a default picture
+    /// that no longer comes with it. An output's own settings come before the
+    /// general ones.
+    pub fn path_for(&self, output: Option<&str>) -> &str {
+        let own = output
+            .and_then(|name| self.outputs.get(name))
+            .and_then(|own| own.path.as_deref())
+            .filter(|path| !path.is_empty());
+        let chosen = own.unwrap_or(&self.path);
         if removed_default(chosen) {
             GENERATED
         } else {
@@ -280,46 +242,41 @@ impl Wallpaper {
 
     /// What `output` shows.
     pub fn choice(&self, output: Option<&str>, dark: bool, dirs: &Dirs) -> Choice {
-        let (picture, generated) = match self.path_for(output, dark) {
+        let path = self.path_for(output);
+        let (picture, generated) = match path {
             NO_PICTURE => (None, None),
-            "" | GENERATED => (None, Some(self.seed)),
+            "" | GENERATED => (None, Some(DEFAULT_SEED)),
             path => (dirs.expand(path), None),
+        };
+        // Only a solid color is the user's.
+        let color = if path == NO_PICTURE {
+            self.color(dark)
+        } else {
+            Self::backdrop(dark)
         };
         Choice {
             picture,
             generated,
             fit: self.fit_for(output),
-            color: self.color(dark),
+            color,
         }
     }
-}
-
-/// A picture chosen, by the browser or a command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pick {
-    /// One picture for both styles, or for `none`.
-    Both(String),
-    /// A light picture and its dark companion.
-    Pair(String, String),
-    /// Only the dark style's.
-    Dark(String),
 }
 
 /// A change to what is shown: everywhere, or on one output.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     pub output: Option<String>,
-    pub pick: Option<Pick>,
+    /// A picture: a path, `generated` or `none`.
+    pub pick: Option<String>,
     pub fit: Option<Fit>,
     /// `#rrggbb`; goes with no picture.
     pub color: Option<String>,
-    /// Another arrangement of the generated wallpaper.
-    pub seed: Option<u32>,
 }
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.pick.is_none() && self.fit.is_none() && self.color.is_none() && self.seed.is_none()
+        self.pick.is_none() && self.fit.is_none() && self.color.is_none()
     }
 
     /// `config` with this change made, as [`Self::edits`] would make it.
@@ -327,22 +284,10 @@ impl Selection {
         if let Some(color) = &self.color {
             config.color = color.clone();
         }
-        if let Some(seed) = self.seed {
-            config.seed = seed;
-        }
         if let Some(name) = &self.output {
             let own = config.outputs.entry(name.clone()).or_default();
-            match &self.pick {
-                Some(Pick::Both(path)) => {
-                    own.path = Some(path.clone());
-                    own.path_dark = None;
-                }
-                Some(Pick::Pair(light, dark)) => {
-                    own.path = Some(light.clone());
-                    own.path_dark = Some(dark.clone());
-                }
-                Some(Pick::Dark(path)) => own.path_dark = Some(path.clone()),
-                None => {}
+            if let Some(path) = &self.pick {
+                own.path = Some(path.clone());
             }
             if let Some(fit) = self.fit {
                 own.fit = Some(fit);
@@ -350,29 +295,15 @@ impl Selection {
             return;
         }
         for own in config.outputs.values_mut() {
-            match &self.pick {
-                Some(Pick::Both(_) | Pick::Pair(..)) => {
-                    own.path = None;
-                    own.path_dark = None;
-                }
-                Some(Pick::Dark(_)) => own.path_dark = None,
-                None => {}
+            if self.pick.is_some() {
+                own.path = None;
             }
             if self.fit.is_some() {
                 own.fit = None;
             }
         }
-        match &self.pick {
-            Some(Pick::Both(path)) => {
-                config.path = path.clone();
-                config.path_dark = String::new();
-            }
-            Some(Pick::Pair(light, dark)) => {
-                config.path = light.clone();
-                config.path_dark = dark.clone();
-            }
-            Some(Pick::Dark(path)) => config.path_dark = path.clone(),
-            None => {}
+        if let Some(path) = &self.pick {
+            config.path = path.clone();
         }
         if let Some(fit) = self.fit {
             config.fit = fit;
@@ -387,25 +318,11 @@ impl Selection {
         if let Some(color) = &self.color {
             edits.push(Edit::set(["wallpaper", "color"], text(color)));
         }
-        if let Some(seed) = self.seed {
-            edits.push(Edit::set(["wallpaper", "seed"], Scalar::Int(seed.into())));
-        }
-        let (path, dark) = match &self.pick {
-            Some(Pick::Both(path)) => (Some(path), Some(None)),
-            Some(Pick::Pair(light, dark)) => (Some(light), Some(Some(dark))),
-            Some(Pick::Dark(path)) => (None, Some(Some(path))),
-            None => (None, None),
-        };
         match &self.output {
             Some(name) => {
                 let key = |key: &'static str| ["wallpaper", "outputs", name.as_str(), key];
-                if let Some(path) = path {
+                if let Some(path) = &self.pick {
                     edits.push(Edit::set(key("path"), text(path)));
-                }
-                match dark {
-                    Some(Some(dark)) => edits.push(Edit::set(key("path_dark"), text(dark))),
-                    Some(None) => edits.push(Edit::unset(key("path_dark"))),
-                    None => {}
                 }
                 if let Some(fit) = self.fit {
                     edits.push(Edit::set(key("fit"), text(fit.name())));
@@ -414,26 +331,15 @@ impl Selection {
             None => {
                 for (name, own) in &current.outputs {
                     let key = |key: &'static str| ["wallpaper", "outputs", name.as_str(), key];
-                    if path.is_some() && own.path.is_some() {
+                    if self.pick.is_some() && own.path.is_some() {
                         edits.push(Edit::unset(key("path")));
-                    }
-                    if dark.is_some() && own.path_dark.is_some() {
-                        edits.push(Edit::unset(key("path_dark")));
                     }
                     if self.fit.is_some() && own.fit.is_some() {
                         edits.push(Edit::unset(key("fit")));
                     }
                 }
-                if let Some(path) = path {
+                if let Some(path) = &self.pick {
                     edits.push(Edit::set(["wallpaper", "path"], text(path)));
-                }
-                match dark {
-                    Some(Some(dark)) => {
-                        edits.push(Edit::set(["wallpaper", "path_dark"], text(dark)));
-                    }
-                    // Said outright, so that a lower layer's is overridden.
-                    Some(None) => edits.push(Edit::set(["wallpaper", "path_dark"], text(""))),
-                    None => {}
                 }
                 if let Some(fit) = self.fit {
                     edits.push(Edit::set(["wallpaper", "fit"], text(fit.name())));
@@ -474,17 +380,6 @@ fn picture_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D:
 
 fn optional_path<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     checked_path(String::deserialize(deserializer)?).map(Some)
-}
-
-fn seed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    let seed = u32::deserialize(deserializer)?;
-    if seed >= SEEDS {
-        return Err(D::Error::custom(format!(
-            "the seed {seed} is out of range (0 to {})",
-            SEEDS - 1
-        )));
-    }
-    Ok(seed)
 }
 
 fn color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -535,15 +430,14 @@ mod tests {
     #[test]
     fn the_defaults() {
         let wallpaper = config("");
-        assert!(wallpaper.enabled && wallpaper.in_overview_backdrop);
-        assert!(wallpaper.use_on_lock && wallpaper.use_on_login);
+        assert!(wallpaper.use_on_login);
         assert_eq!(wallpaper.fit, Fit::Fill);
         assert_eq!(wallpaper.directories, ["default"]);
         assert_eq!(wallpaper.color(true), [0x22, 0x22, 0x26]);
         assert_eq!(wallpaper.color(false), [0xfa, 0xfa, 0xfb]);
+        assert_eq!(Wallpaper::backdrop(true), wallpaper.color(true));
         // Nothing said is the generated wallpaper in the shipped arrangement,
         // in both styles.
-        assert_eq!(wallpaper.seed, 3);
         for dark in [false, true] {
             let choice = wallpaper.choice(None, dark, &dirs());
             assert_eq!((choice.picture, choice.generated), (None, Some(3)));
@@ -551,36 +445,24 @@ mod tests {
     }
 
     #[test]
-    fn the_generated_wallpaper_and_its_seed() {
+    fn the_generated_wallpaper_is_in_the_shipped_arrangement() {
         let wallpaper = config(
-            "[wallpaper]\npath = \"/a\"\nseed = 12\n[wallpaper.outputs.\"DP-1\"]\npath = \"generated\"",
+            "[wallpaper]\npath = \"/a\"\n[wallpaper.outputs.\"DP-1\"]\npath = \"generated\"",
         );
         let at = |output| wallpaper.choice(output, false, &dirs());
         assert_eq!(at(None).generated, None);
-        assert_eq!(at(Some("DP-1")).generated, Some(12));
+        assert_eq!(at(Some("DP-1")).generated, Some(DEFAULT_SEED));
         assert_eq!(at(Some("DP-1")).picture, None);
         let selection = Selection {
-            pick: Some(Pick::Both(GENERATED.into())),
-            seed: Some(40),
+            pick: Some(GENERATED.into()),
             ..Selection::default()
         };
         let mut chosen = wallpaper.clone();
         selection.apply_to(&mut chosen);
         assert_eq!(
             chosen.choice(Some("DP-1"), true, &dirs()).generated,
-            Some(40)
+            Some(DEFAULT_SEED)
         );
-        for current in [0, 3, SEEDS - 1] {
-            for random in [current, current + SEEDS, 7, u32::MAX] {
-                let other = another_seed(current, random);
-                assert!(other != current && other < SEEDS);
-            }
-        }
-        let loaded = load_layers([(
-            PathBuf::from("/x.toml"),
-            Ok("[wallpaper]\nseed = 1000000".to_owned()),
-        )]);
-        assert_eq!(loaded.errors.len(), 1);
     }
 
     #[test]
@@ -595,7 +477,6 @@ mod tests {
         ] {
             for text in [
                 format!("[wallpaper]\npath = \"{path}\""),
-                format!("[wallpaper]\npath_dark = \"{path}\""),
                 format!("[wallpaper]\noutputs = {{ \"DP-1\" = {{ path = \"{path}\" }} }}"),
             ] {
                 let choice = config(&text).choice(Some("DP-1"), true, &dirs());
@@ -639,44 +520,59 @@ mod tests {
     }
 
     #[test]
-    fn scheme_and_output_decide_the_picture() {
+    fn the_output_decides_the_picture() {
         let wallpaper = config(
-            r#"
+            r##"
             [wallpaper]
             path = "~/light.png"
-            path_dark = "/dark.png"
             fit = "tile"
+            color = "#102030"
             [wallpaper.outputs."DP-1"]
             path = "/one.png"
             [wallpaper.outputs."DP-2"]
-            path_dark = "/two-dark.png"
             fit = "center"
             [wallpaper.outputs."DP.3"]
             path = "none"
-            "#,
+            "##,
         );
-        let at = |output, dark| wallpaper.path_for(output, dark);
-        assert_eq!(at(None, false), "~/light.png");
-        assert_eq!(at(None, true), "/dark.png");
-        assert_eq!(at(Some("eDP-1"), true), "/dark.png");
-        // An output's one picture serves both styles.
-        assert_eq!(at(Some("DP-1"), false), "/one.png");
-        assert_eq!(at(Some("DP-1"), true), "/one.png");
-        assert_eq!(at(Some("DP-2"), false), "~/light.png");
-        assert_eq!(at(Some("DP-2"), true), "/two-dark.png");
+        let at = |output| wallpaper.path_for(output);
+        assert_eq!(at(None), "~/light.png");
+        assert_eq!(at(Some("eDP-1")), "~/light.png");
+        assert_eq!(at(Some("DP-1")), "/one.png");
+        assert_eq!(at(Some("DP-2")), "~/light.png");
         assert_eq!(wallpaper.fit_for(Some("DP-2")), Fit::Center);
         assert_eq!(wallpaper.fit_for(Some("DP-1")), Fit::Tile);
+        // The color is the user's only where it is all there is.
         let choice = wallpaper.choice(Some("DP.3"), true, &dirs());
-        assert_eq!(choice.picture, None);
+        assert_eq!((choice.picture, choice.color), (None, [0x10, 0x20, 0x30]));
         let choice = wallpaper.choice(None, false, &dirs());
         assert_eq!(choice.picture, Some("/home/u/light.png".into()));
+        assert_eq!(choice.color, [0xfa, 0xfa, 0xfb]);
+        let choice = wallpaper.choice(None, true, &dirs());
+        assert_eq!(choice.color, [0x22, 0x22, 0x26]);
+    }
+
+    #[test]
+    fn retired_keys_are_ignored() {
+        let loaded = load_layers([(
+            PathBuf::from("/x.toml"),
+            Ok(
+                "[wallpaper]\nenabled = false\npath_dark = \"/d.png\"\nseed = 7\n\
+                in_overview_backdrop = false\nuse_on_lock = false\n\
+                [wallpaper.outputs.\"DP-1\"]\npath = \"/one.png\"\npath_dark = \"/d1.png\""
+                    .to_owned(),
+            ),
+        )]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config.wallpaper.path_for(Some("DP-1")), "/one.png");
     }
 
     #[test]
     fn bad_values_are_refused() {
         for line in [
             "path = \"relative.png\"",
-            "path_dark = \"a\\nb\"",
+            "path = \"a\\nb\"",
             "color = \"red\"",
             "color = \"#12345\"",
             "color = \"#1234567\"",
@@ -726,31 +622,20 @@ mod tests {
             niri: None,
             state: None,
         };
-        fs::write(&paths.system, "[wallpaper]\npath_dark = \"/sys-dark\"\n").unwrap();
         let load = || crate::load(&paths).config.wallpaper;
-        let pick = |output: Option<&str>, pick, fit| Selection {
+        let pick = |output: Option<&str>, pick: Option<&str>, fit| Selection {
             output: output.map(str::to_owned),
-            pick,
+            pick: pick.map(str::to_owned),
             fit,
             color: None,
-            seed: None,
         };
         let steps = [
-            pick(
-                Some("DP-1"),
-                Some(Pick::Both("/one".into())),
-                Some(Fit::Fit),
-            ),
-            pick(
-                Some("Some.Screen 2"),
-                Some(Pick::Pair("/l".into(), "/d".into())),
-                None,
-            ),
-            pick(None, Some(Pick::Dark("/night".into())), None),
+            pick(Some("DP-1"), Some("/one"), Some(Fit::Fit)),
+            pick(Some("Some.Screen 2"), Some("/l"), None),
             pick(None, None, Some(Fit::Center)),
-            pick(None, Some(Pick::Both("/all".into())), None),
+            pick(None, Some("/all"), None),
             Selection {
-                pick: Some(Pick::Both(NO_PICTURE.into())),
+                pick: Some(NO_PICTURE.into()),
                 color: Some("#102030".into()),
                 ..Selection::default()
             },
@@ -762,18 +647,16 @@ mod tests {
             edit::apply(&paths, &step.edits(&before)).unwrap();
             let after = load();
             for output in [None, Some("DP-1"), Some("Some.Screen 2")] {
-                for dark in [false, true] {
-                    assert_eq!(
-                        (after.path_for(output, dark), after.fit_for(output)),
-                        (expected.path_for(output, dark), expected.fit_for(output)),
-                        "{step:?} {output:?} {dark}"
-                    );
-                }
+                assert_eq!(
+                    (after.path_for(output), after.fit_for(output)),
+                    (expected.path_for(output), expected.fit_for(output)),
+                    "{step:?} {output:?}"
+                );
             }
             assert_eq!(after.color, expected.color);
         }
         // The general choice cleared the outputs'.
-        assert_eq!(load().path_for(Some("DP-1"), true), NO_PICTURE);
+        assert_eq!(load().path_for(Some("DP-1")), NO_PICTURE);
         edit::apply(&paths, &same_on_all(&load())).unwrap();
         assert!(load().outputs.is_empty());
         fs::remove_dir_all(&dir).unwrap();

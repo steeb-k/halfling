@@ -340,7 +340,7 @@ pub fn run() -> ExitCode {
         &sessions,
         time_format(&config),
         System {
-            wallpapers: config.wallpaper.enabled && config.wallpaper.use_on_login,
+            wallpapers: config.wallpaper.use_on_login,
             accent: config.appearance.accent,
             show_logo: config.greeter.show_logo,
             animate: config.niri.animations.enabled,

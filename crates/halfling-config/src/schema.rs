@@ -109,7 +109,6 @@ pub enum ColorScheme {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
-    pub enabled: bool,
     pub position: Position,
     /// Thickness in logical pixels.
     #[serde(deserialize_with = "bar_size")]
@@ -144,7 +143,6 @@ impl Bar {
 impl Default for Bar {
     fn default() -> Self {
         Self {
-            enabled: true,
             position: Position::Top,
             size: 32,
             start: vec![Module::Workspaces, Module::WindowTitle],

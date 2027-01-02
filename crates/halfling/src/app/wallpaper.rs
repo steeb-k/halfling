@@ -10,8 +10,8 @@ use gtk::{gdk, gio, glib};
 use halfling_config::capture::Dirs;
 use halfling_config::edit;
 use halfling_config::wallpaper::{
-    DEFAULT_DIRECTORIES, Fit, GENERATED, NO_PICTURE, Pick, Selection, packaged_directory,
-    parse_color, reserved, string_array,
+    DEFAULT_DIRECTORIES, Fit, GENERATED, NO_PICTURE, Selection, packaged_directory, parse_color,
+    reserved, string_array,
 };
 use halfling_ipc::Response;
 use halfling_ipc::wallpaper::{WallpaperAction, WallpaperShown, WallpaperStatus, WallpaperStep};
@@ -64,7 +64,7 @@ fn message(input: &relm4::Sender<Msg>, message: WallpaperMsg) {
     let _ = input.send(Msg::Wallpaper(Box::new(message)));
 }
 
-/// Light and dark have pictures of their own.
+/// The backdrop and the wallpaper halfling draws go with the style.
 pub(super) fn watch_style(input: &relm4::Sender<Msg>) {
     let input = input.clone();
     adw::StyleManager::default().connect_dark_notify(move |_| message(&input, WallpaperMsg::Sync));
@@ -201,10 +201,7 @@ impl Shell {
             WallpaperMsg::Chosen(chosen, reply, tell) => {
                 let response = chosen
                     .and_then(|selection| {
-                        let path = match &selection.pick {
-                            Some(Pick::Both(path) | Pick::Dark(path)) => path.clone(),
-                            _ => String::new(),
-                        };
+                        let path = selection.pick.clone().unwrap_or_default();
                         self.keep_wallpaper(&selection)?;
                         Ok(if tell {
                             Response::WallpaperSet { path }
@@ -368,11 +365,7 @@ impl Shell {
                 }
             })
             .collect();
-        WallpaperStatus {
-            enabled: config.enabled,
-            dark,
-            outputs,
-        }
+        WallpaperStatus { dark, outputs }
     }
 
     /// The requests answered at once.
@@ -392,7 +385,7 @@ impl Shell {
                     return error(format!("`{color}` is not a color like #1e1e2e"));
                 }
                 let selection = Selection {
-                    pick: Some(Pick::Both(NO_PICTURE.into())),
+                    pick: Some(NO_PICTURE.into()),
                     color: Some(color),
                     ..Selection::default()
                 };
@@ -425,12 +418,7 @@ impl Shell {
         };
         let input = self.input.clone();
         match action {
-            WallpaperAction::Set {
-                path,
-                output,
-                fit,
-                dark,
-            } => {
+            WallpaperAction::Set { path, output, fit } => {
                 if let Err(message) = known(&output) {
                     return refuse(&reply, message);
                 }
@@ -452,14 +440,9 @@ impl Shell {
                         })
                         .map(|()| Selection {
                             output,
-                            pick: Some(if dark {
-                                Pick::Dark(path)
-                            } else {
-                                Pick::Both(path)
-                            }),
+                            pick: Some(path),
                             fit,
                             color: None,
-                            seed: None,
                         });
                     message(&input, WallpaperMsg::Chosen(chosen, reply, false));
                 });
@@ -519,7 +502,7 @@ impl Shell {
                                 .ok_or("that picture's name cannot be written down")?;
                             Ok(Selection {
                                 output,
-                                pick: Some(Pick::Both(path.to_owned())),
+                                pick: Some(path.to_owned()),
                                 ..Selection::default()
                             })
                         });

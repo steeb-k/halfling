@@ -598,17 +598,16 @@ pub fn run() -> ExitCode {
     halfling_screen::style(&config, "halfling-lock");
 
     let style = adw::StyleManager::default();
-    let wallpapers =
-        (config.wallpaper.enabled && config.wallpaper.use_on_lock).then(|| Wallpapers {
-            copies: backdrop::lock_directory(
-                std::env::var_os("XDG_CACHE_HOME").as_deref(),
-                std::env::var_os("HOME").as_deref(),
-            ),
-            config: config.wallpaper.clone(),
-            accent: config.appearance.accent,
-            bar: config.bar.clone(),
-            dark: style.is_dark(),
-        });
+    let wallpapers = Some(Wallpapers {
+        copies: backdrop::lock_directory(
+            std::env::var_os("XDG_CACHE_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        ),
+        config: config.wallpaper.clone(),
+        accent: config.appearance.accent,
+        bar: config.bar.clone(),
+        dark: style.is_dark(),
+    });
     // halfling's own wallpaper is dark in both styles, and what stands on it
     // has to be read.
     if wallpapers.as_ref().is_some_and(Wallpapers::any_generated) {

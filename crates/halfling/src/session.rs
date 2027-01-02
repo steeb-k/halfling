@@ -127,6 +127,39 @@ fn remove_old_login_copies(dir: &std::path::Path) {
     }
 }
 
+/// The size of the interface font that other programs are told.
+const FONT_SIZE: u32 = 11;
+
+/// A font as the desktop's settings say it: the family and a size.
+pub fn font_name(family: &str, size: u32) -> String {
+    format!("{family} {size}")
+}
+
+/// Tells other programs the interface, document and monospace fonts, as the
+/// desktop's interface settings carry them.
+pub fn follow_fonts(interface: &str, monospace: &str) {
+    let Some(source) = gio::SettingsSchemaSource::default() else {
+        return;
+    };
+    let Some(schema) = source.lookup(INTERFACE, true) else {
+        return;
+    };
+    let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+    let wanted = [
+        ("font-name", font_name(interface, FONT_SIZE)),
+        ("document-font-name", font_name(interface, FONT_SIZE)),
+        ("monospace-font-name", font_name(monospace, FONT_SIZE)),
+    ];
+    for (key, value) in wanted {
+        if schema.has_key(key)
+            && settings.string(key) != value
+            && let Err(error) = settings.set_string(key, &value)
+        {
+            log::warn!("cannot set the desktop's {key}: {error}");
+        }
+    }
+}
+
 /// Leaves the application icon in the accent where other programs, and
 /// halfling's own lists, look for icons; takes it away with the default one.
 pub fn follow_accent_in_icons(accent: Accent) {
@@ -365,6 +398,12 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    #[test]
+    fn a_font_is_its_family_and_a_size() {
+        assert_eq!(font_name("IBM Plex Sans", 11), "IBM Plex Sans 11");
+        assert_eq!(font_name("IBM Plex Mono", FONT_SIZE), "IBM Plex Mono 11");
+    }
 
     /// Notes what is done; the desktop's setting, the memory of it, the theme and
     /// the themes there are are plain values.

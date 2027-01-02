@@ -12,9 +12,7 @@ use gtk::accessible::Property;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use halfling_config::capture::Dirs;
-use halfling_config::wallpaper::{
-    DEFAULT_DIRECTORIES, DEFAULT_SEED, Fit, GENERATED, Pick, Selection, another_seed,
-};
+use halfling_config::wallpaper::{DEFAULT_DIRECTORIES, DEFAULT_SEED, Fit, GENERATED, Selection};
 use halfling_config::{Accent, Wallpaper};
 use halfling_screen::picture;
 use halfling_services::wallpaper::{Found, Limits, Places, Scan, scan};
@@ -225,9 +223,6 @@ struct View {
     picked: RefCell<Option<Arc<Found>>>,
     /// The fit, if it has been changed.
     chosen_fit: Cell<Option<Fit>>,
-    chosen_seed: Cell<Option<u32>>,
-    /// Another arrangement, and the shipped one.
-    arrangements: [gtk::Button; 2],
     open: gtk::Button,
     /// Which search the next answer belongs to.
     search_number: Cell<u64>,
@@ -385,8 +380,6 @@ impl Browser {
         popover.set_child(Some(&listed_scroll));
         folders.set_popover(Some(&popover));
         let open = icon_button("folder-open-symbolic", "Open Folder");
-        let another = icon_button("view-refresh-symbolic", "New Arrangement");
-        let shipped = icon_button("edit-undo-symbolic", "Default Arrangement");
         let peek = gtk::ToggleButton::new();
         peek.set_icon_name("view-reveal-symbolic");
         peek.set_tooltip_text(Some("See the Picture"));
@@ -401,8 +394,6 @@ impl Browser {
             output.upcast_ref(),
             folders.upcast_ref(),
             open.upcast_ref(),
-            another.upcast_ref(),
-            shipped.upcast_ref(),
             peek.upcast_ref(),
             space.upcast_ref(),
             cancel.upcast_ref(),
@@ -458,8 +449,6 @@ impl Browser {
             opening: RefCell::default(),
             picked: RefCell::default(),
             chosen_fit: Cell::default(),
-            chosen_seed: Cell::default(),
-            arrangements: [another.clone(), shipped.clone()],
             open: open.clone(),
             search_number: Cell::default(),
             syncing: Cell::default(),
@@ -494,11 +483,8 @@ impl Browser {
         view.syncing.set(false);
         view.picked.replace(None);
         view.chosen_fit.set(None);
-        view.chosen_seed.set(None);
-        view.thumbnails.set_generated(thumbnails::generated_spec(
-            opening.config.seed,
-            opening.accent,
-        ));
+        view.thumbnails
+            .set_generated(thumbnails::generated_spec(DEFAULT_SEED, opening.accent));
         view.folder.replace(None);
         view.pictures.replace(None);
         let places = opening.places.clone();
@@ -633,16 +619,6 @@ fn connect(
             }
         });
     };
-    let [another, shipped] = &view.arrangements;
-    for (button, pick_another) in [(another, true), (shipped, false)] {
-        let weak = Rc::downgrade(view);
-        button.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.arrange(pick_another);
-            }
-        });
-    }
-
     message(cancel, |_| BrowserMsg::Cancel);
     message(apply, |view| BrowserMsg::Apply(view.selected_so_far()));
     message(open, |view| {
@@ -702,68 +678,22 @@ impl View {
     }
 
     fn selected_so_far(&self) -> Selection {
-        let pick = self.picked.borrow().as_ref().and_then(|found| {
-            let light = found.path.to_str()?.to_owned();
-            Some(match found.dark.as_deref().and_then(Path::to_str) {
-                Some(dark) => Pick::Pair(light, dark.to_owned()),
-                None => Pick::Both(light),
-            })
-        });
+        let pick = self
+            .picked
+            .borrow()
+            .as_ref()
+            .and_then(|found| Some(found.path.to_str()?.to_owned()));
         Selection {
             output: self.output_name(),
             pick,
             fit: self.chosen_fit.get(),
             color: None,
-            seed: self.chosen_seed.get(),
         }
     }
 
-    /// Picks the generated wallpaper in another arrangement, or in the shipped
-    /// one.
-    fn arrange(&self, another: bool) {
-        let now = self.seed();
-        let seed = if another {
-            another_seed(now, glib::random_int())
-        } else {
-            DEFAULT_SEED
-        };
-        self.chosen_seed.set(Some(seed));
-        self.picked.replace(Some(own_entry()));
-        if let Some(accent) = self.opening.borrow().as_ref().map(|o| o.accent) {
-            self.thumbnails
-                .set_generated(thumbnails::generated_spec(seed, accent));
-        }
-        let texture = self.thumbnails.get(Path::new(GENERATED)).flatten();
-        for (_, tile) in self.made.borrow().iter() {
-            if tile.path.borrow().as_deref() == Some(Path::new(GENERATED)) {
-                tile.set_picture(texture.as_ref());
-            }
-        }
-        self.mark();
-        self.announce(if another {
-            "Previewing a new arrangement"
-        } else {
-            "Previewing the default arrangement"
-        });
-        send(&self.shell, BrowserMsg::Preview(self.selected_so_far()));
-    }
-
-    /// The arrangement on show.
-    fn seed(&self) -> u32 {
-        let configured = self.opening.borrow().as_ref().map(|o| o.config.seed);
-        self.chosen_seed
-            .get()
-            .or(configured)
-            .unwrap_or(DEFAULT_SEED)
-    }
-
-    /// The buttons that go with what is marked: the generated wallpaper has
-    /// arrangements, a picture has a fit and a folder.
+    /// The buttons that go with what is marked: a picture has a fit and a folder.
     fn fill_actions(&self) {
         let own = self.marked().as_deref() == Some(Path::new(GENERATED));
-        for button in &self.arrangements {
-            button.set_visible(own);
-        }
         self.fit.set_visible(!own);
         self.open.set_visible(!own);
     }

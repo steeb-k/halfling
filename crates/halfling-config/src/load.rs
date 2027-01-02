@@ -50,11 +50,27 @@ pub const RETIRED_KEYS: &[&str] = &[
     "niri.window.maximize_keeps_border",
     // Going to the workspace already shown does nothing.
     "niri.input.workspace_auto_back_and_forth",
+    // The wallpaper: halfling always draws it, in one arrangement, the same for
+    // both styles, behind the overview and blurred on the lock screen.
+    "wallpaper.enabled",
+    "wallpaper.path_dark",
+    "wallpaper.seed",
+    "wallpaper.in_overview_backdrop",
+    "wallpaper.use_on_lock",
+    // The bar is always shown.
+    "bar.enabled",
 ];
 
 /// Whether `key` (a dotted path, as in a [`Warning`]) is one of [`RETIRED_KEYS`]
 /// or inside one: a table stands for everything in it.
 pub fn is_retired(key: &str) -> bool {
+    // A picture for the dark style, on one display.
+    if key
+        .strip_prefix("wallpaper.outputs.")
+        .is_some_and(|rest| rest.ends_with(".path_dark"))
+    {
+        return true;
+    }
     RETIRED_KEYS.iter().any(|old| {
         key.strip_prefix(old)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))

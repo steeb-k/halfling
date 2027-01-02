@@ -596,7 +596,6 @@ impl App {
         };
         let size = monitor.geometry();
         let bar = logic::Bar {
-            enabled: config.bar.enabled,
             position: config.bar.position,
             size: config.bar.size as i32,
         };

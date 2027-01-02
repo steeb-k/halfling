@@ -229,7 +229,6 @@ fn only_read(path: &Path) -> bool {
 /// The bar, as far as it bears on the room there is.
 #[derive(Debug, Clone, Copy)]
 pub struct Bar {
-    pub enabled: bool,
     pub position: Position,
     pub size: i32,
 }
@@ -244,7 +243,7 @@ pub struct Geometry {
 /// The surface's size on a display of `monitor` logical pixels.
 pub fn geometry(monitor: (i32, i32), config: &Terminal, bar: Bar) -> Geometry {
     let taken = |along_height: bool| {
-        let beside = bar.enabled && !config.over_bar && bar.position.is_vertical() != along_height;
+        let beside = !config.over_bar && bar.position.is_vertical() != along_height;
         if beside { bar.size } else { 0 }
     };
     let part = |whole: i32, percent: u32| (i64::from(whole) * i64::from(percent) / 100) as i32;
@@ -439,11 +438,7 @@ mod tests {
     #[test]
     fn the_size_fits_the_display_and_the_bar() {
         let mut config = Terminal::default();
-        let bar = |position| Bar {
-            enabled: true,
-            position,
-            size: 32,
-        };
+        let bar = |position| Bar { position, size: 32 };
         let top = geometry((640, 400), &config, bar(Position::Top));
         assert_eq!((top.width, top.height), (None, 200));
         config.height = 100;

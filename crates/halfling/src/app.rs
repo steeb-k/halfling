@@ -191,7 +191,7 @@ pub struct Shell {
     niri_features: halfling_niri::Features,
     styles: Styles,
     bars: Vec<(gdk::Monitor, Controller<BarWindow>)>,
-    /// Set by `bar show`/`hide`/`toggle`, over `bar.enabled`.
+    /// Set by `bar show`/`hide`/`toggle`; the bar is shown otherwise.
     bar_override: Option<bool>,
     server: Option<Server>,
     /// The problems last logged, so each is logged once.
@@ -1422,7 +1422,7 @@ impl Shell {
         let current = (
             loaded.config.effective_niri_for(dark),
             loaded.config.capture.clone(),
-            loaded.config.wallpaper.enabled && loaded.config.wallpaper.in_overview_backdrop,
+            true,
             user,
             loaded.config.gestures.clone(),
         );
@@ -1594,9 +1594,6 @@ impl Shell {
                 self.sync_wallpaper();
             }
             if old.bar != self.config.bar {
-                if old.bar.enabled != self.config.bar.enabled {
-                    self.bar_override = None;
-                }
                 // Anchors, size and modules all change the surface; start over.
                 self.remove_bars(|_| true);
                 self.sync_bars();
@@ -1631,11 +1628,12 @@ impl Shell {
         session::follow_accent(&self.system, appearance.accent);
         session::leave_accent_for_greeter(appearance.accent);
         session::follow_accent_in_icons(appearance.accent);
+        session::follow_fonts(&appearance.font, &self.config.terminal.font);
     }
 
     fn bar_visible(&self) -> bool {
         // The way to stop a recording is on it.
-        self.record.indicator.is_some() || self.bar_override.unwrap_or(self.config.bar.enabled)
+        self.record.indicator.is_some() || self.bar_override.unwrap_or(true)
     }
 
     fn remove_bars(&mut self, gone: impl Fn(&gdk::Monitor) -> bool) {

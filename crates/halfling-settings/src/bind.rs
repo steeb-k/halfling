@@ -23,6 +23,8 @@ pub enum Options {
     Fixed(&'static [(&'static str, &'static str)]),
     /// The installed font families.
     Fonts,
+    /// The same, with IBM Plex Sans first.
+    InterfaceFonts,
     /// The installed cursor themes.
     CursorThemes,
     /// The time zones there are; none is the system's.
@@ -1266,6 +1268,14 @@ fn choices(
             .iter()
             .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
             .unzip(),
+        Options::InterfaceFonts => {
+            let (mut values, _) = choices(Options::Fonts, widget, current);
+            if let Some(at) = values.iter().position(|name| name == "IBM Plex Sans") {
+                let plex = values.remove(at);
+                values.insert(0, plex);
+            }
+            (values.clone(), values)
+        }
         Options::Fonts => named(
             widget
                 .pango_context()

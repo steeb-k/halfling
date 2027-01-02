@@ -294,8 +294,7 @@ pub fn generate(
     };
     let screenshot_path = loaded.config.capture.niri_path(&Dirs::from_env());
     let screenshot_path = screenshot_path.as_deref();
-    let wallpaper = &loaded.config.wallpaper;
-    let backdrop = wallpaper.enabled && wallpaper.in_overview_backdrop;
+    let backdrop = true;
     let gestures = request.swipes.then_some(&loaded.config.gestures);
     let failed = match generator.run(niri, gestures, screenshot_path, backdrop) {
         Ok(done) => return done,

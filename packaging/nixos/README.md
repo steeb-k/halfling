@@ -79,6 +79,13 @@ What logind does with the power button and lid when the shell is not running is 
 with `programs.halfling.logindFallback`; the screen is locked before a suspend in
 either case.
 
+## Fonts
+
+IBM Plex is the default sans, monospace and serif font of the system. With Flatpak
+turned on, the system's fonts are also mounted at `/usr/share/fonts`, which is where
+Flatpak programs look for them; `programs.halfling.fonts.flatpak = false;` leaves that
+out. Both take a rebuild of the system to show.
+
 ## Boot splash
 
 halfling's logo, with the slide of the H moving, while the computer starts and shuts

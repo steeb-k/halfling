@@ -426,9 +426,6 @@ enum WallpaperCommand {
         /// fill, fit, stretch, center or tile.
         #[arg(long, value_parser = fit_name)]
         fit: Option<String>,
-        /// Only for the dark style.
-        #[arg(long)]
-        dark: bool,
     },
     /// No picture, only a color.
     Color {
@@ -473,12 +470,7 @@ impl WallpaperCommand {
     fn action(self) -> std::io::Result<WallpaperAction> {
         let step = |step, output| WallpaperAction::Step { step, output };
         Ok(match self {
-            Self::Set {
-                path,
-                output,
-                fit,
-                dark,
-            } => WallpaperAction::Set {
+            Self::Set { path, output, fit } => WallpaperAction::Set {
                 // The shell's working directory is not ours.
                 path: std::path::absolute(path)?
                     .into_os_string()
@@ -486,7 +478,6 @@ impl WallpaperCommand {
                     .map_err(|_| std::io::Error::other("the path is not UTF-8"))?,
                 output,
                 fit,
-                dark,
             },
             Self::Color { color } => WallpaperAction::Color(color),
             Self::Get => WallpaperAction::Get,
@@ -500,9 +491,6 @@ impl WallpaperCommand {
 
 /// `wallpaper get` for people: a line per output.
 fn wallpaper_lines(status: &WallpaperStatus) -> String {
-    if !status.enabled {
-        return "the wallpaper is off\n".into();
-    }
     let mut text = String::new();
     for shown in &status.outputs {
         let picture = shown.path.as_deref().unwrap_or("no picture");
@@ -1290,14 +1278,11 @@ mod tests {
             }
         };
         assert_eq!(
-            action(&[
-                "set", "/a.png", "--output", "DP-1", "--fit", "tile", "--dark"
-            ]),
+            action(&["set", "/a.png", "--output", "DP-1", "--fit", "tile"]),
             Some(WallpaperAction::Set {
                 path: "/a.png".into(),
                 output: Some("DP-1".into()),
                 fit: Some("tile".into()),
-                dark: true,
             })
         );
         // A relative path is made absolute before it is sent.

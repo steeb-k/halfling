@@ -218,10 +218,9 @@ impl Rows {
         // One that is not installed is shown as halfling, which is what the
         // login screen then offers.
         self.session.set_selected(session.unwrap_or(0) as u32);
-        self.wallpaper
-            .set_active(config.wallpaper.enabled && config.wallpaper.use_on_login);
+        self.wallpaper.set_active(config.wallpaper.use_on_login);
         self.logo.set_active(config.greeter.show_logo);
-        self.has_wallpaper.set(config.wallpaper.enabled);
+        self.has_wallpaper.set(true);
         self.filling.set(false);
         self.allow();
     }

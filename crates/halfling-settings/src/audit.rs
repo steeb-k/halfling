@@ -25,6 +25,14 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "the login screen reads the system's file alone: the switch is on the Login Screen page",
     ),
     (
+        "wallpaper.path",
+        "chosen with halfling's own, the browser or Solid color, on the Wallpaper page",
+    ),
+    (
+        "wallpaper.color",
+        "the Solid color row of the Wallpaper page, which is a color button made by hand",
+    ),
+    (
         "wallpaper.directories",
         "the folders are managed in the shell's wallpaper browser, which the Wallpaper page opens",
     ),
@@ -59,7 +67,6 @@ fn sample() -> Config {
             units: d.weather.units,
         },
         bar: Bar {
-            enabled: true,
             position: d.bar.position,
             size: d.bar.size,
             start: d.bar.start,
@@ -135,15 +142,10 @@ fn sample() -> Config {
             hide_notifications: true,
         },
         wallpaper: Wallpaper {
-            enabled: true,
             path: d.wallpaper.path,
-            path_dark: d.wallpaper.path_dark,
-            seed: 3,
             fit: d.wallpaper.fit,
             color: d.wallpaper.color,
-            in_overview_backdrop: true,
             directories: d.wallpaper.directories,
-            use_on_lock: true,
             use_on_login: true,
             outputs: d.wallpaper.outputs,
         },

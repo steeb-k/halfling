@@ -13,14 +13,6 @@ use crate::store::Store;
 
 pub const SETTINGS: &[Setting] = &[
     Setting {
-        key: &["bar", "enabled"],
-        title: "Show the bar",
-        subtitle: "",
-        kind: Kind::Switch {
-            get: |config| config.bar.enabled,
-        },
-    },
-    Setting {
         key: &["bar", "position"],
         title: "Position",
         subtitle: "",
@@ -50,9 +42,9 @@ pub const SETTINGS: &[Setting] = &[
 
 /// The three parts of the bar.
 pub const PARTS: &[(&[&str], &str, &str)] = &[
-    (&["bar", "start"], "Start", "Left, or the top of a side bar"),
+    (&["bar", "start"], "Start", ""),
     (&["bar", "center"], "Middle", ""),
-    (&["bar", "end"], "End", "Right, or the bottom of a side bar"),
+    (&["bar", "end"], "End", ""),
 ];
 
 const MODULES: [(Module, &str, &str); 7] = [

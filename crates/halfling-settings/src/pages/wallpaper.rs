@@ -1,5 +1,5 @@
-//! The wallpaper: what each display shows, how, and where else it shows. The
-//! pictures are chosen in the shell's browser, or given here by path.
+//! The wallpaper: what each display shows, and how. It is halfling's own, a
+//! picture from the shell's browser, or a solid color.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,7 +9,7 @@ use gtk::{gdk, gio};
 use halfling_config::capture::Dirs;
 use halfling_config::edit;
 use halfling_config::wallpaper::{
-    Choice, DEFAULT_SEED, GENERATED, Pick, SEEDS, Selection, another_seed, same_on_all,
+    Choice, DEFAULT_SEED, GENERATED, NO_PICTURE, Selection, same_on_all,
 };
 use halfling_config::{Accent, Config};
 use halfling_ipc::wallpaper::WallpaperAction;
@@ -24,82 +24,21 @@ use crate::store::Store;
 /// A preview's height, and its widest.
 const PREVIEW: (i32, i32) = (80, 160);
 
-pub const SETTINGS: &[Setting] = &[
-    Setting {
-        key: &["wallpaper", "enabled"],
-        title: "Show a wallpaper",
-        subtitle: "Off leaves the background to niri or another program",
-        kind: Kind::Switch {
-            get: |config| config.wallpaper.enabled,
-        },
+pub const SETTINGS: &[Setting] = &[Setting {
+    key: &["wallpaper", "fit"],
+    title: "Fit",
+    subtitle: "",
+    kind: Kind::Choice {
+        options: Options::Fixed(&[
+            ("fill", "Fill"),
+            ("fit", "Fit"),
+            ("stretch", "Stretch"),
+            ("center", "Center"),
+            ("tile", "Tile"),
+        ]),
+        get: |config| config.wallpaper.fit.name().to_owned(),
     },
-    Setting {
-        key: &["wallpaper", "fit"],
-        title: "Fit",
-        subtitle: "",
-        kind: Kind::Choice {
-            options: Options::Fixed(&[
-                ("fill", "Fill"),
-                ("fit", "Fit"),
-                ("stretch", "Stretch"),
-                ("center", "Center"),
-                ("tile", "Tile"),
-            ]),
-            get: |config| config.wallpaper.fit.name().to_owned(),
-        },
-    },
-    Setting {
-        key: &["wallpaper", "path"],
-        title: "Picture",
-        subtitle: "A path; generated or empty is halfling's own, none is the color alone",
-        kind: Kind::Text {
-            get: |config| config.wallpaper.path.clone(),
-        },
-    },
-    Setting {
-        key: &["wallpaper", "path_dark"],
-        title: "Picture for dark style",
-        subtitle: "Empty is the same picture",
-        kind: Kind::Text {
-            get: |config| config.wallpaper.path_dark.clone(),
-        },
-    },
-    Setting {
-        key: &["wallpaper", "seed"],
-        title: "Arrangement",
-        subtitle: "Of halfling's own wallpaper; 3 is the default",
-        kind: Kind::Number {
-            min: 0,
-            max: SEEDS - 1,
-            step: 1,
-            get: |config| config.wallpaper.seed,
-        },
-    },
-    Setting {
-        key: &["wallpaper", "color"],
-        title: "Color",
-        subtitle: "Behind and instead of pictures, as #rrggbb; empty goes with the style",
-        kind: Kind::Color {
-            get: |config| config.wallpaper.color.clone(),
-        },
-    },
-    Setting {
-        key: &["wallpaper", "in_overview_backdrop"],
-        title: "Keep still in the overview",
-        subtitle: "Blurred behind the workspaces, rather than on each of them",
-        kind: Kind::Switch {
-            get: |config| config.wallpaper.in_overview_backdrop,
-        },
-    },
-    Setting {
-        key: &["wallpaper", "use_on_lock"],
-        title: "On the lock screen",
-        subtitle: "Blurred there",
-        kind: Kind::Switch {
-            get: |config| config.wallpaper.use_on_lock,
-        },
-    },
-];
+}];
 
 /// One display's row.
 struct Preview {
@@ -114,6 +53,7 @@ struct Inner {
     store: Rc<Store>,
     displays: adw::PreferencesGroup,
     same: adw::SwitchRow,
+    color: gtk::ColorDialogButton,
     previews: RefCell<Vec<Preview>>,
     drawn: RefCell<Drawn>,
     /// Which drawing the next answer belongs to.
@@ -208,7 +148,7 @@ fn describe(choice: &Choice) -> String {
     }
     match &choice.picture {
         Some(path) => path.display().to_string(),
-        None => "The color alone".into(),
+        None => "Solid color".into(),
     }
 }
 
@@ -219,6 +159,18 @@ impl Inner {
         self.syncing.set(true);
         self.same.set_active(!own);
         self.same.set_sensitive(own);
+        let [red, green, blue] = config
+            .wallpaper
+            .color(adw::StyleManager::default().is_dark());
+        let shown = gdk::RGBA::new(
+            f32::from(red) / 255.0,
+            f32::from(green) / 255.0,
+            f32::from(blue) / 255.0,
+            1.0,
+        );
+        if self.color.rgba() != shown {
+            self.color.set_rgba(&shown);
+        }
         self.syncing.set(false);
         self.draw_own(&config);
 
@@ -261,12 +213,7 @@ impl Inner {
 
     fn draw_own(&self, config: &Config) {
         // As a 1280 by 800 display would have it, drawn small.
-        let spec = generated::Spec::new(
-            (256, 160),
-            0.2,
-            config.wallpaper.seed,
-            config.appearance.accent,
-        );
+        let spec = generated::Spec::new((256, 160), 0.2, DEFAULT_SEED, config.appearance.accent);
         if self.own_drawn.replace(Some(spec)) != Some(spec)
             && let Some(canvas) = generated::render(&spec)
         {
@@ -274,12 +221,28 @@ impl Inner {
         }
     }
 
-    /// Shows halfling's own wallpaper on all displays, in the arrangement given.
-    fn choose_own(self: &Rc<Self>, seed: impl FnOnce(u32) -> u32) {
+    /// Shows halfling's own wallpaper on all displays.
+    fn choose_own(self: &Rc<Self>) {
         let config = self.store.loaded().config.wallpaper.clone();
         let selection = Selection {
-            pick: Some(Pick::Both(GENERATED.into())),
-            seed: Some(seed(config.seed)),
+            pick: Some(GENERATED.into()),
+            ..Selection::default()
+        };
+        self.apply(&selection.edits(&config));
+    }
+
+    /// Shows a solid color on all displays.
+    fn choose_color(self: &Rc<Self>, color: &gdk::RGBA) {
+        let config = self.store.loaded().config.wallpaper.clone();
+        let part = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
+        let selection = Selection {
+            pick: Some(NO_PICTURE.into()),
+            color: Some(format!(
+                "#{:02x}{:02x}{:02x}",
+                part(color.red()),
+                part(color.green()),
+                part(color.blue())
+            )),
             ..Selection::default()
         };
         self.apply(&selection.edits(&config));
@@ -382,13 +345,13 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
     });
     let same = adw::SwitchRow::new();
     same.set_title("Same on all displays");
-    same.set_subtitle("Turning this on drops what displays have of their own");
+    same.set_subtitle("Displays with their own wallpaper go back to this one");
     displays.add(&same);
 
     let halfling = adw::PreferencesGroup::new();
     let own_row = adw::ActionRow::new();
     own_row.set_title("halfling");
-    own_row.set_subtitle("Drawn for each display, in the accent color");
+    own_row.set_subtitle("In the accent color");
     let own = gtk::Picture::new();
     own.set_content_fit(gtk::ContentFit::Contain);
     own.set_can_shrink(true);
@@ -402,22 +365,26 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
     use_it.set_valign(gtk::Align::Center);
     own_row.add_suffix(&use_it);
     halfling.add(&own_row);
-    let arrangements = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    arrangements.set_halign(gtk::Align::Center);
-    arrangements.set_margin_top(12);
-    let another = gtk::Button::with_label("New arrangement");
-    let shipped = gtk::Button::with_label("Default arrangement");
-    arrangements.append(&another);
-    arrangements.append(&shipped);
-    halfling.add(&arrangements);
+    let solid = adw::ActionRow::new();
+    solid.set_title("Solid color");
+    solid.set_activatable(false);
+    let dialog = gtk::ColorDialog::new();
+    dialog.set_title("Solid color");
+    dialog.set_with_alpha(false);
+    let color = gtk::ColorDialogButton::new(Some(dialog));
+    color.set_valign(gtk::Align::Center);
+    color.update_property(&[gtk::accessible::Property::Label("Solid color")]);
+    solid.add_suffix(&color);
+    halfling.add(&solid);
 
-    let group = Group::new(store, "Wallpaper", written.clone());
+    let group = Group::new(store, "", written.clone());
     group.add_all(SETTINGS);
 
     let inner = Rc::new(Inner {
         store: store.clone(),
         displays: displays.clone(),
         same: same.clone(),
+        color: color.clone(),
         previews: RefCell::default(),
         drawn: RefCell::default(),
         number: Cell::default(),
@@ -426,20 +393,20 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> Page {
         syncing: Cell::default(),
         written,
     });
-    type Seed = fn(u32) -> u32;
-    let buttons: [(&gtk::Button, Seed); 3] = [
-        (&use_it, |now| now),
-        (&another, |now| another_seed(now, gtk::glib::random_int())),
-        (&shipped, |_| DEFAULT_SEED),
-    ];
-    for (button, seed) in buttons {
-        let weak = Rc::downgrade(&inner);
-        button.connect_clicked(move |_| {
-            if let Some(inner) = weak.upgrade() {
-                inner.choose_own(seed);
-            }
-        });
-    }
+    let weak = Rc::downgrade(&inner);
+    use_it.connect_clicked(move |_| {
+        if let Some(inner) = weak.upgrade() {
+            inner.choose_own();
+        }
+    });
+    let weak = Rc::downgrade(&inner);
+    color.connect_rgba_notify(move |color| {
+        if let Some(inner) = weak.upgrade()
+            && !inner.syncing.get()
+        {
+            inner.choose_color(&color.rgba());
+        }
+    });
     let weak = Rc::downgrade(&inner);
     same.connect_active_notify(move |same| {
         let Some(inner) = weak.upgrade() else { return };

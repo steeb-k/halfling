@@ -1474,7 +1474,7 @@ font = \"IBM Plex Sans\"
         let scratch = Scratch::new("inline");
         scratch.write("bar = { size = 40, clock = { format = \"%H\" } } # all of it\n");
         set(&scratch.paths, "bar.clock.format", "%M").unwrap();
-        set(&scratch.paths, "bar.enabled", "false").unwrap();
+        set(&scratch.paths, "bar.size", "40").unwrap();
         let text = scratch.text();
         assert!(text.starts_with("bar = {"), "{text}");
         assert!(text.ends_with("# all of it\n"), "{text}");

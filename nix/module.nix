@@ -203,6 +203,20 @@ in
       '';
     };
 
+    fonts.flatpak = lib.mkOption {
+      type = lib.types.bool;
+      default = config.services.flatpak.enable;
+      defaultText = lib.literalExpression "config.services.flatpak.enable";
+      description = ''
+        Whether Flatpak programs can use the fonts of the system, IBM Plex
+        among them. They see the host's `/usr/share/fonts`, which NixOS does
+        not have and which cannot be a link into `/nix/store`, as the store is
+        not visible to them. This puts a read-only copy of every package in
+        {option}`fonts.packages` there, through `bindfs`. It takes a rebuild of
+        the system to show.
+      '';
+    };
+
     hotspot.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -783,6 +797,36 @@ in
       };
 
       fonts.packages = [ pkgs.ibm-plex ];
+
+      # What programs use when they ask for no font in particular.
+      fonts.fontconfig.defaultFonts = {
+        sansSerif = lib.mkDefault [ "IBM Plex Sans" ];
+        monospace = lib.mkDefault [ "IBM Plex Mono" ];
+        serif = lib.mkDefault [ "IBM Plex Serif" ];
+      };
+
+      # Flatpak shows its programs the host's /usr/share/fonts, with the files
+      # in it and not links into the store, which they cannot see.
+      system.fsPackages = lib.mkIf cfg.fonts.flatpak [ pkgs.bindfs ];
+      fileSystems = lib.mkIf cfg.fonts.flatpak {
+        "/usr/share/fonts" =
+          let
+            aggregated = pkgs.buildEnv {
+              name = "halfling-system-fonts";
+              paths = config.fonts.packages;
+              pathsToLink = [ "/share/fonts" ];
+            };
+          in
+          {
+            device = "${aggregated}/share/fonts";
+            fsType = "fuse.bindfs";
+            options = [
+              "ro"
+              "resolve-symlinks"
+              "x-gvfs-hide"
+            ];
+          };
+      };
 
       # Where the color scheme is written for other programs to follow.
       programs.dconf.enable = lib.mkDefault true;

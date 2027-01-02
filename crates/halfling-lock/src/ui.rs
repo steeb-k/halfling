@@ -225,7 +225,7 @@ impl Wallpapers {
         let spec = generated::Spec::new(size, monitor.scale(), choice.generated?, self.accent);
         // The logo where the desktop has it, beside its bar. The bars go to
         // the edges: there is no shell bar here.
-        let [_, _, right, bottom] = reserved(&self.bar, self.bar.enabled);
+        let [_, _, right, bottom] = reserved(&self.bar, true);
         Some(spec.reserving((right, bottom)).clear_of_the_prompt())
     }
 }

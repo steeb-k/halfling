@@ -320,15 +320,15 @@ impl Desktop {
     pub fn sync(&mut self, wanted: &Wanted) {
         self.animate = wanted.animate;
         self.publish = wanted.publish;
-        self.use_on_lock = wanted.config.enabled && wanted.config.use_on_lock;
-        self.behind_overview = wanted.config.in_overview_backdrop;
+        self.use_on_lock = true;
+        self.behind_overview = true;
         let mut monitors: Vec<gdk::Monitor> = match gdk::Display::default() {
-            Some(display) if wanted.config.enabled => display
+            Some(display) => display
                 .monitors()
                 .iter::<gdk::Monitor>()
                 .filter_map(Result::ok)
                 .collect(),
-            _ => Vec::new(),
+            None => Vec::new(),
         };
         // An output's own settings go by its name, which comes a moment later.
         self.unnamed.retain(|monitor| monitors.contains(monitor));
@@ -344,7 +344,7 @@ impl Desktop {
         monitors.retain(|monitor| monitor.connector().is_some());
         // With no display, or none that has a name yet, the copies stay: the lock
         // screen reads them when a display comes back.
-        self.publish &= !(wanted.config.enabled && monitors.is_empty());
+        self.publish &= !monitors.is_empty();
         let mut kept = Vec::new();
         for surface in self.surfaces.drain(..) {
             if monitors.contains(&surface.monitor) {

@@ -34,9 +34,9 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: &["appearance", "font"],
         title: "Interface font",
-        subtitle: "Used by the bar, panels and this window",
+        subtitle: "",
         kind: Kind::Choice {
-            options: Options::Fonts,
+            options: Options::InterfaceFonts,
             get: |config| config.appearance.font.clone(),
         },
     },
@@ -55,8 +55,7 @@ pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let group = Group::new(store, "", written);
     group.add_all(SETTINGS);
     group.widget.set_description(Some(
-        "Other programs are told the accent color by name: amber and colors of your own \
-         reach them as the nearest of GNOME's.",
+        "Other programs get the nearest of GNOME's accent colors.",
     ));
     let page = adw::PreferencesPage::new();
     page.add(&group.widget);
