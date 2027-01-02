@@ -1385,40 +1385,40 @@ mod tests {
     /// so that they are read back and written like the rest.
     const ROW_KINDS: &[Setting] = &[
         Setting {
-            key: &["idle", "lock_after"],
+            key: &["idle", "battery", "lock_after"],
             title: "A slider",
             subtitle: "",
             kind: Kind::Slider {
                 min: 0.0,
-                max: 86400.0,
-                step: 60.0,
+                max: 1440.0,
+                step: 1.0,
                 digits: 0,
-                unit: " s",
-                get: |c| f64::from(c.idle.lock_after),
+                unit: " min",
+                get: |c| f64::from(c.idle.battery.lock_after),
             },
         },
         Setting {
-            key: &["idle", "suspend_after"],
+            key: &["idle", "battery", "sleep_after"],
             title: "Marks",
             subtitle: "",
             kind: Kind::Marks {
-                marks: &[("Never", 0.0), ("Soon", 300.0), ("Later", 3600.0)],
+                marks: &[("Never", 0.0), ("Soon", 5.0), ("Later", 60.0)],
                 digits: 0,
-                get: |c| f64::from(c.idle.suspend_after),
+                get: |c| f64::from(c.idle.battery.sleep_after),
             },
         },
         Setting {
-            key: &["idle", "display_off_after"],
+            key: &["idle", "battery", "display_off_after"],
             title: "Scaled",
             subtitle: "",
             kind: Kind::Scaled {
                 min: 0.0,
-                max: 1440.0,
+                max: 24.0,
                 step: 1.0,
                 digits: 0,
                 factor: 60.0,
-                unit: "min",
-                get: |c| u64::from(c.idle.display_off_after),
+                unit: "h",
+                get: |c| u64::from(c.idle.battery.display_off_after),
             },
         },
         Setting {
