@@ -1,9 +1,10 @@
 # niri patches
 
-A small patch series on top of niri 26.12 (`release.nix`). The NixOS module uses
-the patched niri by default; halfling also runs on niri without the patches.
-Where nixpkgs still ships an older niri, `stock.nix` builds the release from its
-own source tag.
+A small patch series on top of niri 26.12 (`release.nix`). halfling needs
+them: only the patched niri is supported. The gestures, the swipe marks, remembered
+window sizes, screenshot results and the session fades all depend on it.
+`stock.nix` builds the unpatched release from its own source tag, as the base the
+patches are applied to and for comparing behavior.
 
 | Patch | Adds |
 |---|---|
@@ -30,8 +31,8 @@ There is no `0003`: niri 26.12 does what it did (`send_notification` /
 ## Building
 
 `nix build .#niri-halfling`; a NixOS configuration gets it with
-`programs.halfling.enable = true` (`programs.halfling.niri.patched = false` for
-`.#niri-stock`). The first build takes about 9 minutes and 5 GiB of memory. From
+`programs.halfling.enable = true`. `.#niri-stock` is the unpatched release, for comparison
+only. The first build takes about 9 minutes and 5 GiB of memory. From
 a source tree of the matching release:
 
 ```sh
