@@ -18,20 +18,26 @@ pub fn lines(details: &Details) -> Vec<Line> {
     let on = details.wifi_enabled && details.wifi_allowed;
     let saved = details.hotspot.as_ref();
     let running = saved.is_some_and(|saved| saved.active.is_some());
+    // Where it cannot work, it is not offered. Nothing is explained.
+    if !running
+        && (matches!(hotspot::plan(&details.radios), Plan::Impossible(_))
+            || hotspot::firewalled(&details.radios).is_some())
+    {
+        return Vec::new();
+    }
     let mut buttons = Vec::new();
-    let subtitle = match (saved, hotspot::plan(&details.radios)) {
-        (Some(saved), _) if running => {
+    let subtitle = match saved {
+        Some(saved) if running => {
             buttons.push(("hotspot-stop", "Stop"));
             format!("On, as {}", saved.name)
         }
-        (_, Plan::Impossible(why)) => why.to_owned(),
         _ if !on => "Turn Wi-Fi on to use it".to_owned(),
-        (Some(saved), _) => {
+        Some(saved) => {
             buttons.push(("hotspot-start", "Start"));
             buttons.push(("hotspot-edit", "Set up…"));
             format!("Off · {}", saved.name)
         }
-        (None, _) => {
+        None => {
             buttons.push(("hotspot-edit", "Set up…"));
             "Share this computer's connection over Wi-Fi".to_owned()
         }
@@ -49,18 +55,6 @@ pub fn lines(details: &Details) -> Vec<Line> {
             title: "Password and QR code".into(),
             subtitle: "For joining with another device".into(),
             buttons: vec![("hotspot-show", "Show")],
-            ..Line::default()
-        });
-    }
-    if let Some(interface) = hotspot::firewalled(&details.radios) {
-        lines.push(Line {
-            key: "firewall".into(),
-            title: "The firewall stops those who join".into(),
-            subtitle: format!(
-                "They get no address, as DHCP and DNS are closed on {interface}. To open them, \
-                 add this to the NixOS configuration: \
-                 programs.halfling.hotspot.interfaces = [ \"{interface}\" ];"
-            ),
             ..Line::default()
         });
     }

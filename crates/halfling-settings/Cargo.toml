@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 halfling-config.workspace = true
 halfling-ipc.workspace = true
+halfling-login-helper.workspace = true
 halfling-lockinfo.workspace = true
 halfling-niri.workspace = true
 halfling-services.workspace = true

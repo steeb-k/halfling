@@ -65,6 +65,12 @@ niri has halfling's patches by default, which the touchpad gestures and some
 screen capture options need. `programs.halfling.niri.patched = false;` gives niri
 without them, of the same release.
 
+The Wi-Fi hotspot works without setup. For the devices that join it, the firewall
+lets in DHCP (UDP 67) and DNS (UDP and TCP 53) on Wi-Fi interfaces, those named
+`wl…`; NetworkManager brings its own dnsmasq and does the forwarding. To close
+those ports, set `programs.halfling.hotspot.enable = false;`. To open them on
+other interfaces, list them in `programs.halfling.hotspot.interfaces`.
+
 What logind does with the power button and lid when the shell is not running is set
 with `programs.halfling.logindFallback`; the screen is locked before a suspend in
 either case.

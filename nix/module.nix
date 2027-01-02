@@ -83,6 +83,20 @@ let
       )
   );
 
+  # The interfaces that get DHCP and DNS for a hotspot's guests. All Wi-Fi
+  # ones are matched by a pattern, which each firewall backend spells its own
+  # way: iptables takes `wl+`; nftables is given `iifname "wl*"` and needs the
+  # quotes to be part of the name. firewalld has no patterns.
+  hotspotNames =
+    let
+      # Older releases have no such option and use iptables.
+      backend = config.networking.firewall.backend or "iptables";
+    in
+    cfg.hotspot.interfaces
+    ++ lib.optional (cfg.hotspot.enable && backend != "firewalld") (
+      if backend == "nftables" then ''"wl*"'' else "wl+"
+    );
+
   # Where the firewall lets in what a hotspot's guests ask for first; `*` is
   # everywhere.
   hotspotOpen =
@@ -102,7 +116,10 @@ let
     if !firewall.enable || open firewall then
       [ "*" ]
     else
-      firewall.trustedInterfaces ++ lib.attrNames (lib.filterAttrs (_: open) firewall.interfaces);
+      firewall.trustedInterfaces
+      ++ map (lib.replaceStrings [ ''"'' ] [ "" ]) (
+        lib.attrNames (lib.filterAttrs (_: open) firewall.interfaces)
+      );
 
   # The rules of `login` that wait for a finger or a face.
   biometricRules = [
@@ -186,15 +203,28 @@ in
       '';
     };
 
+    hotspot.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether the firewall lets in DHCP and DNS (UDP ports 53 and 67, TCP
+        port 53) on every Wi-Fi interface, those whose names start with `wl`,
+        which whoever joins a hotspot of this computer needs to get an address.
+        This is what makes the hotspot work without naming the interface. The
+        ports are open there also while the computer is a client of a
+        network. Turn it off to keep them closed; the firewall is not touched
+        where it is off, or is firewalld.
+      '';
+    };
+
     hotspot.interfaces = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
       example = [ "wlan0" ];
       description = ''
-        Wi-Fi interfaces on which the firewall lets in DHCP and DNS (UDP ports
-        53 and 67, TCP port 53), which whoever joins a hotspot of this computer
-        needs to get an address. The ports are then open on them also while
-        they are clients of a network. Empty, the firewall stays as it is.
+        More interfaces, by name, on which the firewall lets in the same ports
+        as for {option}`programs.halfling.hotspot.enable`, for a Wi-Fi adapter
+        that is not named `wl…`.
       '';
     };
 
@@ -657,7 +687,7 @@ in
       ];
       environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 
-      networking.firewall.interfaces = lib.genAttrs cfg.hotspot.interfaces (_: {
+      networking.firewall.interfaces = lib.genAttrs hotspotNames (_: {
         allowedUDPPorts = [
           53
           67

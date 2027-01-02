@@ -13,6 +13,7 @@
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -1153,6 +1154,9 @@ fn replace(target: &Path, text: &str) -> io::Result<()> {
         let mut file = fs::File::create_new(&temporary)?;
         if let Ok(metadata) = fs::metadata(target) {
             file.set_permissions(metadata.permissions())?;
+            // Running as root, the file stays its owner's. Anyone else
+            // cannot give it away and is already the owner.
+            let _ = std::os::unix::fs::fchown(&file, Some(metadata.uid()), Some(metadata.gid()));
         }
         file.write_all(text.as_bytes())?;
         file.sync_all()?;

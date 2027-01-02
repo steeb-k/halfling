@@ -150,6 +150,14 @@ rustPlatform.buildRustPackage {
     mkdir -p $out/libexec
     mv $out/bin/halfling-plymouth-theme $out/libexec/
 
+    # What the settings application runs as root through pkexec to change the
+    # login screen, and the polkit action that names it by this path.
+    mv $out/bin/halfling-login-helper $out/libexec/
+    install -Dm644 data/polkit/org.halfling.settings.login.policy \
+      $out/share/polkit-1/actions/org.halfling.settings.login.policy
+    substituteInPlace $out/share/polkit-1/actions/org.halfling.settings.login.policy \
+      --replace-fail @libexecdir@ $out/libexec
+
     # What launchers list as "Settings".
     install -Dm644 data/dev.halfling.Settings.desktop \
       $out/share/applications/dev.halfling.Settings.desktop

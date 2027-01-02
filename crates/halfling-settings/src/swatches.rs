@@ -2,7 +2,7 @@
 //! a color of one's own: a radio group, and the read-only swatch other pages
 //! show.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -102,45 +102,6 @@ impl Own {
     fn show(&self, accent: Option<Accent>) {
         self.0
             .load_from_string(&accent.map(|a| fill(self.1, a)).unwrap_or_default());
-    }
-}
-
-/// A round swatch that only shows the accent, on another page.
-pub struct Shown {
-    pub widget: gtk::Box,
-    own: Own,
-    class: RefCell<String>,
-}
-
-impl Shown {
-    pub fn new() -> Self {
-        let widget = gtk::Box::builder()
-            .accessible_role(gtk::AccessibleRole::Img)
-            .valign(gtk::Align::Center)
-            .css_classes(["accent-swatch"])
-            .build();
-        Self {
-            widget,
-            own: Own::new("accent-shown"),
-            class: RefCell::default(),
-        }
-    }
-
-    pub fn show(&self, accent: Accent) {
-        let class = match accent {
-            Accent::Named(_) => format!("accent-{}", accent.text()),
-            Accent::Custom(_) => "accent-shown".into(),
-        };
-        self.own
-            .show(matches!(accent, Accent::Custom(_)).then_some(accent));
-        let before = self.class.replace(class.clone());
-        if !before.is_empty() {
-            self.widget.remove_css_class(&before);
-        }
-        self.widget.add_css_class(&class);
-        let name = title(accent);
-        self.widget.set_tooltip_text(Some(&name));
-        named(&self.widget, &name);
     }
 }
 

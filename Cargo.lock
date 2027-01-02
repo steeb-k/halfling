@@ -921,6 +921,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "halfling-login-helper"
+version = "0.1.0"
+dependencies = [
+ "halfling-config",
+]
+
+[[package]]
 name = "halfling-niri"
 version = "0.1.0"
 dependencies = [
@@ -995,6 +1002,7 @@ dependencies = [
  "halfling-config",
  "halfling-ipc",
  "halfling-lockinfo",
+ "halfling-login-helper",
  "halfling-niri",
  "halfling-screen",
  "halfling-services",

@@ -10,6 +10,7 @@ members = [
     "crates/halfling-lock",
     "crates/halfling-lockd",
     "crates/halfling-lockinfo",
+    "crates/halfling-login-helper",
     "crates/halfling-niri",
     "crates/halfling-plymouth",
     "crates/halfling-screen",
@@ -30,6 +31,7 @@ halfling-auth = { path = "crates/halfling-auth" }
 halfling-config = { path = "crates/halfling-config" }
 halfling-ipc = { path = "crates/halfling-ipc" }
 halfling-lockinfo = { path = "crates/halfling-lockinfo" }
+halfling-login-helper = { path = "crates/halfling-login-helper" }
 halfling-niri = { path = "crates/halfling-niri" }
 halfling-screen = { path = "crates/halfling-screen" }
 halfling-services = { path = "crates/halfling-services" }

@@ -74,9 +74,12 @@ let
       "UPower" = config.services.upower.enable;
       "power-profiles-daemon" = config.services.power-profiles-daemon.enable;
       "Bluetooth" = config.hardware.bluetooth.enable;
+      # Only a hotspot's DHCP and DNS, and only on Wi-Fi interfaces.
       "no port open unasked" =
-        config.environment.etc."halfling/hotspot-interfaces".text == "lo\n"
-        && config.networking.firewall.interfaces == { };
+        lib.attrNames config.networking.firewall.interfaces == [ "wl+" ]
+        && config.networking.firewall.allowedTCPPorts == [ ]
+        && config.networking.firewall.allowedUDPPorts == [ ]
+        && config.environment.etc."halfling/hotspot-interfaces".text == "lo\nwl+\n";
       "no fingerprint unasked" = !config.services.fprintd.enable;
     }
   );

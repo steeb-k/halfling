@@ -104,6 +104,10 @@ package() {
 
   install -Dm755 -t "$pkgdir/usr/bin" data/halfling-session data/halfling-greeter-session
   install -Dm755 -t "$pkgdir/usr/lib/halfling" data/halfling-greeter-recover
+  # Run as root through pkexec by the settings application; the polkit action names this path.
+  install -Dm755 -t "$pkgdir/usr/lib/halfling" target/release/halfling-login-helper
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" data/polkit/org.halfling.settings.login.policy
+  _fill "$pkgdir/usr/share/polkit-1/actions/org.halfling.settings.login.policy"
   _fill "$pkgdir/usr/bin/halfling-session" "$pkgdir/usr/bin/halfling-greeter-session"
   install -Dm644 -t "$pkgdir/usr/share/halfling" crates/halfling-greeter/src/greeter.kdl
 

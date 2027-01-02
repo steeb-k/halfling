@@ -1,0 +1,9 @@
+[package]
+name = "halfling-login-helper"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+halfling-config.workspace = true
