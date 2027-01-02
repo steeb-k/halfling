@@ -17,11 +17,12 @@ depends=(
   libgcc pam pango vte4
   # Loaded or read at run time
   adw-gtk-theme adwaita-icon-theme dconf gsettings-desktop-schemas librsvg ttf-ibm-plex
+  ttf-nerd-fonts-symbols-mono
   hwdata webp-pixbuf-loader xkeyboard-config
   # Programs and services that features of halfling use
   at-spi2-core bash coreutils curl dnsmasq ffmpeg greetd greetd-agreety gvfs kitty nautilus networkmanager
   niri pipewire-pulse polkit polkit-gnome power-profiles-daemon sed shadow
-  systemd udisks2 upower wf-recorder xdg-terminal-exec xdg-utils
+  systemd udisks2 upower wf-recorder wl-clipboard xdg-terminal-exec xdg-utils
 )
 makedepends=(git pkgconf rust)
 optdepends=(

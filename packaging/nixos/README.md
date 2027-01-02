@@ -81,14 +81,17 @@ either case.
 
 ## Fonts
 
-IBM Plex is the default sans, monospace and serif font of the system. With Flatpak
+IBM Plex is the default sans, monospace and serif font of the system. The icons and
+arrows of shell prompts such as starship's come from the Nerd Fonts symbols font, which
+is installed beside it; text stays in IBM Plex Mono. With Flatpak
 turned on, the system's fonts are also mounted at `/usr/share/fonts`, which is where
 Flatpak programs look for them; `programs.halfling.fonts.flatpak = false;` leaves that
 out. Both take a rebuild of the system to show.
 
 ## Files, drives, terminal and accessibility
 
-Folders open in Files (Nautilus), and programs that ask for a terminal get kitty. Files
+Folders open in Files (Nautilus), and programs that ask for a terminal get kitty, with
+`wl-copy` and `wl-paste` installed for programs in it that use the clipboard. Files
 also gets trash, network places and USB drives (gvfs and udisks2 are turned on), and the
 accessibility bus is on, so screen readers work. Each is a default, so
 `services.gvfs.enable = false;` and the like turn it off.

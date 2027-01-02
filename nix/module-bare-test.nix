@@ -95,6 +95,12 @@ let
         config.environment.etc."xdg/xdg-terminals.list".text == "kitty.desktop\n"
         && lib.any (p: lib.hasPrefix "xdg-terminal-exec" (p.name or "")) config.environment.systemPackages
         && lib.any (p: lib.hasPrefix "kitty" (p.name or "")) config.environment.systemPackages;
+      "clipboard tools" = lib.any (
+        p: lib.hasPrefix "wl-clipboard" (p.name or "")
+      ) config.environment.systemPackages;
+      "prompt symbols" = lib.any (
+        p: lib.hasPrefix "nerd-fonts-symbols-only" (p.name or "")
+      ) config.fonts.packages;
       "no fonts mount without Flatpak" = !(config.fileSystems ? "/usr/share/fonts");
       "fonts mount with Flatpak" =
         let

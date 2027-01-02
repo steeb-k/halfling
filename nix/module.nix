@@ -711,6 +711,9 @@ in
         pkgs.xdg-terminal-exec
         # niri starts it for X11 programs.
         pkgs.xwayland-satellite
+        # What programs in a terminal read and write the clipboard with. Claude
+        # Code pastes images, and text on Ctrl+V, only through wl-paste.
+        pkgs.wl-clipboard
       ];
       environment.etc."halfling/config.toml".source = toml.generate "halfling-config.toml" cfg.settings;
 
@@ -824,7 +827,15 @@ in
         HandleLidSwitchDocked = cfg.logindFallback.lidSwitchDocked;
       };
 
-      fonts.packages = [ pkgs.ibm-plex ];
+      fonts.packages = [
+        pkgs.ibm-plex
+        # The icons and powerline shapes of shell prompts (Nerd Font code
+        # points, in the private use area), for kitty and the dropdown
+        # terminal. Without it fontconfig gives them to IBM Plex Sans TC or
+        # Unifont CSUR, which have other glyphs there. Being monospaced, it
+        # comes first for them after IBM Plex Mono; text stays Plex.
+        pkgs.nerd-fonts.symbols-only
+      ];
 
       # What programs use when they ask for no font in particular.
       fonts.fontconfig.defaultFonts = {
