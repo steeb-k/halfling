@@ -189,8 +189,16 @@ fn listed(settings: impl IntoIterator<Item = &'static Setting>) -> Vec<Vec<&'sta
     settings.into_iter().map(|s| s.key.to_vec()).collect()
 }
 
-/// Every key of the config the page has a control for. Resetting the page
-/// takes exactly these out of the user file.
+/// What resetting the page takes out of the user file: its keys, less the
+/// login screen's, which are the system's.
+pub fn reset_keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
+    keys(page)
+        .into_iter()
+        .filter(|key| !login::KEYS.contains(&key.as_slice()))
+        .collect()
+}
+
+/// Every key of the config the page has a control for.
 pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
     match page {
         SettingsPage::Displays => vec![vec!["niri", "outputs"]],
@@ -237,7 +245,7 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
         SettingsPage::Mouse => listed(mouse::settings()),
         SettingsPage::Sound => listed(sound::settings()),
         SettingsPage::Lock => {
-            // The login screen's are the system's, and not the user's to reset.
+            // The login screen's are the system's: a reset leaves them.
             let mut keys = listed(lock::settings());
             keys.extend(login::KEYS.map(<[_]>::to_vec));
             keys

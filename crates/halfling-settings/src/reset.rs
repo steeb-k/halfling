@@ -32,7 +32,7 @@ pub fn edits(paths: &Paths, page: SettingsPage) -> Vec<Edit> {
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| text.parse::<toml::Table>().ok())
         .unwrap_or_default();
-    pages::keys(page)
+    pages::reset_keys(page)
         .into_iter()
         .filter(|key| says(&user, key))
         .map(Edit::unset)
@@ -144,6 +144,20 @@ mod tests {
             std::fs::read_to_string(dir.join("user.toml")).unwrap(),
             text
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_login_screen_is_not_reset_from_the_user_file() {
+        let text = "[lock]\nface_max_attempts = 4\n\n[greeter]\nshow_logo = false\n";
+        let (dir, paths) = paths("lock", text);
+        let store = Store::new(paths);
+        reset(&store, SettingsPage::Lock).unwrap().unwrap();
+        let left = std::fs::read_to_string(dir.join("user.toml")).unwrap();
+        assert!(!left.contains("face_max_attempts"), "{left}");
+        assert!(left.contains("show_logo = false"), "{left}");
+        // With only those left, there is nothing to reset.
+        assert!(reset(&store, SettingsPage::Lock).unwrap().is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
