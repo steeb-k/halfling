@@ -16,13 +16,13 @@ struct Found {
     app: App,
 }
 
-/// The applications that handle the role's primary type, recommended ones
-/// first.
+/// The applications that say they open the role's primary type. Those that
+/// open it only as a kind of another type (a text editor for `text/calendar`)
+/// are left out.
 fn handlers(role: &Role) -> Vec<Found> {
     let kind = role.primary();
     gio::AppInfo::recommended_for_type(kind)
         .into_iter()
-        .chain(gio::AppInfo::all_for_type(kind))
         .filter_map(|info| {
             let app = App {
                 id: info.id()?.to_string(),
@@ -268,10 +268,15 @@ mod tests {
                 "x-scheme-handler/http;",
                 "NoDisplay=true\n",
             );
+            desktop(&apps, "editor.desktop", "Editor", "text/plain;", "");
+            // What shared-mime-info says: a calendar is a kind of text.
+            std::fs::create_dir_all(data.join("mime")).unwrap();
+            std::fs::write(data.join("mime/subclasses"), "text/calendar text/plain\n").unwrap();
             std::fs::write(
                 apps.join("mimeinfo.cache"),
                 "[MIME Cache]\nx-scheme-handler/http=alpha.desktop;zeta.desktop;helper.desktop;\n\
-                 x-scheme-handler/https=alpha.desktop;zeta.desktop;\ntext/html=zeta.desktop;\n",
+                 x-scheme-handler/https=alpha.desktop;zeta.desktop;\ntext/html=zeta.desktop;\n\
+                 text/plain=editor.desktop;\n",
             )
             .unwrap();
             // The default names an application that is not installed.
@@ -329,6 +334,13 @@ mod tests {
         assert_eq!(
             defaults::selected(&apps, &list, Some("epiphany.desktop")),
             None
+        );
+        // A text editor opens calendars only as text: it is no calendar.
+        let calendar = ROLES.iter().find(|r| r.name == "Calendar").unwrap();
+        assert!(
+            handlers(calendar)
+                .iter()
+                .all(|f| f.app.id != "editor.desktop")
         );
         // A type nothing handles has no list.
         let none = Role {
