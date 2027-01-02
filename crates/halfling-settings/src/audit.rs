@@ -16,6 +16,11 @@ use crate::pages;
 /// Keys no page writes, and why.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
+        "niri.manage",
+        "halfling owns niri's config; the switch is gone from the About page, and the key stays for \
+         people who edit the file by hand",
+    ),
+    (
         "wallpaper.use_on_login",
         "the login screen reads the system's file alone: the switch is on the Login Screen page",
     ),

@@ -12,6 +12,8 @@ use halfling_ipc::{Request, Response, SettingsPage};
 use halfling_niri::Niri;
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 
+use crate::history::History;
+use crate::pager::Pager;
 use crate::pages::{self, View, section, title};
 use crate::store::Store;
 use crate::{APP_ID, bind, reset, search, settle, shell, swatches};
@@ -21,6 +23,9 @@ use halfling_screen::accent::AccentStyle;
 const FILES: Duration = Duration::from_secs(1);
 /// Below this width there is room for the sidebar or a page, not both.
 const NARROW: f64 = 550.0;
+/// How long a new color scheme is shown by the window itself, while the shell
+/// passes it on to the desktop.
+const HOLD: Duration = Duration::from_millis(2500);
 
 #[derive(Debug)]
 pub enum Msg {
@@ -48,6 +53,13 @@ pub enum Msg {
     OpenBest,
     /// Reset the page on screen, after asking.
     AskReset,
+    /// A swipe landed on the page back (-1) or forward (1).
+    Navigated(i32),
+    /// Back (-1) or forward (1), by key or button.
+    Go(i32),
+    /// The window showed the scheme itself for a moment, for this change:
+    /// the system's own value is followed again.
+    Release(u32),
 }
 
 pub struct Window {
@@ -58,7 +70,8 @@ pub struct Window {
     search: search::Search,
     content: adw::NavigationPage,
     reset: gtk::Button,
-    stack: gtk::Stack,
+    pager: Pager,
+    history: History,
     toasts: adw::ToastOverlay,
     shell_banner: adw::Banner,
     config_banner: adw::Banner,
@@ -68,6 +81,12 @@ pub struct Window {
     /// Whether the shell answers, and its version, once it has been asked.
     shell: Option<Option<String>>,
     page: SettingsPage,
+    /// The color scheme the config asked for, when last looked at.
+    scheme: Option<ColorScheme>,
+    input: relm4::Sender<Msg>,
+    /// Whether the window shows that scheme itself for a moment, and for
+    /// which change.
+    holding: (bool, u32),
     font: gtk::CssProvider,
     accent: AccentStyle,
     /// Whether this window has been given its look.
@@ -92,6 +111,12 @@ window.halfling-settings .navigation-sidebar > row.named { background-color: alp
 window.halfling-settings .navigation-sidebar > row.named:hover { background-color: alpha(@accent_bg_color, 0.35); }
 window.halfling-settings .navigation-sidebar > row.named:selected { background-color: alpha(@accent_bg_color, 0.55); }
 window.halfling-settings row.found { background-color: alpha(@accent_bg_color, 0.35); }
+@keyframes halfling-arrive {
+    from { background-color: alpha(@accent_bg_color, 0.7); }
+    to { background-color: alpha(@accent_bg_color, 0); }
+}
+window.halfling-settings .navigation-sidebar > row.arrived { animation: halfling-arrive 500ms ease-out; }
+window.halfling-settings .navigation-sidebar > row.arrived-still { background-color: alpha(@accent_bg_color, 0.5); }
 ";
 
 impl SimpleComponent for Window {
@@ -125,7 +150,7 @@ impl SimpleComponent for Window {
             let _ = input.send(Msg::Written);
         });
 
-        let stack = gtk::Stack::new();
+        let pager = Pager::new();
         let sidebar = gtk::ListBox::new();
         sidebar.add_css_class("navigation-sidebar");
         // Tab goes on to the page. Stepping through the rows would go through
@@ -189,7 +214,7 @@ impl SimpleComponent for Window {
         main.add_top_bar(&shell_banner);
         main.add_top_bar(&config_banner);
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&stack));
+        toasts.set_child(Some(&pager));
         main.set_content(Some(&toasts));
         let content = adw::NavigationPage::new(&main, "Settings");
 
@@ -288,6 +313,17 @@ impl SimpleComponent for Window {
             let ctrl = held.contains(gdk::ModifierType::CONTROL_MASK);
             let other =
                 held.intersects(gdk::ModifierType::SUPER_MASK | gdk::ModifierType::ALT_MASK);
+            if !dialog && !ctrl && held.contains(gdk::ModifierType::ALT_MASK) {
+                let step = match key {
+                    gdk::Key::Left => -1,
+                    gdk::Key::Right => 1,
+                    _ => 0,
+                };
+                if step != 0 {
+                    let _ = input.send(Msg::Go(step));
+                    return glib::Propagation::Stop;
+                }
+            }
             if dialog || other {
                 return glib::Propagation::Proceed;
             }
@@ -303,6 +339,24 @@ impl SimpleComponent for Window {
         // After whatever has the focus has had the key.
         root.add_controller(keys);
 
+        // The back and forward buttons of a mouse.
+        let input = sender.input_sender().clone();
+        let buttons = gtk::GestureClick::new();
+        buttons.set_button(0);
+        buttons.connect_pressed(move |gesture, _, _, _| {
+            let _ = input.send(match gesture.current_button() {
+                8 => Msg::Go(-1),
+                9 => Msg::Go(1),
+                _ => return,
+            });
+        });
+        root.add_controller(buttons);
+
+        let input = sender.input_sender().clone();
+        pager.connect_committed(move |step| {
+            let _ = input.send(Msg::Navigated(step));
+        });
+
         // What is still settling is written before the window goes.
         root.connect_close_request(|_| {
             settle::flush();
@@ -317,7 +371,8 @@ impl SimpleComponent for Window {
             sidebar,
             search,
             content,
-            stack,
+            pager,
+            history: History::default(),
             toasts,
             shell_banner,
             config_banner,
@@ -325,6 +380,9 @@ impl SimpleComponent for Window {
             written,
             shell: None,
             page: SettingsPage::default(),
+            scheme: None,
+            input: sender.input_sender().clone(),
+            holding: (false, 0),
             font,
             accent: AccentStyle::new(accent),
             dressed: false,
@@ -379,6 +437,18 @@ impl SimpleComponent for Window {
                 }
             }
             Msg::Picked(page) => self.open(page),
+            Msg::Go(step) => self.pager.go(step),
+            Msg::Navigated(step) => {
+                if let Some(page) = self.history.step(step) {
+                    self.arrive(page);
+                }
+            }
+            Msg::Release(change) => {
+                if self.holding == (true, change) {
+                    self.holding.0 = false;
+                    self.apply_scheme();
+                }
+            }
             Msg::Tick => {
                 self.ticks = self.ticks.wrapping_add(1);
                 if self.store.refresh() {
@@ -398,6 +468,7 @@ impl SimpleComponent for Window {
                     view.set_shell(version.as_deref());
                 }
                 self.shell = Some(version);
+                self.apply_scheme();
             }
             Msg::Written => self.apply_config(),
             Msg::StartSearch(typed) => {
@@ -466,10 +537,10 @@ impl Window {
             .iter()
             .position(|known| *known == page)
             .unwrap_or_default();
-        let (store, written, stack, shell) = (&self.store, &self.written, &self.stack, &self.shell);
+        let (store, written, pager, shell) = (&self.store, &self.written, &self.pager, &self.shell);
         self.views[at].get_or_insert_with(|| {
             let view = pages::build(page, store, written.clone());
-            stack.add_named(&view.widget, Some(page.name()));
+            pager.add(page.name(), &view.widget);
             if let Some(version) = shell {
                 view.set_shell(version.as_deref());
             }
@@ -499,12 +570,39 @@ impl Window {
         Some(row)
     }
 
-    /// Shows the page. Returns its row in the sidebar.
+    /// Shows a page that was picked, and keeps it in the history.
     fn select(&mut self, page: SettingsPage) -> Option<gtk::ListBoxRow> {
+        self.history.visit(page);
+        self.show(page)
+    }
+
+    /// Shows the page that a step in the history led to, and flashes its row.
+    fn arrive(&mut self, page: SettingsPage) {
+        if let Some(row) = self.show(page) {
+            flash(&row);
+        }
+    }
+
+    /// Builds the pages next door in the history, so that a swipe has them to
+    /// slide in.
+    fn neighbors(&mut self) {
+        let mut names = [None, None];
+        for (name, step) in names.iter_mut().zip([-1, 1]) {
+            if let Some(page) = self.history.peek(step) {
+                self.view(page);
+                *name = Some(page.name());
+            }
+        }
+        self.pager.set_neighbors(names[0], names[1]);
+    }
+
+    /// Shows the page. Returns its row in the sidebar.
+    fn show(&mut self, page: SettingsPage) -> Option<gtk::ListBoxRow> {
         self.page = page;
         let resets = !self.view(page).no_reset;
         self.reset.set_visible(resets);
-        self.stack.set_visible_child_name(page.name());
+        self.pager.show(page.name());
+        self.neighbors();
         self.content.set_title(title(page).0);
         let row = self.select_row()?;
         // It may be further down, when the page was opened from elsewhere. A
@@ -521,6 +619,25 @@ impl Window {
     fn show_page(&mut self) {
         let page = self.page;
         self.view(page).refresh();
+    }
+
+    /// Lets libadwaita follow the desktop's color scheme, as every program
+    /// does: the shell writes the config's choice there, and the window turns
+    /// with the rest the moment the desktop does. Only where nothing would
+    /// publish it (no shell), or right after the choice was changed, is the
+    /// config's own value shown.
+    fn apply_scheme(&self) {
+        let Some(wanted) = self.scheme else {
+            return;
+        };
+        let published = matches!(self.shell, Some(Some(_)));
+        let scheme = match wanted {
+            _ if published && !self.holding.0 => adw::ColorScheme::Default,
+            ColorScheme::System => adw::ColorScheme::Default,
+            ColorScheme::Light => adw::ColorScheme::ForceLight,
+            ColorScheme::Dark => adw::ColorScheme::ForceDark,
+        };
+        adw::StyleManager::default().set_color_scheme(scheme);
     }
 
     /// Brings rows, banners and this window's own look up to the files.
@@ -542,11 +659,18 @@ impl Window {
         if loaded.errors.is_empty() || !self.dressed {
             self.dressed = true;
             let appearance = &loaded.config.appearance;
-            adw::StyleManager::default().set_color_scheme(match appearance.color_scheme {
-                ColorScheme::System => adw::ColorScheme::Default,
-                ColorScheme::Light => adw::ColorScheme::ForceLight,
-                ColorScheme::Dark => adw::ColorScheme::ForceDark,
-            });
+            let wanted = appearance.color_scheme;
+            if self.scheme.replace(wanted).is_some_and(|old| old != wanted) {
+                // Changed here or by the shell's switch: show it this instant,
+                // while the shell tells the desktop, which then has it too.
+                let change = self.holding.1.wrapping_add(1);
+                self.holding = (true, change);
+                let input = self.input.clone();
+                glib::timeout_add_local_once(HOLD, move || {
+                    let _ = input.send(Msg::Release(change));
+                });
+            }
+            self.apply_scheme();
             self.accent.set(Some(appearance.accent));
             self.font.load_from_string(&format!(
                 "window.halfling-settings, window.halfling-settings popover \
@@ -555,6 +679,31 @@ impl Window {
             ));
         }
     }
+}
+
+/// Lights a row of the sidebar for half a second, fading out. Without
+/// animations it is only lit.
+fn flash(row: &gtk::ListBoxRow) {
+    const CLASSES: [&str; 2] = ["arrived", "arrived-still"];
+    for class in CLASSES {
+        row.remove_css_class(class);
+    }
+    let animated = row.settings().is_gtk_enable_animations();
+    let (row, class) = (row.downgrade(), CLASSES[usize::from(!animated)]);
+    // A class taken off and put on in one frame would not start it again.
+    glib::timeout_add_local_once(Duration::from_millis(30), {
+        let row = row.clone();
+        move || {
+            if let Some(row) = row.upgrade() {
+                row.add_css_class(class);
+            }
+        }
+    });
+    glib::timeout_add_local_once(Duration::from_millis(600), move || {
+        if let Some(row) = row.upgrade() {
+            row.remove_css_class(class);
+        }
+    });
 }
 
 /// Brings a row of the sidebar into view.

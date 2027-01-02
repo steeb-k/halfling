@@ -310,14 +310,11 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
         SettingsPage::Login => login::build(store),
         SettingsPage::About => {
             let about = Rc::new(about::About::new(store));
-            let group = Group::new(store, "", written);
-            group.add_all(about::SETTINGS);
-            about.widget.add(&group.widget);
-            let mut view = View::groups(&about.widget, vec![group]);
+            let mut view = View::new(&about.widget);
             let shown = about.clone();
             view.also_apply(move || shown.show_accent());
             let shown = about.clone();
-            view.also_refresh(move || shown.refresh());
+            view.also_refresh(move || shown.show_accent());
             view.also_shell(move |version| about.set_shell(version.map(str::to_owned)));
             view
         }

@@ -5,7 +5,9 @@
 #[cfg(test)]
 mod audit;
 mod bind;
+mod history;
 mod model;
+mod pager;
 mod pages;
 mod reset;
 mod search;
@@ -13,6 +15,7 @@ mod settle;
 mod shell;
 mod store;
 mod swatches;
+mod sysinfo;
 mod window;
 
 use std::time::Duration;

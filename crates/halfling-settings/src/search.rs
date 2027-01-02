@@ -42,7 +42,9 @@ fn related(page: SettingsPage) -> &'static str {
         }
         SettingsPage::Bluetooth => "wireless devices pairing headphones",
         SettingsPage::Power => "battery energy performance saver charge",
-        SettingsPage::About => "version system information",
+        SettingsPage::About => {
+            "version computer system information hardware model processor memory disk"
+        }
     }
 }
 
