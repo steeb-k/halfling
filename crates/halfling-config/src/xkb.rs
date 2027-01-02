@@ -69,7 +69,13 @@ fn is_name(name: &str) -> bool {
 }
 
 fn label(text: &str) -> String {
+    // Some releases of the list carry the XML's escapes, as in `"&lt; &gt;"`.
     text.trim()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
         .chars()
         .filter(|c| !c.is_control())
         .take(MAX_LABEL)
@@ -247,6 +253,13 @@ mod tests {
         assert_eq!(rules.variants.len(), 2);
         assert_eq!(rules.groups.len(), 2);
         assert_eq!(rules.options_of("caps").next().unwrap().name, "caps:escape");
+    }
+
+    #[test]
+    fn escapes_in_labels_are_undone() {
+        let rules = parse("! option\n  lv3:lsgt_switch      The \"&lt; &gt;\" key\n");
+        assert_eq!(rules.options[0].label, "The \"< >\" key");
+        assert_eq!(label("a &amp;lt; b"), "a &lt; b");
     }
 
     #[test]
