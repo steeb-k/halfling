@@ -9,6 +9,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod clock;
 mod clock_weather;
+pub mod default_apps;
 pub mod displays;
 pub mod gestures;
 mod hotspot;
@@ -135,6 +136,7 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
             "preferences-desktop-keyboard-shortcuts-symbolic",
         ),
         SettingsPage::Launcher => ("Launcher", "view-app-grid-symbolic"),
+        SettingsPage::DefaultApps => ("Default apps", "preferences-desktop-apps-symbolic"),
         SettingsPage::Notifications => {
             ("Notifications", "preferences-system-notifications-symbolic")
         }
@@ -166,6 +168,7 @@ pub fn section(page: SettingsPage) -> &'static str {
         | SettingsPage::Rules
         | SettingsPage::Shortcuts
         | SettingsPage::Launcher
+        | SettingsPage::DefaultApps
         | SettingsPage::Notifications
         | SettingsPage::Clipboard
         | SettingsPage::Capture
@@ -218,6 +221,8 @@ pub fn keys(page: SettingsPage) -> Vec<Vec<&'static str>> {
             keys
         }
         SettingsPage::Launcher => listed(launcher::SETTINGS),
+        // What the system keeps in mimeapps.list, nothing of halfling's config.
+        SettingsPage::DefaultApps => Vec::new(),
         SettingsPage::Notifications => notifications::keys(),
         SettingsPage::Clipboard => listed(clipboard::SETTINGS),
         SettingsPage::Capture => listed(capture::SETTINGS),
@@ -277,6 +282,7 @@ pub fn build(page: SettingsPage, store: &Rc<Store>, written: Rc<dyn Fn()>) -> Vi
         }
         SettingsPage::Shortcuts => shortcuts::build(store, written),
         SettingsPage::Launcher => launcher::build(store, written),
+        SettingsPage::DefaultApps => default_apps::build(),
         SettingsPage::Notifications => notifications::build(store, written),
         SettingsPage::Clipboard => clipboard::build(store, written),
         SettingsPage::Capture => {

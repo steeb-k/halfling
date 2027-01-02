@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod audit;
 mod bind;
+mod defaults;
 mod history;
 mod model;
 mod pager;

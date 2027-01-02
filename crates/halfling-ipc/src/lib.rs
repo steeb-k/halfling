@@ -194,6 +194,8 @@ pub enum SettingsPage {
     Rules,
     Shortcuts,
     Launcher,
+    #[serde(rename = "default-apps")]
+    DefaultApps,
     Notifications,
     Clipboard,
     Capture,
@@ -217,7 +219,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// In the order they are listed.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Appearance,
         Self::Wallpaper,
         Self::Bar,
@@ -226,6 +228,7 @@ impl SettingsPage {
         Self::Rules,
         Self::Shortcuts,
         Self::Launcher,
+        Self::DefaultApps,
         Self::Notifications,
         Self::Clipboard,
         Self::Capture,
@@ -253,6 +256,7 @@ impl SettingsPage {
             Self::Clock => "clock",
             Self::Notifications => "notifications",
             Self::Launcher => "launcher",
+            Self::DefaultApps => "default-apps",
             Self::Clipboard => "clipboard",
             Self::Capture => "capture",
             Self::Rules => "rules",

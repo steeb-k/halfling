@@ -26,6 +26,9 @@ fn related(page: SettingsPage) -> &'static str {
         SettingsPage::Rules => "floating opacity applications",
         SettingsPage::Shortcuts => "keyboard keys keybinds hotkeys bindings",
         SettingsPage::Launcher => "applications apps menu",
+        SettingsPage::DefaultApps => {
+            "default browser web mail email calendar open with file associations music video photos pdf"
+        }
         SettingsPage::Notifications => "popups alerts do not disturb",
         SettingsPage::Clipboard => "copy paste history",
         SettingsPage::Capture => "screenshot screencast recording video",
