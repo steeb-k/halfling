@@ -4,9 +4,16 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::niri::number_in;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Weather {
+    /// Whether the weather is shown at all. Off, nothing is asked of anybody,
+    /// and the place stays for when it is turned on again.
+    pub enabled: bool,
+    /// Use this computer's location, through GeoClue, in place of the one
+    /// below. Off unless the user turns it on: until then nothing is asked of
+    /// GeoClue. The location itself is never kept in the config file.
+    pub automatic: bool,
     /// What the place is called; only to be read.
     pub city: String,
     /// Where it is, in degrees. Without both there is no weather, and nothing
@@ -16,6 +23,19 @@ pub struct Weather {
     #[serde(deserialize_with = "longitude")]
     pub longitude: Option<f64>,
     pub units: WeatherUnits,
+}
+
+impl Default for Weather {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            automatic: false,
+            city: String::new(),
+            latitude: None,
+            longitude: None,
+            units: WeatherUnits::default(),
+        }
+    }
 }
 
 impl Weather {
@@ -57,5 +77,14 @@ mod tests {
         assert!(read("latitude = 91").is_err());
         assert!(read("longitude = \"x\"").is_err());
         assert!(read("units = \"kelvin\"").is_err());
+    }
+
+    #[test]
+    fn the_weather_is_on_and_the_location_is_manual_by_default() {
+        let weather = Weather::default();
+        assert!(weather.enabled);
+        assert!(!weather.automatic);
+        let off: Weather = toml::from_str("enabled = false\nautomatic = true").unwrap();
+        assert!(!off.enabled && off.automatic);
     }
 }

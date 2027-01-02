@@ -1336,7 +1336,7 @@ fn choices(
                 values.push(current);
             }
             let label = |zone: &String| match zone.as_str() {
-                "" => "The system\u{2019}s".to_owned(),
+                "" => "Same as the system".to_owned(),
                 zone => zone.replace('_', " "),
             };
             let labels = values.iter().map(label).collect();

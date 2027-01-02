@@ -61,7 +61,7 @@ fn face(state: &State, units: Units) -> Face {
         credit: false,
     };
     let Some(place) = &state.place else {
-        return nothing("Weather", "Choose a city");
+        return nothing("Weather", "Choose a location");
     };
     match &state.reading {
         Some(reading) => Face {
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn the_card_says_what_is_known() {
         let mut state = State::default();
-        assert_eq!(face(&state, Units::Metric).about, "Choose a city");
+        assert_eq!(face(&state, Units::Metric).about, "Choose a location");
         state.place = Some("Springfield".into());
         assert_eq!(face(&state, Units::Metric).about, "Asking\u{2026}");
         state.failed = true;

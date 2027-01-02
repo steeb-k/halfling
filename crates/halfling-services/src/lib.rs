@@ -17,6 +17,7 @@ mod bus;
 pub mod clipboard;
 mod dbus;
 mod export;
+pub mod location;
 pub mod media;
 pub mod network;
 pub mod notifications;
@@ -98,6 +99,7 @@ pub struct Services {
     pub clipboard: clipboard::Clipboard,
     pub media: media::Media,
     pub weather: weather::Weather,
+    pub location: location::Location,
 }
 
 impl Services {
@@ -117,6 +119,7 @@ impl Services {
             clipboard: clipboard::Clipboard::new(state_dir),
             media: media::Media::new(),
             weather: weather::Weather::new(),
+            location: location::Location::new(),
         }
     }
 

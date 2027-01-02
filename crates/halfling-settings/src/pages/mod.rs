@@ -8,6 +8,7 @@ pub mod bluetooth;
 pub mod capture;
 pub mod clipboard;
 pub mod clock;
+mod clock_format;
 mod clock_weather;
 pub mod default_apps;
 pub mod displays;
@@ -16,6 +17,7 @@ mod hotspot;
 pub mod idle;
 pub mod keyboard;
 pub mod launcher;
+mod location_dialog;
 pub mod lock;
 pub mod login;
 pub mod mouse;
@@ -128,7 +130,7 @@ pub fn title(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Appearance => ("Appearance", "preferences-desktop-appearance-symbolic"),
         SettingsPage::Wallpaper => ("Wallpaper", "preferences-desktop-wallpaper-symbolic"),
         SettingsPage::Bar => ("Bar", "view-continuous-symbolic"),
-        SettingsPage::Clock => ("Clock and weather", "preferences-system-time-symbolic"),
+        SettingsPage::Clock => ("Info Panel", "preferences-system-time-symbolic"),
         SettingsPage::Windows => ("Windows and layout", "view-dual-symbolic"),
         SettingsPage::Rules => ("Window rules", "focus-windows-symbolic"),
         SettingsPage::Shortcuts => (

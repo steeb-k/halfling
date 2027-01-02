@@ -60,7 +60,7 @@ use crate::session_lock::SessionLock;
 use crate::style::Styles;
 use crate::tray;
 use halfling_config::watch;
-use halfling_services::weather::Place;
+use halfling_services::location;
 
 /// The settings application's program.
 const SETTINGS: &str = "halfling-settings";
@@ -103,6 +103,8 @@ pub enum Msg {
     MediaChanged,
     Media(MediaMsg),
     WeatherChanged,
+    /// The automatic location has news.
+    LocationChanged,
     /// The weather in the panel was pressed.
     WeatherClicked,
     /// Its settings were asked for.
@@ -253,7 +255,7 @@ pub struct Shell {
     session_lock: SessionLock,
     dimmer: idle::dim::Dimmer,
     started: Instant,
-    _subscriptions: [Subscription; 10],
+    _subscriptions: [Subscription; 11],
 }
 
 /// What niri's files depend on.
@@ -502,7 +504,8 @@ impl SimpleComponent for Shell {
             Msg::Notification(message) => self.notification_asked(message),
             Msg::MediaChanged => self.center.show_media(&self.services.media.state()),
             Msg::WeatherChanged => self.center.show_weather(&self.services.weather.state()),
-            Msg::WeatherClicked if self.config.weather.place().is_some() => {
+            Msg::LocationChanged => self.place_weather(),
+            Msg::WeatherClicked if self.services.weather.state().place.is_some() => {
                 self.center.show_forecast();
             }
             Msg::WeatherSource => {
@@ -651,6 +654,7 @@ impl Shell {
                 }
             }
             Request::Status => Response::Status(Box::new(self.services.status())),
+            Request::Location => Response::Location(self.services.location.state().report()),
             Request::Volume { action } => {
                 let before = self.services.audio.state();
                 answer(self.volume(action).map(|()| {
@@ -1140,15 +1144,21 @@ impl Shell {
                 .collect(),
         };
         self.services.notifications.set_private(private);
-        let weather = &self.config.weather;
-        let place = weather.place().map(|(latitude, longitude)| Place {
-            // The region is for telling cities apart when choosing.
-            name: weather.city.split(',').next().unwrap_or_default().into(),
-            latitude,
-            longitude,
-        });
+        // GeoClue is asked for the location only while the user has turned the
+        // automatic location on.
+        self.services
+            .location
+            .set_wanted(location::wanted(&self.config.weather));
+        self.place_weather();
+        self.center
+            .configure(&self.config.bar, self.config.weather.units);
+    }
+
+    /// Tells the weather where it is for: the computer's, if that is asked for
+    /// and known, else the place chosen, if any.
+    fn place_weather(&self) {
+        let place = location::place(&self.config.weather, &self.services.location.state());
         self.services.weather.set_place(place);
-        self.center.configure(&self.config.bar, weather.units);
     }
 
     fn notification_indicator(&self) -> Update {
@@ -1701,7 +1711,7 @@ impl Shell {
 }
 
 /// Sends the changes of the services to the shell.
-fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 10] {
+fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 11] {
     // A failed send happens only during shutdown.
     let send = |input: relm4::Sender<Msg>| {
         move |update| {
@@ -1714,6 +1724,7 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
     let clipboard = input.clone();
     let media = input.clone();
     let weather = input.clone();
+    let location = input.clone();
     [
         services
             .audio
@@ -1747,6 +1758,9 @@ fn subscribe(services: &Services, input: &relm4::Sender<Msg>) -> [Subscription; 
         }),
         services.weather.subscribe(move |_| {
             let _ = weather.send(Msg::WeatherChanged);
+        }),
+        services.location.subscribe(move |_| {
+            let _ = location.send(Msg::LocationChanged);
         }),
     ]
 }

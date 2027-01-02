@@ -1,4 +1,5 @@
-//! The clock on the bar, and the weather in the panel behind it.
+//! The Info Panel: the clock on the bar, and the calendar and weather in the
+//! panel behind it.
 
 use std::rc::Rc;
 
@@ -7,37 +8,20 @@ use adw::prelude::*;
 use halfling_config::WeatherUnits;
 
 use super::View;
-use super::clock_weather::{self, City};
+use super::clock_format::{self, ClockFormat};
+use super::clock_weather::{self, Rows};
 use crate::bind::{Group, Kind, Options, Setting};
 use crate::store::Store;
 
-pub const SETTINGS: &[Setting] = &[
-    Setting {
-        key: &["bar", "clock", "timezone"],
-        title: "Time zone in the panel",
-        subtitle: "The bar always has the system\u{2019}s time",
-        kind: Kind::Choice {
-            options: Options::TimeZones,
-            get: |config| config.bar.clock.timezone.clone(),
-        },
+pub const SETTINGS: &[Setting] = &[Setting {
+    key: &["bar", "clock", "timezone"],
+    title: "Time zone",
+    subtitle: "In the Info Panel. The bar always has the system\u{2019}s time",
+    kind: Kind::Choice {
+        options: Options::TimeZones,
+        get: |config| config.bar.clock.timezone.clone(),
     },
-    Setting {
-        key: &["bar", "clock", "format"],
-        title: "Clock format",
-        subtitle: "strftime, on a horizontal bar",
-        kind: Kind::Text {
-            get: |config| config.bar.clock.format.clone(),
-        },
-    },
-    Setting {
-        key: &["bar", "clock", "format_vertical"],
-        title: "Clock format on a side bar",
-        subtitle: "strftime; %n starts a new line",
-        kind: Kind::Text {
-            get: |config| config.bar.clock.format_vertical.clone(),
-        },
-    },
-];
+}];
 
 pub const UNITS: &[Setting] = &[Setting {
     key: &["weather", "units"],
@@ -63,22 +47,32 @@ pub const UNITS: &[Setting] = &[Setting {
 pub fn keys() -> Vec<Vec<&'static str>> {
     let mut keys = super::listed(SETTINGS.iter().chain(UNITS));
     keys.extend(clock_weather::KEYS.map(<[_]>::to_vec));
+    keys.extend(clock_format::KEYS.map(<[_]>::to_vec));
     keys
 }
 
 pub fn build(store: &Rc<Store>, written: Rc<dyn Fn()>) -> View {
     let page = adw::PreferencesPage::new();
-    let clock = Group::new(store, "Clock", written.clone());
-    clock.add_all(SETTINGS);
-    let city = City::new(store, written.clone());
-    page.add(&city.widget);
-    let units = Group::new(store, "", written);
-    units.add_all(UNITS);
-    units.widget.add(&clock_weather::credit());
-    page.add(&units.widget);
     // Under the weather, whose card in the panel opens this page.
+    let weather = Group::new(store, "Weather", written.clone());
+    let rows = Rows::new(store, written.clone(), &weather.widget);
+    let units = weather.add(UNITS[0]);
+    rows.follow(&units);
+    weather.widget.add(&clock_weather::credit());
+    page.add(&weather.widget);
+
+    let clock = Group::new(store, "Clock", written.clone());
+    clock
+        .widget
+        .set_description(Some("A bar on the side shows the time only."));
+    let format = ClockFormat::new(store, written, &clock.widget);
+    clock.add_all(SETTINGS);
     page.add(&clock.widget);
-    let mut view = View::groups(&page, vec![clock, units]);
-    view.also_apply(move || city.show());
+
+    let mut view = View::groups(&page, vec![weather, clock]);
+    view.also_apply(move || {
+        rows.show();
+        format.show();
+    });
     view
 }

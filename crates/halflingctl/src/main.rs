@@ -547,6 +547,8 @@ enum SettingsName {
     Appearance,
     Wallpaper,
     Bar,
+    /// The Info Panel page.
+    #[value(alias = "info-panel")]
     Clock,
     Notifications,
     Launcher,
@@ -900,7 +902,9 @@ fn send(request: &Request, json: bool) -> ExitCode {
             Response::PowerProfile { active } if !quiet => println!("{active}"),
             Response::PowerProfile { .. } => {}
             // No command asks for these yet.
-            Response::DisplayPending { .. } | Response::DisplayStatus { .. } => println!("{raw}"),
+            Response::DisplayPending { .. }
+            | Response::DisplayStatus { .. }
+            | Response::Location(_) => println!("{raw}"),
             Response::Notifications {
                 available,
                 notifications,

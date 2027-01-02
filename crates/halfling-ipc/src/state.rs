@@ -25,6 +25,22 @@ pub struct Audio {
     pub input_name: Option<String>,
 }
 
+/// What asking for this computer's location has come to. It says nothing of
+/// where the computer is, apart from a name to show.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum AutoLocation {
+    /// Not asked for: nothing is asked of GeoClue.
+    #[default]
+    Off,
+    /// Asked for, and not answered yet.
+    Finding,
+    /// Known. `name` is what GeoClue calls the place, often nothing.
+    Found { name: String },
+    /// GeoClue is missing, not running, or refuses.
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkKind {

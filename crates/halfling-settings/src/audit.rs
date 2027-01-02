@@ -61,6 +61,8 @@ fn sample() -> Config {
             accent: d.appearance.accent,
         },
         weather: Weather {
+            enabled: true,
+            automatic: false,
             city: d.weather.city,
             latitude: Some(1.5),
             longitude: Some(2.5),

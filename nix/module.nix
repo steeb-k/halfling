@@ -639,6 +639,16 @@ in
         }
       ];
 
+      # For "Automatic location" in the Info Panel settings, which is off until
+      # the user turns it on. Until then nothing asks GeoClue: it only runs
+      # when asked. The shell names itself `halfling` to GeoClue (`DesktopId`),
+      # and as a system component it needs no agent to be let in.
+      services.geoclue2.enable = lib.mkDefault true;
+      services.geoclue2.appConfig.halfling = {
+        isAllowed = true;
+        isSystem = true;
+      };
+
       # The lock screen asks `passwd -S` whether the password is locked before it
       # lets a finger or a face in.
       warnings =

@@ -74,6 +74,10 @@ let
       "UPower" = config.services.upower.enable;
       "power-profiles-daemon" = config.services.power-profiles-daemon.enable;
       "Bluetooth" = config.hardware.bluetooth.enable;
+      "GeoClue, for the automatic location" =
+        config.services.geoclue2.enable
+        && config.services.geoclue2.appConfig.halfling.isAllowed
+        && config.services.geoclue2.appConfig.halfling.isSystem;
       "local config folder" =
         config.systemd.tmpfiles.settings."10-halfling-local"."/var/lib/halfling".d.user == "root"
         && config.systemd.tmpfiles.settings."10-halfling-local"."/var/lib/halfling".d.mode == "0755";

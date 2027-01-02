@@ -99,6 +99,8 @@ pub enum Request {
     },
     /// Every service's state.
     Status,
+    /// Where the automatic location stands, for the settings to say.
+    Location,
     Volume {
         action: VolumeAction,
     },
@@ -278,7 +280,12 @@ impl SettingsPage {
 
     pub fn from_name(name: &str) -> Option<Self> {
         // The old name of what is on the Power page now.
-        let name = if name == "idle" { "power" } else { name };
+        let name = match name {
+            "idle" => "power",
+            // What the page is called now.
+            "info-panel" => "clock",
+            name => name,
+        };
         Self::ALL.into_iter().find(|page| page.name() == name)
     }
 }
@@ -369,6 +376,8 @@ pub enum Response {
         message: String,
     },
     Status(Box<state::Status>),
+    /// What the automatic location is doing: never where it is.
+    Location(state::AutoLocation),
     PowerProfile {
         active: String,
     },
@@ -541,6 +550,11 @@ mod tests {
     fn requests_on_the_wire() {
         round_trip(Request::Ping, r#"{"request":"ping"}"#);
         round_trip(Request::Version, r#"{"request":"version"}"#);
+        round_trip(Request::Location, r#"{"request":"location"}"#);
+        assert_eq!(
+            SettingsPage::from_name("info-panel"),
+            Some(SettingsPage::Clock)
+        );
         round_trip(Request::Reload, r#"{"request":"reload"}"#);
         round_trip(Request::Quit, r#"{"request":"quit"}"#);
         round_trip(

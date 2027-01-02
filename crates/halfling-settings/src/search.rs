@@ -21,7 +21,9 @@ fn related(page: SettingsPage) -> &'static str {
         SettingsPage::Appearance => "theme dark light color font transparency",
         SettingsPage::Wallpaper => "background desktop picture image blur",
         SettingsPage::Bar => "panel taskbar tray",
-        SettingsPage::Clock => "time date zone utc calendar weather",
+        SettingsPage::Clock => {
+            "clock time date zone utc calendar weather forecast location city temperature seconds 24-hour"
+        }
         SettingsPage::Windows => "gaps border focus columns tiling animations restore",
         SettingsPage::Rules => "floating opacity applications",
         SettingsPage::Shortcuts => "keyboard keys keybinds hotkeys bindings",

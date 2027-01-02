@@ -27,6 +27,7 @@ makedepends=(git pkgconf rust)
 optdepends=(
   'bluez: Bluetooth status, settings and pairing'
   'fprintd: fingerprint unlock'
+  'geoclue: automatic location for the weather (off by default)'
   'plymouth: the halfling boot splash (see packaging/README.md to turn it on)'
   'gaze-bin: face unlock (AUR)'
   'intel-media-driver: hardware video encoding on Intel graphics'
