@@ -22,7 +22,11 @@ pub fn read() -> Vec<(&'static str, String)> {
     let text = |path: &str| fs::read_to_string(path).ok();
     let os = text("/etc/os-release").or_else(|| text("/usr/lib/os-release"));
     let cards = graphics_cards();
-    let pci_ids = PCI_IDS.iter().find_map(|path| text(path));
+    // Where the package was built to find it, else the usual places.
+    let pci_ids = option_env!("HALFLING_PCI_IDS")
+        .into_iter()
+        .chain(PCI_IDS.iter().copied())
+        .find_map(text);
     let graphics: Vec<String> = cards
         .iter()
         .filter_map(|(vendor, device, driver)| {

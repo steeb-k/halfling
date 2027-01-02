@@ -21,6 +21,7 @@
   librsvg,
   webp-pixbuf-loader,
   xkeyboard_config,
+  hwdata,
 }:
 let
   root = ../.;
@@ -76,6 +77,8 @@ rustPlatform.buildRustPackage {
   # The names of keyboard layouts and their options, for the settings
   # application.
   env.HALFLING_XKB_RULES = "${xkeyboard_config}/share/X11/xkb/rules/evdev.lst";
+  # The names of graphics chips, for About.
+  env.HALFLING_PCI_IDS = "${hwdata}/share/hwdata/pci.ids";
 
   # The tests check the generated config with the real niri.
   nativeCheckInputs = [ niri ];
