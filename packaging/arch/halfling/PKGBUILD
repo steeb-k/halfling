@@ -46,6 +46,7 @@ backup=(
   etc/pam.d/halfling-lock-face
   etc/pam.d/halfling-greeter-fingerprint
   etc/pam.d/halfling-greeter-face
+  etc/xdg/kitty/kitty.conf
 )
 source=(
   "halfling::git+$url.git#commit=$_commit"
