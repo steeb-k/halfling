@@ -135,6 +135,18 @@ pub fn font_name(family: &str, size: u32) -> String {
     format!("{family} {size}")
 }
 
+/// Leaves the shell prompt's colors in the state directory, in the style and
+/// accent, where the fish snippet the package installs points starship at.
+pub fn follow_prompt(state: Option<&std::path::Path>, accent: Accent, dark: bool) {
+    let Some(dir) = state else { return };
+    if let Err(error) = halfling_config::prompt::sync(dir, dark, accent) {
+        log::warn!(
+            "{}: {error}",
+            dir.join(halfling_config::prompt::FILE_NAME).display()
+        );
+    }
+}
+
 /// Tells other programs the interface, document and monospace fonts, as the
 /// desktop's interface settings carry them.
 pub fn follow_fonts(interface: &str, monospace: &str) {

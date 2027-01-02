@@ -1,11 +1,13 @@
 //! What a tab runs, and with what environment. No GTK.
 //!
-//! The rule: `[terminal] command` if it says anything, else the shell in the
-//! user's passwd entry, never `$SHELL` as halfling happens to have it. It is
+//! The rule: `[terminal] command` if it says anything, else fish if it is
+//! installed, else the shell in the user's passwd entry, never `$SHELL` as
+//! halfling happens to have it. The login shell stays the user's; only what the
+//! terminal starts is fish. It is
 //! started as an interactive shell, not a login one, as most Linux terminals
 //! do, in the home directory.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -31,10 +33,47 @@ pub fn runnable(path: &Path) -> bool {
         .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
 }
 
-pub fn launch(command: &[String], account: &Account, runnable: impl Fn(&Path) -> bool) -> Launch {
+/// Where fish is looked for besides `$PATH`, which a session started from a
+/// service may have little of.
+const FISH_DIRECTORIES: &[&str] = &[
+    "/run/current-system/sw/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+];
+
+/// The fish to start: the first one that can be run, in `path` (a `$PATH`
+/// value) and then in [`FISH_DIRECTORIES`].
+pub fn find_fish(path: Option<&OsStr>, runnable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let listed = path.into_iter().flat_map(std::env::split_paths);
+    let known = FISH_DIRECTORIES.iter().map(PathBuf::from);
+    listed
+        .chain(known)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("fish"))
+        .find(|candidate| runnable(candidate))
+}
+
+/// What to run: `command` if it says anything, else `fish`, else the
+/// account's shell.
+pub fn launch(
+    command: &[String],
+    fish: Option<&Path>,
+    account: &Account,
+    runnable: impl Fn(&Path) -> bool,
+) -> Launch {
     if command.first().is_some_and(|program| !program.is_empty()) {
         return Launch {
             argv: command.to_vec(),
+            notice: None,
+        };
+    }
+    if let Some(fish) = fish
+        .and_then(Path::to_str)
+        .filter(|text| !text.contains('\0'))
+    {
+        return Launch {
+            argv: vec![fish.to_owned()],
             notice: None,
         };
     }
@@ -176,30 +215,73 @@ mod tests {
     #[test]
     fn the_shell_is_the_passwd_entrys() {
         let any = |_: &Path| true;
-        assert_eq!(launch(&[], &account("/bin/zsh"), any).argv, ["/bin/zsh"]);
-        let command = ["tmux".to_owned(), "a b; c".to_owned()];
-        assert_eq!(launch(&command, &account("/bin/zsh"), any).argv, command);
         assert_eq!(
-            launch(&[], &account(""), any),
+            launch(&[], None, &account("/bin/zsh"), any).argv,
+            ["/bin/zsh"]
+        );
+        let command = ["tmux".to_owned(), "a b; c".to_owned()];
+        assert_eq!(
+            launch(&command, None, &account("/bin/zsh"), any).argv,
+            command
+        );
+        assert_eq!(
+            launch(&[], None, &account(""), any),
             Launch {
                 argv: vec![FALLBACK.into()],
                 notice: None,
             }
         );
         for hostile in ["zsh", "../zsh", "/bin/a\0b", "-c"] {
-            let launch = launch(&[], &account(hostile), any);
+            let launch = launch(&[], None, &account(hostile), any);
             assert_eq!(launch.argv, [FALLBACK], "{hostile:?}");
             assert!(launch.notice.is_some());
         }
-        let gone = launch(&[], &account("/no/such/shell"), runnable);
+        let gone = launch(&[], None, &account("/no/such/shell"), runnable);
         assert_eq!(gone.argv, [FALLBACK]);
         assert!(gone.notice.unwrap().contains("/no/such/shell"));
         // A directory is not a program.
         assert!(!runnable(Path::new("/tmp")));
         // Spaces and shell syntax in the entry are a file name, not a command.
         assert_eq!(
-            launch(&[], &account("/bin/sh -c reboot"), any).argv,
+            launch(&[], None, &account("/bin/sh -c reboot"), any).argv,
             ["/bin/sh -c reboot"]
+        );
+    }
+
+    #[test]
+    fn fish_is_the_shell_when_there_is_one() {
+        let any = |_: &Path| true;
+        let fish = Path::new("/usr/bin/fish");
+        let made = launch(&[], Some(fish), &account("/bin/zsh"), any);
+        assert_eq!(made.argv, ["/usr/bin/fish"]);
+        assert_eq!(made.notice, None);
+        // A command of one's own, and the login shell without fish.
+        let command = ["tmux".to_owned()];
+        assert_eq!(
+            launch(&command, Some(fish), &account("/bin/zsh"), any).argv,
+            command
+        );
+        assert_eq!(
+            launch(&[], None, &account("/bin/zsh"), any).argv,
+            ["/bin/zsh"]
+        );
+
+        let only = |wanted: &'static str| move |path: &Path| path == Path::new(wanted);
+        let path = OsStr::new("/nope:/opt/bin:relative");
+        assert_eq!(
+            find_fish(Some(path), only("/opt/bin/fish")),
+            Some("/opt/bin/fish".into())
+        );
+        // Where a service's path has none of the system's.
+        assert_eq!(
+            find_fish(None, only("/run/current-system/sw/bin/fish")),
+            Some("/run/current-system/sw/bin/fish".into())
+        );
+        assert_eq!(find_fish(Some(path), |_| false), None);
+        // A relative directory is never a place to find a shell.
+        assert_eq!(
+            find_fish(Some(OsStr::new("relative")), only("relative/fish")),
+            None
         );
     }
 

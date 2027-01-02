@@ -101,6 +101,11 @@ let
       "prompt symbols" = lib.any (
         p: lib.hasPrefix "nerd-fonts-symbols-only" (p.name or "")
       ) config.fonts.packages;
+      "fish and its prompt" =
+        config.programs.fish.enable
+        && lib.any (p: lib.hasPrefix "starship" (p.name or "")) config.environment.systemPackages
+        && lib.elem "/share/fish/vendor_conf.d" config.environment.pathsToLink
+        && lib.elem "/run/current-system/sw/bin/fish" config.environment.shells;
       "no fonts mount without Flatpak" = !(config.fileSystems ? "/usr/share/fonts");
       "fonts mount with Flatpak" =
         let

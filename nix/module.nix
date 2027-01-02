@@ -104,14 +104,16 @@ let
       firewall = config.networking.firewall;
       open =
         rules:
-        lib.all (
-          port:
-          lib.elem port rules.allowedUDPPorts
-          || lib.any (range: range.from <= port && port <= range.to) rules.allowedUDPPortRanges
-        ) [
-          53
-          67
-        ];
+        lib.all
+          (
+            port:
+            lib.elem port rules.allowedUDPPorts
+            || lib.any (range: range.from <= port && port <= range.to) rules.allowedUDPPortRanges
+          )
+          [
+            53
+            67
+          ];
     in
     if !firewall.enable || open firewall then
       [ "*" ]
@@ -183,9 +185,7 @@ in
 
     niri.package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage (
-        if cfg.niri.patched then ./niri/package.nix else ./niri/stock.nix
-      ) { };
+      default = pkgs.callPackage (if cfg.niri.patched then ./niri/package.nix else ./niri/stock.nix) { };
       defaultText = lib.literalExpression "niri, as halfling's flake builds it";
       description = ''
         The niri that {option}`programs.niri.package` defaults to. From
@@ -379,10 +379,7 @@ in
         {
           assertion =
             lib.isString splashAccent
-            && (
-              lib.elem splashAccent accentNames
-              || builtins.match "#[0-9a-fA-F]{6}" splashAccent != null
-            );
+            && (lib.elem splashAccent accentNames || builtins.match "#[0-9a-fA-F]{6}" splashAccent != null);
           message = ''
             programs.halfling.plymouth.enable: appearance.accent in
             programs.halfling.settings has to be ${lib.concatStringsSep ", " accentNames}
@@ -435,12 +432,12 @@ in
       boot.consoleLogLevel = lib.mkIf cfg.plymouth.quiet (lib.mkOverride 1100 3);
 
       # NixOS has the splash's font in the initrd only. Plymouth outlives the
-    # initrd: with the file gone, text in a size it has not drawn yet is empty
-    # boxes, such as a wrong passphrase's message for a disk opened later.
-    environment.etc."plymouth/fonts".source =
-      config.boot.initrd.systemd.contents."/etc/plymouth/fonts".source;
+      # initrd: with the file gone, text in a size it has not drawn yet is empty
+      # boxes, such as a wrong passphrase's message for a disk opened later.
+      environment.etc."plymouth/fonts".source =
+        config.boot.initrd.systemd.contents."/etc/plymouth/fonts".source;
 
-    # greetd waits for Plymouth to end but never tells it to: this unit does.
+      # greetd waits for Plymouth to end but never tells it to: this unit does.
       # NixOS's GDM module takes it out of the boot, as GDM does it itself. With
       # GDM still enabled and greetd in its place, nobody would, and the boot
       # would wait for good.
@@ -669,29 +666,31 @@ in
           there is no power mode.
         ''
         # Gaze is on and halfling's lock screen was not let use it.
-        ++ lib.optional
-          (
-            haveGaze
-            && (config.services.gaze.enable or false)
-            && !cfg.biometrics.face.enable
-            && !gazeOn "halfling-lock-face"
-          )
-          ''
-            programs.halfling: services.gaze.enable is on, but halfling's lock screen is
-            not allowed to use your face. Set
-            programs.halfling.biometrics.face.enable = true.
-          ''
-        ++ lib.optional
-          (
-            !config.users.mutableUsers
-            && !(config.security.wrappers ? passwd)
-            && (config.services.fprintd.enable || gazeOn "halfling-lock-face")
-          )
-          ''
-            programs.halfling: with users.mutableUsers = false NixOS installs no setuid
-            passwd, so the lock screen cannot tell whether your password is locked and
-            offers no fingerprint or face unlock. The password works as before.
-          '';
+        ++
+          lib.optional
+            (
+              haveGaze
+              && (config.services.gaze.enable or false)
+              && !cfg.biometrics.face.enable
+              && !gazeOn "halfling-lock-face"
+            )
+            ''
+              programs.halfling: services.gaze.enable is on, but halfling's lock screen is
+              not allowed to use your face. Set
+              programs.halfling.biometrics.face.enable = true.
+            ''
+        ++
+          lib.optional
+            (
+              !config.users.mutableUsers
+              && !(config.security.wrappers ? passwd)
+              && (config.services.fprintd.enable || gazeOn "halfling-lock-face")
+            )
+            ''
+              programs.halfling: with users.mutableUsers = false NixOS installs no setuid
+              passwd, so the lock screen cannot tell whether your password is locked and
+              offers no fingerprint or face unlock. The password works as before.
+            '';
 
       environment.systemPackages = [
         # GTK 3 programs, the password dialog among them, follow a theme's name
@@ -705,6 +704,9 @@ in
         # The default terminal, and the file manager the Mod+E bind starts and
         # "Show in Files" asks for.
         pkgs.kitty
+        # The prompt the terminals' fish shows; fish itself comes with
+        # programs.fish below.
+        pkgs.starship
         pkgs.nautilus
         # What GLib and the portals start for programs that want a terminal;
         # /etc/xdg/xdg-terminals.list below names ours.
@@ -737,8 +739,9 @@ in
         allowedTCPPorts = [ 53 ];
       });
       # For the Network page, which cannot read the firewall's rules.
-      environment.etc."halfling/hotspot-interfaces".text =
-        lib.concatMapStrings (name: name + "\n") hotspotOpen;
+      environment.etc."halfling/hotspot-interfaces".text = lib.concatMapStrings (
+        name: name + "\n"
+      ) hotspotOpen;
 
       # The lock screen's three ways in, one PAM service each. halfling runs them
       # side by side, so that no module here has to wait for another.
@@ -877,6 +880,14 @@ in
       # The terminal for programs that ask for one (Terminal=true entries
       # opened through GLib or the portals).
       environment.etc."xdg/xdg-terminals.list".text = lib.mkDefault "kitty.desktop\n";
+
+      # fish is the shell the terminals start. This installs it, lists it in
+      # /etc/shells and links the package's share/fish/vendor_conf.d, where the
+      # prompt's snippet is. Nobody's login shell changes.
+      programs.fish.enable = lib.mkDefault true;
+
+      # kitty starts fish, or the login shell where there is none.
+      environment.etc."xdg/kitty/kitty.conf".source = "${cfg.package}/share/halfling/kitty.conf";
 
       # Where the color scheme is written for other programs to follow.
       programs.dconf.enable = lib.mkDefault true;

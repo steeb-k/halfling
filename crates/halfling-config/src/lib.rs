@@ -14,6 +14,7 @@ mod origin;
 pub mod palettes;
 mod paths;
 pub mod power;
+pub mod prompt;
 pub mod rules;
 mod schema;
 pub mod shortcuts;

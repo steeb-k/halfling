@@ -96,6 +96,10 @@ also gets trash, network places and USB drives (gvfs and udisks2 are turned on),
 accessibility bus is on, so screen readers work. Each is a default, so
 `services.gvfs.enable = false;` and the like turn it off.
 
+The terminals (kitty and halfling's dropdown) start fish, with starship as its prompt in
+halfling's colors. fish and starship are installed with the module; nobody's login shell
+changes, and a fish or starship setup of your own in `~/.config` takes precedence.
+
 ## Boot splash
 
 halfling's logo, with the slide of the H moving, while the computer starts and shuts

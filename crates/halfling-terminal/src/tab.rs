@@ -193,15 +193,18 @@ impl Tab {
         self.terminal.set_color_highlight_foreground(Some(&over));
     }
 
-    /// Runs the configured command, or the login shell, in `directory`.
+    /// Runs the configured command, or fish, or the login shell, in `directory`.
     pub fn start(self: &Rc<Self>, command: &[String], account: &Account, directory: &Path) {
-        let launch = child::launch(command, account, child::runnable);
+        let fish = child::find_fish(std::env::var_os("PATH").as_deref(), child::runnable);
+        let launch = child::launch(command, fish.as_deref(), account, child::runnable);
         if let Some(notice) = &launch.notice {
             self.say(notice);
         }
         let shell = match launch.argv.first() {
             Some(program) if command.is_empty() => program.clone(),
-            _ => child::launch(&[], account, child::runnable).argv.remove(0),
+            _ => child::launch(&[], fish.as_deref(), account, child::runnable)
+                .argv
+                .remove(0),
         };
         let environment = child::environment(
             std::env::vars_os(),

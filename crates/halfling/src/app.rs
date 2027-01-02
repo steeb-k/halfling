@@ -504,6 +504,12 @@ impl SimpleComponent for Shell {
                 // Reads the config again, which writes niri's files if the style
                 // made them differ.
                 let _ = self.reload(false);
+                // The prompt's colors are the style's too.
+                session::follow_prompt(
+                    self.paths.state.as_deref(),
+                    self.config.appearance.accent,
+                    adw::StyleManager::default().is_dark(),
+                );
             }
             Msg::NotificationsChanged => self.notifications_changed(),
             Msg::Notification(message) => self.notification_asked(message),
@@ -1661,6 +1667,11 @@ impl Shell {
         session::follow_accent(&self.system, appearance.accent);
         session::leave_accent_for_greeter(appearance.accent);
         session::follow_accent_in_icons(appearance.accent);
+        session::follow_prompt(
+            self.paths.state.as_deref(),
+            appearance.accent,
+            adw::StyleManager::default().is_dark(),
+        );
         session::follow_fonts(&appearance.font, &self.config.terminal.font);
         session::follow_pointer(&session::Pointer {
             theme: &self.config.niri.cursor.theme,
