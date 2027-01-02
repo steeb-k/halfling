@@ -196,8 +196,10 @@ impl SimpleComponent for Window {
         let search = search::Search::new(&sidebar);
 
         let side = adw::ToolbarView::new();
-        side.add_top_bar(&adw::HeaderBar::new());
-        side.add_top_bar(&search.entry);
+        let side_header = adw::HeaderBar::new();
+        side_header.pack_start(&search.toggle);
+        side.add_top_bar(&side_header);
+        side.add_top_bar(&search.bar);
         side.set_content(Some(&search.widget));
 
         let shell_banner = adw::Banner::new(

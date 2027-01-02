@@ -206,6 +206,10 @@ pub enum Event {
 
 pub struct Search {
     pub entry: gtk::SearchEntry,
+    /// Holds the entry, and shows it only while searching.
+    pub bar: gtk::SearchBar,
+    /// The button in the header that shows and hides the bar.
+    pub toggle: gtk::ToggleButton,
     /// The list of pages, to be scrolled.
     pub widget: gtk::ScrolledWindow,
     pages: gtk::ListBox,
@@ -217,11 +221,28 @@ impl Search {
     pub fn new(pages: &gtk::ListBox) -> Self {
         let entry = gtk::SearchEntry::new();
         entry.set_placeholder_text(Some("Search"));
-        entry.set_height_request(44);
-        entry.set_margin_start(8);
-        entry.set_margin_end(8);
-        entry.set_margin_bottom(6);
+        entry.set_hexpand(true);
         entry.update_property(&[gtk::accessible::Property::Label("Search settings")]);
+        let bar = gtk::SearchBar::new();
+        bar.set_child(Some(&entry));
+        bar.connect_entry(&entry);
+        bar.set_show_close_button(false);
+        let toggle = gtk::ToggleButton::new();
+        toggle.set_icon_name("system-search-symbolic");
+        toggle.set_tooltip_text(Some("Search"));
+        toggle.update_property(&[gtk::accessible::Property::Label("Search")]);
+        toggle
+            .bind_property("active", &bar, "search-mode-enabled")
+            .bidirectional()
+            .sync_create()
+            .build();
+        // Closing the search, by Escape or the button, ends it.
+        let text = entry.clone();
+        bar.connect_search_mode_enabled_notify(move |bar| {
+            if !bar.is_search_mode() {
+                text.set_text("");
+            }
+        });
         let nothing = gtk::Label::new(Some("No matches"));
         nothing.add_css_class("dim-label");
         nothing.set_margin_top(24);
@@ -238,6 +259,8 @@ impl Search {
         widget.set_child(Some(pages));
         Self {
             entry,
+            bar,
+            toggle,
             widget,
             pages: pages.clone(),
             shown,
@@ -259,6 +282,7 @@ impl Search {
     }
 
     pub fn start(&self, typed: Option<char>) {
+        self.bar.set_search_mode(true);
         self.entry.grab_focus();
         if let Some(c) = typed {
             let mut text = self.entry.text().to_string();
@@ -270,6 +294,7 @@ impl Search {
 
     /// Lists every page again.
     pub fn clear(&self) {
+        self.bar.set_search_mode(false);
         self.entry.set_text("");
         // Now, rather than when the entry says so.
         self.narrow(std::iter::repeat(None));
