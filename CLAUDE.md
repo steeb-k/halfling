@@ -33,7 +33,6 @@ These are not in the repository on purpose. Ask before you need them:
 ## Commits
 
 - One short, vague line ("Fix lock screen", "Packaging"). No body, no attribution or co-author lines.
-- Author: the repository's configured GitHub no-reply address. Never a personal email address.
 - American English in code, comments, UI text and documentation.
 - Never open or comment on an issue, pull request or discussion in any upstream project. Work around the problem
   or carry a patch.
