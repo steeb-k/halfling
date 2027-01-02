@@ -5,9 +5,11 @@ _halfling_fish_logins() {
     passwd=$1
     usermod=$2
     [ -r "$passwd" ] || return 0
-    while IFS=: read -r name _ uid _ _ _ shell; do
+    # A last line without a newline counts too.
+    while IFS=: read -r name _ uid _ _ _ shell || [ -n "$name" ]; do
         case $uid in '' | *[!0-9]*) continue ;; esac
-        [ "$uid" -ge 1000 ] && [ "$uid" -le 60000 ] || continue
+        # A number too long for test(1) is no ordinary account either.
+        [ "${#uid}" -le 5 ] && [ "$uid" -ge 1000 ] && [ "$uid" -le 60000 ] || continue
         case $shell in
             /bin/bash | /usr/bin/bash)
                 if "$usermod" -s /usr/bin/fish -- "$name" < /dev/null; then
@@ -19,7 +21,8 @@ _halfling_fish_logins() {
 }
 
 post_install() {
-    _halfling_fish_logins /etc/passwd /usr/bin/usermod
+    # Never a shell that is not there: nobody could log in with it.
+    [ -x /usr/bin/fish ] && _halfling_fish_logins /etc/passwd /usr/bin/usermod
     cat <<'MSG'
 halfling is installed. Your session was not switched over.
 

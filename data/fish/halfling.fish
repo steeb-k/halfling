@@ -14,7 +14,7 @@ if status is-interactive; and command -q starship
     set -l state $HOME/.local/state
     test -n "$XDG_STATE_HOME"; and set state $XDG_STATE_HOME
     set -l theme $state/halfling/starship.toml
-    # @datadir@ is filled in when the package is installed.
+    # The package's data directory, filled in when it is built.
     set -l shipped @datadir@/halfling/starship.toml
     test -f $theme; or set theme $shipped
 
