@@ -138,6 +138,11 @@ impl Tab {
 
     /// Copies a selection to the clipboard when the button that made it is let
     /// go, so that dragging does not copy at every motion.
+    ///
+    /// Not a click gesture: VTE claims the press that starts a selection, which
+    /// denies every other gesture on the terminal, and a denied gesture hears
+    /// of no release. A legacy controller sees the raw event whatever the
+    /// gestures decide; the check waits until VTE has handled the release too.
     fn follow_selection(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.terminal.connect_selection_changed(move |_| {
@@ -145,22 +150,41 @@ impl Tab {
                 tab.selection_changed.set(true);
             }
         });
-        let release = gtk::GestureClick::new();
-        release.set_button(gdk::BUTTON_PRIMARY);
+        let release = gtk::EventControllerLegacy::new();
         release.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        release.connect_released(move |_, _, _, _| {
-            let Some(tab) = weak.upgrade() else { return };
-            let changed = tab.selection_changed.replace(false);
-            if logic::copies_selection(
-                tab.copy_on_select.get(),
-                changed,
-                tab.terminal.has_selection(),
-            ) {
-                tab.terminal.copy_clipboard_format(vte::Format::Text);
+        release.connect_event(move |_, event| {
+            let primary = event.event_type() == gdk::EventType::ButtonRelease
+                && event
+                    .downcast_ref::<gdk::ButtonEvent>()
+                    .is_some_and(|button| button.button() == gdk::BUTTON_PRIMARY);
+            if primary {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    let Some(tab) = weak.upgrade() else { return };
+                    let changed = tab.selection_changed.replace(false);
+                    if logic::copies_selection(
+                        tab.copy_on_select.get(),
+                        changed,
+                        tab.terminal.has_selection(),
+                    ) {
+                        tab.copy();
+                    }
+                });
             }
+            glib::Propagation::Proceed
         });
         self.terminal.add_controller(release);
+    }
+
+    /// Copies the selection as text. Whether there was one: an empty selection
+    /// copies nothing and leaves the clipboard as it was.
+    pub fn copy(&self) -> bool {
+        if !self.terminal.has_selection() {
+            return false;
+        }
+        self.terminal.copy_clipboard_format(vte::Format::Text);
+        true
     }
 
     /// Makes a program that is printing wait, for as long as the result lives.
