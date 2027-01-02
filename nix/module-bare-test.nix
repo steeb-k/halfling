@@ -132,6 +132,7 @@ let
       "prompt symbols" = lib.any (
         p: lib.hasPrefix "nerd-fonts-symbols-only" (p.name or "")
       ) config.fonts.packages;
+      "prompt shapes" = lib.any (p: lib.hasPrefix "adwaita-fonts" (p.name or "")) config.fonts.packages;
       "fish and its prompt" =
         config.programs.fish.enable
         && lib.any (p: lib.hasPrefix "starship" (p.name or "")) config.environment.systemPackages

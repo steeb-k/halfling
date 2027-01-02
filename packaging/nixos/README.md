@@ -80,10 +80,11 @@ either case.
 
 ## Fonts
 
-IBM Plex is the default sans, monospace and serif font of the system. The icons and
-arrows of shell prompts such as starship's come from the Nerd Fonts symbols font, which
-is installed beside it; text stays in IBM Plex Mono. With Flatpak
-turned on, the system's fonts are also mounted at `/usr/share/fonts`, which is where
+IBM Plex is the default sans, monospace and serif font of the system. The icons of
+shell prompts such as starship's come from the Nerd Fonts symbols font, which is
+installed beside it, and in the dropdown terminal the arrows and round ends that join
+their segments come from Adwaita Mono, which is too; text stays in IBM Plex Mono.
+With Flatpak turned on, the system's fonts are also mounted at `/usr/share/fonts`, which is where
 Flatpak programs look for them; `programs.halfling.fonts.flatpak = false;` leaves that
 out. Both take a rebuild of the system to show.
 

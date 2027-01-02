@@ -843,12 +843,17 @@ in
 
       fonts.packages = [
         pkgs.ibm-plex
-        # The icons and powerline shapes of shell prompts (Nerd Font code
-        # points, in the private use area), for kitty and the dropdown
-        # terminal. Without it fontconfig gives them to IBM Plex Sans TC or
-        # Unifont CSUR, which have other glyphs there. Being monospaced, it
-        # comes first for them after IBM Plex Mono; text stays Plex.
+        # The icons of shell prompts (Nerd Font code points, in the private
+        # use area), for kitty and the dropdown terminal. Without it fontconfig
+        # gives them to IBM Plex Sans TC or Unifont CSUR, which have other
+        # glyphs there. Being monospaced, it comes first for them after IBM
+        # Plex Mono; text stays Plex.
         pkgs.nerd-fonts.symbols-only
+        # The dropdown terminal's second font, for the ends and separators of
+        # prompts (in U+E0A0 to U+E0BF): the symbols font's are about three
+        # quarters of a row of Plex Mono, Adwaita Mono's nearly all of it.
+        # kitty draws these itself.
+        pkgs.adwaita-fonts
       ];
 
       # What programs use when they ask for no font in particular.

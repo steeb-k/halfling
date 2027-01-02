@@ -95,6 +95,17 @@ impl Hold {
 
 /// Whether losing the keyboard closes the terminal: it is asked for, it is
 /// really lost, and nothing is holding it still.
+/// The font families the terminal asks for: the chosen one, then Adwaita Mono
+/// for what that has not. The Nerd Font symbols that prompts end and separate
+/// their segments with are only about three quarters as tall as a row of IBM
+/// Plex Mono; Adwaita Mono's fill it but for about a pixel at the top. It has
+/// no icons, so those still come from the symbols font.
+pub fn font_families(chosen: &str) -> String {
+    format!("{chosen}, {FALLBACK_FONT}")
+}
+
+pub const FALLBACK_FONT: &str = "Adwaita Mono";
+
 pub fn hides_on_focus_loss(setting: bool, active: bool, held: bool) -> bool {
     setting && !active && !held
 }
@@ -361,6 +372,22 @@ mod tests {
         }
         assert_eq!(decide(R::Hide, true, true, true, false), Do::Close);
         assert_eq!(decide(R::Quit, false, true, false, false), Do::Quit);
+    }
+
+    #[test]
+    fn the_chosen_font_comes_first() {
+        assert_eq!(
+            font_families("IBM Plex Mono"),
+            "IBM Plex Mono, Adwaita Mono"
+        );
+        let described = gtk::pango::FontDescription::from_string(&format!(
+            "{} 11",
+            font_families("JetBrains Mono")
+        ));
+        assert_eq!(
+            described.family().as_deref(),
+            Some("JetBrains Mono,Adwaita Mono")
+        );
     }
 
     #[test]

@@ -209,7 +209,7 @@ impl Tab {
     pub fn configure(&self, config: &Config) {
         let terminal = &self.terminal;
         let mut font = pango::FontDescription::new();
-        font.set_family(&config.font);
+        font.set_family(&logic::font_families(&config.font));
         font.set_size(config.font_size as i32 * pango::SCALE);
         terminal.set_font(Some(&font));
         terminal.set_cursor_shape(match config.cursor_shape {

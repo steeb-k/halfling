@@ -17,7 +17,7 @@ depends=(
   libgcc pam pango vte4
   # Loaded or read at run time
   adw-gtk-theme adwaita-icon-theme dconf gsettings-desktop-schemas librsvg ttf-ibm-plex
-  ttf-nerd-fonts-symbols-mono
+  ttf-nerd-fonts-symbols-mono adwaita-fonts
   hwdata webp-pixbuf-loader xkeyboard-config
   # Programs and services that features of halfling use
   at-spi2-core bash coreutils curl dnsmasq ffmpeg fish greetd greetd-agreety gvfs kitty nautilus networkmanager
